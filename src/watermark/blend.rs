@@ -1,5 +1,5 @@
 //! A translucent screen-space overlay transmits nearby background variation.
-use super::{Check, Frame, native_luma};
+use super::{Check, Frame};
 
 const SAMPLE_POINTS: usize = 256;
 const OPAQUE: f32 = 0.90;
@@ -70,15 +70,14 @@ pub(super) fn contradicts(
         seen[i] += 1;
     }
     let [near, far] = points_by_side;
-    let native = native_luma(frames);
     let mut near_signal = Vec::with_capacity(frames.len());
     let mut far_signal = Vec::with_capacity(frames.len());
     for (i, frame) in frames.iter().enumerate() {
         if i % 32 == 0 {
             check()?;
         }
-        near_signal.push(mean(frame, near.iter(), native));
-        far_signal.push(mean(frame, far.iter(), native));
+        near_signal.push(mean(frame, near.iter()));
+        far_signal.push(mean(frame, far.iter()));
     }
 
     // The band is only a proxy for the hidden background. Independent motion
@@ -101,32 +100,32 @@ pub(super) fn contradicts(
         if i % 32 == 0 {
             check()?;
         }
-        foreground.push(mean(frame, points.iter(), native));
+        foreground.push(mean(frame, points.iter()));
     }
 
     let fit = regression(&background, &foreground);
     let expected = f64::from(1. - expected_opacity);
-    // Display-encoded RGB and a spatial background proxy both introduce error.
+    // Display-encoded luma and a spatial background proxy both introduce error.
     let tolerance = (expected * 0.55).max(0.10);
+    // Only one direction contradicts. A candidate that follows the band but passes
+    // less of it than predicted is more solid than its estimate, which the spread of
+    // a thin stroke routinely understates; scenery of its own fails the correlation.
     Ok(fit.rms >= MIN_BAND_RMS
-        && (fit.r2 < MIN_BLEND_R2 || (fit.slope - expected).abs() > tolerance))
+        && (fit.r2 < MIN_BLEND_R2 || fit.slope - expected > tolerance))
 }
 
-fn mean<'a>(frame: &Frame, points: impl Iterator<Item = &'a Point>, native: bool) -> Rgb {
-    let mut sum = [0.; 3];
+/// Mean luma, repeated per channel. Chroma is left out on purpose: in subsampled
+/// video a stroke a few pixels wide carries the chroma of the scenery around it, so
+/// its RGB does not follow one transmission coefficient (over saturated scenery a
+/// channel can even move against the background).
+fn mean<'a>(frame: &Frame, points: impl Iterator<Item = &'a Point>) -> Rgb {
+    let mut sum = 0.;
     let mut count = 0;
     for &[x, y] in points {
-        let values = if native {
-            [frame.luma(x, y); 3]
-        } else {
-            frame.rgb_pixel(x, y)
-        };
-        for (sum, value) in sum.iter_mut().zip(values) {
-            *sum += f64::from(value);
-        }
+        sum += f64::from(frame.luma(x, y));
         count += 1;
     }
-    sum.map(|v| v / f64::from(count))
+    [sum / f64::from(count); 3]
 }
 
 struct Fit {
@@ -167,6 +166,35 @@ fn regression(x: &[Rgb], y: &[Rgb]) -> Fit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 4:2:0 footage: a stroke a few pixels wide keeps the scenery's chroma and only
+    /// its luma is the blend, and it is more solid than the range estimate says.
+    #[test]
+    fn a_thin_stroke_with_borrowed_chroma_is_not_contradicted() {
+        let [w, h] = [40, 8];
+        let luma = |[r, g, b]: [f32; 3]| 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let frames: Vec<_> = (0..32)
+            .map(|t| {
+                // Dark neutral to bright orange and back.
+                let k = (t * 7 % 32) as f32 / 31.;
+                let bg = [0.15 + 0.72 * k, 0.10 + 0.57 * k, 0.05 + 0.36 * k];
+                let lift = 0.9 * 0.5 + 0.1 * luma(bg) - luma(bg);
+                let stroke = bg.map(|v| v + lift);
+                let byte = |v: [f32; 3]| v.map(|v| (v.clamp(0., 1.) * 255.).round() as u8);
+                let rgb = (0..w * h)
+                    .flat_map(|p| if (18..22).contains(&(p % w)) { byte(stroke) } else { byte(bg) })
+                    .collect();
+                Frame::new(w, h, rgb).unwrap()
+            })
+            .collect();
+        let component: Vec<_> = (0..w * h).filter(|p| (18..22).contains(&(p % w))).collect();
+        let band = (0..w * h)
+            .filter(|p| !(18..22).contains(&(p % w)))
+            .map(|p| [p % w, p / w]);
+        assert!(
+            !contradicts(&frames, &component, &vec![0.69; w * h], [0, 0, w], band, &|| Ok(())).unwrap()
+        );
+    }
 
     #[test]
     fn independently_moving_sides_cannot_veto_a_candidate() {

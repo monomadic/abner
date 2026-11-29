@@ -40,7 +40,10 @@ pub(super) fn detect_checked(
     // Include a halo of unselected pixels so tightly drawn boxes have clean context.
     let radius = radius.div_ceil(scale);
     let halo = radius * 3;
-    let min_component = (radius * radius / 32).max(12usize.div_ceil(scale * scale));
+    // A mark smaller than `min_component` (a full stop, the dot of an i) is kept only
+    // beside a component that passed on its own; alone it is a speckle.
+    let small_component = 12usize.div_ceil(scale * scale);
+    let min_component = (radius * radius / 32).max(small_component);
     let min_seeds = 3usize.div_ceil(scale);
     let full_seeds = 6usize.div_ceil(scale) as f32;
     let edge_offset = (2 / scale).max(1);
@@ -301,6 +304,16 @@ pub(super) fn detect_checked(
     let mut stamp = vec![0u32; cw * ch];
     let mut stamp_id = 0u32;
     let mut visited = vec![false; w * h];
+    let mut small_marks: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
+    let confirm = |maps: &mut Maps, component: &[usize], edge_evidence: f32| {
+        for &p in component {
+            let dynamic = ((maps.variation[p] - 0.06) / 0.12).clamp(0., 1.);
+            maps.confidence[p] = edge_evidence
+                * dynamic
+                * ((maps.opacity[p] - 0.25) / 0.55).clamp(0., 1.)
+                * (frames.len() as f32 / 16.).min(1.);
+        }
+    };
     for start in 0..w * h {
         if start % 4096 == 0 {
             checkpoint()?;
@@ -347,6 +360,8 @@ pub(super) fn detect_checked(
             .collect();
         for &(q, _) in &frontier { stamp[q] = stamp_id; }
         let (mut band, mut moving, mut at) = (0usize, 0usize, 0);
+        let small = component.len() < min_component;
+        let mut neighbours = Vec::new();
         while at < frontier.len() {
             let (q, d) = frontier[at];
             at += 1;
@@ -362,14 +377,22 @@ pub(super) fn detect_checked(
                 stamp[n] = stamp_id;
                 let (nx, ny) = (n % cw + x0, n / cw + y0);
                 let inside = nx >= ox && nx < ox + w && ny >= oy && ny < oy + h;
-                if inside && maps.opacity[(ny - oy) * w + nx - ox] >= 0.35 { continue; }
+                if inside && maps.opacity[(ny - oy) * w + nx - ox] >= 0.35 {
+                    if small { neighbours.push((ny - oy) * w + nx - ox); }
+                    continue;
+                }
                 band += 1;
                 moving += usize::from(!bar[n] && ranges[n] >= 0.04);
                 frontier.push((n, d + 1));
             }
         }
         let surrounded = band > 0 && moving as f32 >= band as f32 * 0.7;
-        if component.len() < min_component || seeds < min_seeds || !surrounded {
+        let enough = if small {
+            component.len() >= small_component && seeds as f32 >= full_seeds && !neighbours.is_empty()
+        } else {
+            seeds >= min_seeds
+        };
+        if !enough || !surrounded {
             for p in component {
                 maps.opacity[p] = 0.;
             }
@@ -392,14 +415,24 @@ pub(super) fn detect_checked(
             }
             continue;
         }
-        for p in component {
-            let dynamic = ((maps.variation[p] - 0.06) / 0.12).clamp(0., 1.);
-            maps.confidence[p] = edge_evidence
-                * dynamic
-                * ((maps.opacity[p] - 0.25) / 0.55).clamp(0., 1.)
-                * (frames.len() as f32 / 16.).min(1.);
+        if small {
+            // Its neighbours may not have been judged yet.
+            small_marks.push((component, neighbours));
+        } else {
+            confirm(&mut maps, &component, edge_evidence);
         }
     }
+    for (component, neighbours) in small_marks {
+        if neighbours.iter().any(|&p| maps.confidence[p] > 0.) {
+            confirm(&mut maps, &component, 1.);
+        } else {
+            for p in component {
+                maps.opacity[p] = 0.;
+            }
+        }
+    }
+    // The islands a selection keeps are parts of components judged above.
+    maps.min_component = small_component;
 
     Ok(maps)
 }
@@ -573,6 +606,25 @@ mod tests {
                 Frame::new(width, height, rgb).unwrap()
             })
             .collect()
+    }
+
+    #[test]
+    fn a_full_stop_is_kept_beside_a_letter_and_dropped_on_its_own() {
+        let letter = |x: usize, y: usize| (40..46).contains(&x) && (30..58).contains(&y);
+        let stop = |x: usize, y: usize| (51..55).contains(&x) && (54..58).contains(&y);
+        let alone = |x: usize, y: usize| (100..104).contains(&x) && (20..24).contains(&y);
+        let frames = noisy(144, 96, 24, |x, y| (letter(x, y) || stop(x, y) || alone(x, y)).then_some(235));
+        let maps = detect(&frames, [0, 0, 144, 96], 32);
+        for y in 0..96 {
+            for x in 0..144 {
+                let c = maps.confidence[y * 144 + x];
+                if stop(x, y) || letter(x, y) {
+                    assert!(c >= 0.25, "missed {x},{y}");
+                } else if alone(x, y) {
+                    assert_eq!(c, 0., "lone speck kept at {x},{y}");
+                }
+            }
+        }
     }
 
     #[test]
