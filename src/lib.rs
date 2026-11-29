@@ -927,16 +927,17 @@ impl ApplicationHandler for Runner {
                 use text_edit::Edit;
                 let command = self.mods.super_key();
                 let control = self.mods.control_key();
-                let line_edge = command || self.mods.alt_key();
+                // 0: a grapheme, 1: a word (⌥), 2: to the end of the field (⌘).
+                let reach = if command { 2 } else if self.mods.alt_key() { 1 } else { 0 };
                 let edit = match event.key_without_modifiers() {
                     // ⇧ with a move selects on the way.
-                    WinitKey::Named(NamedKey::ArrowLeft) => Some(match (self.mods.shift_key(), line_edge) {
-                        (false, false) => Edit::Left, (false, true) => Edit::Start,
-                        (true, false) => Edit::SelectLeft, (true, true) => Edit::SelectStart,
+                    WinitKey::Named(NamedKey::ArrowLeft) => Some(match (self.mods.shift_key(), reach) {
+                        (false, 0) => Edit::Left, (false, 1) => Edit::WordLeft, (false, _) => Edit::Start,
+                        (true, 0) => Edit::SelectLeft, (true, 1) => Edit::SelectWordLeft, (true, _) => Edit::SelectStart,
                     }),
-                    WinitKey::Named(NamedKey::ArrowRight) => Some(match (self.mods.shift_key(), line_edge) {
-                        (false, false) => Edit::Right, (false, true) => Edit::End,
-                        (true, false) => Edit::SelectRight, (true, true) => Edit::SelectEnd,
+                    WinitKey::Named(NamedKey::ArrowRight) => Some(match (self.mods.shift_key(), reach) {
+                        (false, 0) => Edit::Right, (false, 1) => Edit::WordRight, (false, _) => Edit::End,
+                        (true, 0) => Edit::SelectRight, (true, 1) => Edit::SelectWordRight, (true, _) => Edit::SelectEnd,
                     }),
                     WinitKey::Named(NamedKey::Backspace) => Some(if command { Edit::DeleteToStart } else { Edit::Backspace }),
                     WinitKey::Named(NamedKey::Delete) => Some(Edit::Delete),

@@ -1,5 +1,11 @@
 # abner — history
 
+## 2026-11-29 — Text fields: Option-arrows move by word
+
+⌥← goes to the start of the word behind the caret and ⌥→ to the end of the
+one ahead, stepping over spaces and punctuation; with ⇧ they select. ⌥ with an
+arrow used to go to the end of the field, which ⌘ with an arrow still does.
+
 ## 2026-11-29 — Text fields: shift-select, copy and cut
 
 Shift with an arrow extends the selection from where the caret stood, a

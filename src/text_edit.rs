@@ -8,6 +8,10 @@ use crate::render::TextItem;
 pub(crate) enum Edit {
     Left,
     Right,
+    /// Option with an arrow: to the start of the word behind the caret, or
+    /// the end of the one ahead.
+    WordLeft,
+    WordRight,
     Start,
     End,
     Backspace,
@@ -18,6 +22,8 @@ pub(crate) enum Edit {
     /// Shift with a move: the caret goes, the other end of the selection stays.
     SelectLeft,
     SelectRight,
+    SelectWordLeft,
+    SelectWordRight,
     SelectStart,
     SelectEnd,
     Paste,
@@ -130,6 +136,22 @@ impl Default for Cursor {
             touched: Instant::now(),
         }
     }
+}
+
+/// A word for Option-arrow: a Unicode word segment with a letter or digit in
+/// it, so spaces and punctuation are stepped over.
+fn words(text: &str) -> impl DoubleEndedIterator<Item = (usize, &str)> {
+    text.split_word_bound_indices().filter(|(_, word)| word.chars().any(char::is_alphanumeric))
+}
+
+/// The start of the word at or behind `at`; the start of the text if none.
+fn word_before(text: &str, at: usize) -> usize {
+    words(text).rev().find(|&(start, _)| start < at).map_or(0, |(start, _)| start)
+}
+
+/// The end of the word at or ahead of `at`; the end of the text if none.
+fn word_after(text: &str, at: usize) -> usize {
+    words(text).map(|(start, word)| start + word.len()).find(|&end| end > at).unwrap_or(text.len())
 }
 
 fn boundary(text: &str, at: usize) -> usize {
@@ -295,10 +317,17 @@ impl Cursor {
             }
             Edit::Paste | Edit::Copy => return,
             Edit::Cut if selection.is_none() => return,
-            Edit::SelectLeft | Edit::SelectRight | Edit::SelectStart | Edit::SelectEnd => {
+            Edit::SelectLeft
+            | Edit::SelectRight
+            | Edit::SelectWordLeft
+            | Edit::SelectWordRight
+            | Edit::SelectStart
+            | Edit::SelectEnd => {
                 let to = match edit {
                     Edit::SelectLeft => before(),
                     Edit::SelectRight => after(),
+                    Edit::SelectWordLeft => word_before(value, at),
+                    Edit::SelectWordRight => word_after(value, at),
                     Edit::SelectStart => 0,
                     _ => value.len(),
                 };
@@ -310,6 +339,8 @@ impl Cursor {
             // An arrow collapses a selection to that end of it.
             Edit::Left => selection.map_or_else(before, |s| s.0),
             Edit::Right => selection.map_or_else(after, |s| s.1),
+            Edit::WordLeft => word_before(value, at),
+            Edit::WordRight => word_after(value, at),
             Edit::Start => 0,
             Edit::End => value.len(),
             _ => {
@@ -452,6 +483,38 @@ mod tests {
         cursor.apply(&mut value, Edit::SelectStart);
         cursor.apply(&mut value, Edit::Right);
         assert_eq!((cursor.position(&value), cursor.selection(&value)), (value.len(), None));
+    }
+
+    #[test]
+    fn option_arrows_move_and_select_by_word() {
+        let mut value = String::from("low dub, clip_2  été");
+        let mut cursor = Cursor::default();
+        let mut stops = Vec::new();
+        for _ in 0..5 {
+            cursor.apply(&mut value, Edit::WordLeft);
+            stops.push(cursor.position(&value));
+        }
+        // Word starts, over the spaces and the comma; then the field's start.
+        assert_eq!(stops, [17, 9, 4, 0, 0]);
+        stops.clear();
+        for _ in 0..5 {
+            cursor.apply(&mut value, Edit::WordRight);
+            stops.push(cursor.position(&value));
+        }
+        assert_eq!(stops, [3, 7, 15, value.len(), value.len()]);
+        cursor.apply(&mut value, Edit::SelectWordLeft);
+        cursor.apply(&mut value, Edit::SelectWordLeft);
+        assert_eq!(cursor.selected(&value), Some("clip_2  été"));
+        cursor.apply(&mut value, Edit::SelectWordRight);
+        assert_eq!(cursor.selected(&value), Some("  été"));
+        // From inside a word, to that word's own edge.
+        cursor.apply(&mut value, Edit::Start);
+        cursor.apply(&mut value, Edit::Right);
+        cursor.apply(&mut value, Edit::WordRight);
+        assert_eq!(cursor.position(&value), 3);
+        cursor.apply(&mut value, Edit::Left);
+        cursor.apply(&mut value, Edit::WordLeft);
+        assert_eq!(cursor.position(&value), 0);
     }
 
     #[test]
