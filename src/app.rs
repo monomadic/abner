@@ -2029,6 +2029,8 @@ impl App {
             M::Reveal => if self.ready() {
                 self.cmds.push(Cmd::Reveal(self.videos[self.active].info.path.clone()));
             },
+            // ⌘C in a focused text field copies its selection, not the file.
+            M::CopyFile if self.editing_text() => { self.edit_text(crate::text_edit::Edit::Copy); }
             M::CopyFile | M::CopyPathname => {
                 if let Some(video) = self.videos.get(self.active) {
                     let path = video.info.path.clone();

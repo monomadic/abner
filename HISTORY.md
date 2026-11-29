@@ -1,5 +1,12 @@
 # abner — history
 
+## 2026-11-29 — Text fields: shift-select, copy and cut
+
+Shift with an arrow extends the selection from where the caret stood, a
+grapheme at a time; with ⌘ or ⌥ as well it runs to that end of the field. ⌘X
+cuts the selection and ⌘C copies it. While a text field has focus, Edit > Copy
+(which owns ⌘C) copies the field's selection instead of the source file.
+
 ## 2026-11-29 — macOS Edit menu
 
 Undo and Redo follow the active editor’s history. Timeline supports Undo, and

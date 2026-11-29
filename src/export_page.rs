@@ -480,7 +480,9 @@ impl Page {
         if matches!(edit, Edit::Paste) {
             if let Some(text) = crate::open::paste_text() { self.text_input(&text); }
         } else {
-            self.filename_cursor.apply(self.bitrate_edit.as_mut().or(self.filename_edit.as_mut()).unwrap(), edit);
+            let value = self.bitrate_edit.as_mut().or(self.filename_edit.as_mut()).unwrap();
+            if let (Edit::Copy | Edit::Cut, Some(text)) = (edit, self.filename_cursor.selected(value)) { crate::open::copy_text(text); }
+            self.filename_cursor.apply(value, edit);
         }
         true
     }

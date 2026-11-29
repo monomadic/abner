@@ -129,6 +129,13 @@ mod imp {
         unsafe { ab_copy_file(path.as_ptr()); }
     }
 
+    /// Plain text onto the general pasteboard: a text field's Copy and Cut.
+    /// Main thread.
+    pub fn copy_text(text: &str) {
+        let Ok(text) = std::ffi::CString::new(text) else { return };
+        unsafe { ab_copy_text(text.as_ptr()); }
+    }
+
     /// Copy the absolute pathname as plain text. Main thread.
     pub fn copy_pathname(path: &std::path::Path) {
         let Ok(path) = std::path::absolute(path) else { return };
@@ -197,6 +204,7 @@ mod imp {
     pub fn copy_png(_bytes: &[u8]) {}
     pub fn copy_file(_path: &std::path::Path) {}
     pub fn copy_pathname(_path: &std::path::Path) {}
+    pub fn copy_text(_text: &str) {}
     pub fn reveal(path: &std::path::Path) {
         // No Finder: open the containing folder with the desktop's opener.
         let Some(dir) = path.parent() else { return };
@@ -227,7 +235,7 @@ pub struct Opened {
     pub add: Vec<std::path::PathBuf>,
 }
 
-pub use imp::{paste_text, choose_files, copy_file, copy_pathname, copy_png, drain, install, reveal, sync_menus, take_menu_requests, take_view_request};
+pub use imp::{paste_text, choose_files, copy_file, copy_pathname, copy_text, copy_png, drain, install, reveal, sync_menus, take_menu_requests, take_view_request};
 
 pub(crate) fn export_destination(name: &str, directory: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     let directory = directory.filter(|p| !p.as_os_str().is_empty())

@@ -15,7 +15,16 @@ pub(crate) enum Edit {
     Clear,
     DeleteToStart,
     SelectAll,
+    /// Shift with a move: the caret goes, the other end of the selection stays.
+    SelectLeft,
+    SelectRight,
+    SelectStart,
+    SelectEnd,
     Paste,
+    /// The host puts `Cursor::selected` on the pasteboard; the text stays.
+    Copy,
+    /// As `Copy`, then the selection is deleted.
+    Cut,
 }
 
 /// Where the caret can sit in the focused field, as the renderer laid it out
@@ -140,6 +149,11 @@ impl Cursor {
     pub fn selection(&self, text: &str) -> Option<(usize, usize)> {
         let (a, b) = (boundary(text, self.anchor?), self.position(text));
         (a != b).then(|| (a.min(b), a.max(b)))
+    }
+
+    /// The selected text: what Copy and Cut put on the pasteboard.
+    pub fn selected<'a>(&self, text: &'a str) -> Option<&'a str> {
+        self.selection(text).map(|(from, to)| &text[from..to])
     }
 
     /// On for half a second, off for half, restarting at every edit.
@@ -279,7 +293,20 @@ impl Cursor {
                 self.offset = Some(value.len());
                 return;
             }
-            Edit::Paste => return,
+            Edit::Paste | Edit::Copy => return,
+            Edit::Cut if selection.is_none() => return,
+            Edit::SelectLeft | Edit::SelectRight | Edit::SelectStart | Edit::SelectEnd => {
+                let to = match edit {
+                    Edit::SelectLeft => before(),
+                    Edit::SelectRight => after(),
+                    Edit::SelectStart => 0,
+                    _ => value.len(),
+                };
+                // The first shifted move leaves the anchor where the caret was.
+                self.anchor = Some(self.anchor.map_or(at, |anchor| boundary(value, anchor)));
+                self.offset = Some(to);
+                return;
+            }
             // An arrow collapses a selection to that end of it.
             Edit::Left => selection.map_or_else(before, |s| s.0),
             Edit::Right => selection.map_or_else(after, |s| s.1),
@@ -392,6 +419,39 @@ mod tests {
         assert_eq!(cursor.selection(&value), Some((0, 4)));
         cursor.insert(&mut value, "z", usize::MAX);
         assert_eq!(value, "z");
+    }
+
+    #[test]
+    fn shifted_moves_extend_the_selection_and_cut_removes_it() {
+        let mut value = String::from("ab👩‍💻cd");
+        let mut cursor = Cursor::default();
+        cursor.apply(&mut value, Edit::SelectLeft);
+        cursor.apply(&mut value, Edit::SelectLeft);
+        assert_eq!(cursor.selected(&value), Some("cd"));
+        // The anchor stays at the end; the caret crosses a whole grapheme.
+        cursor.apply(&mut value, Edit::SelectLeft);
+        assert_eq!(cursor.selected(&value), Some("👩‍💻cd"));
+        cursor.apply(&mut value, Edit::SelectRight);
+        assert_eq!(cursor.selected(&value), Some("cd"));
+        cursor.apply(&mut value, Edit::SelectStart);
+        assert_eq!(cursor.selection(&value), Some((0, value.len())));
+        // Back past the anchor it selects nothing, then the other way.
+        cursor.apply(&mut value, Edit::SelectEnd);
+        assert_eq!(cursor.selected(&value), None);
+        cursor.apply(&mut value, Edit::Left);
+        cursor.apply(&mut value, Edit::Left);
+        cursor.apply(&mut value, Edit::SelectEnd);
+        assert_eq!(cursor.selected(&value), Some("cd"));
+        cursor.apply(&mut value, Edit::Copy);
+        assert_eq!(cursor.selected(&value), Some("cd"), "Copy leaves it be");
+        cursor.apply(&mut value, Edit::Cut);
+        assert_eq!((value.as_str(), cursor.selected(&value)), ("ab👩‍💻", None));
+        cursor.apply(&mut value, Edit::Cut);
+        assert_eq!(value, "ab👩‍💻", "nothing selected: nothing cut");
+        // A plain move drops the selection, collapsing to that end of it.
+        cursor.apply(&mut value, Edit::SelectStart);
+        cursor.apply(&mut value, Edit::Right);
+        assert_eq!((cursor.position(&value), cursor.selection(&value)), (value.len(), None));
     }
 
     #[test]

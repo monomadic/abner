@@ -929,12 +929,23 @@ impl ApplicationHandler for Runner {
                 let control = self.mods.control_key();
                 let line_edge = command || self.mods.alt_key();
                 let edit = match event.key_without_modifiers() {
-                    WinitKey::Named(NamedKey::ArrowLeft) => Some(if line_edge { Edit::Start } else { Edit::Left }),
-                    WinitKey::Named(NamedKey::ArrowRight) => Some(if line_edge { Edit::End } else { Edit::Right }),
+                    // ⇧ with a move selects on the way.
+                    WinitKey::Named(NamedKey::ArrowLeft) => Some(match (self.mods.shift_key(), line_edge) {
+                        (false, false) => Edit::Left, (false, true) => Edit::Start,
+                        (true, false) => Edit::SelectLeft, (true, true) => Edit::SelectStart,
+                    }),
+                    WinitKey::Named(NamedKey::ArrowRight) => Some(match (self.mods.shift_key(), line_edge) {
+                        (false, false) => Edit::Right, (false, true) => Edit::End,
+                        (true, false) => Edit::SelectRight, (true, true) => Edit::SelectEnd,
+                    }),
                     WinitKey::Named(NamedKey::Backspace) => Some(if command { Edit::DeleteToStart } else { Edit::Backspace }),
                     WinitKey::Named(NamedKey::Delete) => Some(Edit::Delete),
                     WinitKey::Character(s) if command => match s.to_ascii_lowercase().as_str() {
                         "a" => Some(Edit::SelectAll),
+                        // ⌘C reaches a text field through Edit > Copy
+                        // (`App::menu`); the menu takes the chord first.
+                        "c" if !self.mods.shift_key() => Some(Edit::Copy),
+                        "x" => Some(Edit::Cut),
                         "v" => Some(Edit::Paste),
                         _ => None,
                     },

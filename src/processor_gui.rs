@@ -1775,6 +1775,8 @@ impl Panel {
             if let Some(text) = crate::open::paste_text() { self.text_input(&text); }
         } else {
             let value = if self.search_focused() { &mut self.picker.as_mut().unwrap().search } else { self.preset_name.as_mut().or_else(|| self.editing.as_mut().map(|(_, value)| value)).unwrap() };
+            // Copy and Cut put the selection on the pasteboard first.
+            if let (crate::text_edit::Edit::Copy | crate::text_edit::Edit::Cut, Some(text)) = (edit, self.text_cursor.selected(value)) { crate::open::copy_text(text); }
             self.text_cursor.apply(value, edit);
             if self.search_focused() { self.search_changed(); }
         }
