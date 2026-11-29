@@ -8,12 +8,12 @@
 //! in-app "Add sources" picker load into the current process. The notify hook covers the running-app case: an open
 //! landing while the loop sleeps on the idle tick still redraws promptly.
 //!
-//! The native File / View / Frame / Mask menus live here too (`open_shim.m` builds
+//! The native File / Edit / View / Frame / Mask menus live here too (`open_shim.m` builds
 //! them): a menu pick queues a `MenuAction` the same way, the runner applies
 //! it in `about_to_wait`, and `sync_menus` re-derives every item's state
 //! from `App` each turn — never from the click.
 
-/// A pick from the native File or Frame menu. Numbers match open_shim.m.
+/// A pick from the native menus. Numbers match open_shim.m.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
     /// File > Open… (⌘O): the add-sources picker.
@@ -24,10 +24,13 @@ pub enum MenuAction {
     Export,
     /// File > Close (⌘W): the focused clip; the empty window quits.
     Close,
-    /// Frame > Copy Frame as PNG (⌘C): the focused clip's frame on screen.
+    /// Frame > Copy Frame as PNG (⇧⌘C): the focused clip's frame on screen.
     CopyFrame,
-    /// File > Copy Pathname: the focused clip’s absolute pathname.
+    /// Edit > Copy Path: the focused clip’s absolute pathname.
     CopyPathname,
+    CopyFile,
+    Undo,
+    Redo,
     /// Mask > Import…: a PNG becomes the mask being painted.
     MaskImport,
     /// Mask > Export…: the mask as a PNG, wherever the save panel says.
@@ -51,6 +54,9 @@ impl MenuAction {
             8 => Self::MaskExport,
             9 => Self::MaskClear,
             10 => Self::MaskAutodetect,
+            11 => Self::CopyFile,
+            12 => Self::Undo,
+            13 => Self::Redo,
             _ => return None,
         })
     }
@@ -74,7 +80,8 @@ mod imp {
 
     unsafe extern "C" {
         fn ab_choose_files();
-        fn ab_sync_menus(mode: i32, has_clips: bool, can_export: bool, mask: i32, view_cb: extern "C" fn(i32), menu_cb: extern "C" fn(i32));
+        fn ab_sync_menus(mode: i32, has_clips: bool, can_export: bool, can_undo: bool, can_redo: bool, mask: i32, view_cb: extern "C" fn(i32), menu_cb: extern "C" fn(i32));
+        fn ab_copy_file(path: *const c_char);
         fn ab_copy_text(text: *const c_char);
         fn ab_copy_png(bytes: *const u8, len: usize);
         fn ab_reveal_in_finder(path: *const c_char);
@@ -106,14 +113,20 @@ mod imp {
     /// Main-thread only. Derive checkmarks and enabled items from App,
     /// never from menu clicks.
     /// `mask` is `App::mask_menu`: `None` hides the Mask menu.
-    pub fn sync_menus(mode: usize, has_clips: bool, can_export: bool, mask: Option<super::MaskMenu>) {
+    pub fn sync_menus(mode: usize, has_clips: bool, can_export: bool, history: super::EditHistory, mask: Option<super::MaskMenu>) {
         let mask = mask.map_or(-1, |m| i32::from(m.autodetect) | i32::from(m.enabled) << 1);
-        unsafe { ab_sync_menus(mode as i32, has_clips, can_export, mask, on_view, on_menu); }
+        unsafe { ab_sync_menus(mode as i32, has_clips, can_export, history.undo, history.redo, mask, on_view, on_menu); }
     }
 
     /// Encoded PNG bytes onto the general pasteboard. Main thread.
     pub fn copy_png(bytes: &[u8]) {
         unsafe { ab_copy_png(bytes.as_ptr(), bytes.len()); }
+    }
+
+    pub fn copy_file(path: &std::path::Path) {
+        let Ok(path) = std::path::absolute(path) else { return };
+        let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return };
+        unsafe { ab_copy_file(path.as_ptr()); }
     }
 
     /// Copy the absolute pathname as plain text. Main thread.
@@ -180,8 +193,9 @@ mod imp {
     pub fn choose_files() {}
     pub fn take_view_request() -> Option<usize> { None }
     pub fn take_menu_requests() -> Vec<super::MenuAction> { Vec::new() }
-    pub fn sync_menus(_mode: usize, _has_clips: bool, _can_export: bool, _mask: Option<super::MaskMenu>) {}
+    pub fn sync_menus(_mode: usize, _has_clips: bool, _can_export: bool, _history: super::EditHistory, _mask: Option<super::MaskMenu>) {}
     pub fn copy_png(_bytes: &[u8]) {}
+    pub fn copy_file(_path: &std::path::Path) {}
     pub fn copy_pathname(_path: &std::path::Path) {}
     pub fn reveal(path: &std::path::Path) {
         // No Finder: open the containing folder with the desktop's opener.
@@ -213,7 +227,7 @@ pub struct Opened {
     pub add: Vec<std::path::PathBuf>,
 }
 
-pub use imp::{paste_text, choose_files, copy_pathname, copy_png, drain, install, reveal, sync_menus, take_menu_requests, take_view_request};
+pub use imp::{paste_text, choose_files, copy_file, copy_pathname, copy_png, drain, install, reveal, sync_menus, take_menu_requests, take_view_request};
 
 pub(crate) fn export_destination(name: &str, directory: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     let directory = directory.filter(|p| !p.as_os_str().is_empty())
@@ -230,6 +244,12 @@ pub(crate) fn export_destination(name: &str, directory: Option<&std::path::Path>
     }
     #[cfg(not(target_os="macos"))]
     { Some(directory.join(name)) }
+}
+
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct EditHistory {
+    pub undo: bool,
+    pub redo: bool,
 }
 
 /// What the Mask menu shows this turn (`App::mask_menu`).

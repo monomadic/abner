@@ -102,6 +102,7 @@ pub enum Cmd {
     OpenDirectory(std::path::PathBuf),
     /// File > Reveal in Finder: select this clip in a Finder window.
     Reveal(std::path::PathBuf),
+    CopyFile(std::path::PathBuf),
     CopyPathname(std::path::PathBuf),
     /// Mask > Import…: ask for a PNG (starting in this directory), then
     /// `App::import_mask`.
@@ -2007,7 +2008,19 @@ impl App {
         ws.rail > 0.0 && x >= 0.0 && x < ws.rail && y >= HEADER_H && y < bottom
     }
 
-    /// A pick from the native File / Frame menu (`open::MenuAction`).
+    pub fn edit_history(&self) -> crate::open::EditHistory {
+        use crate::open::EditHistory;
+        if self.leave_prompt.is_some() || self.processors.modal_open() || self.export_page.open {
+            return EditHistory::default();
+        }
+        if self.mask_mode {
+            EditHistory { undo: self.can_undo_mask(), redo: self.can_redo_mask() }
+        } else {
+            EditHistory { undo: self.cut_mode && self.cut.as_ref().is_some_and(Cut::can_undo), redo: false }
+        }
+    }
+
+    /// A pick from the native menus (`open::MenuAction`).
     pub fn menu(&mut self, action: crate::open::MenuAction) {
         use crate::open::MenuAction as M;
         match action {
@@ -2016,11 +2029,14 @@ impl App {
             M::Reveal => if self.ready() {
                 self.cmds.push(Cmd::Reveal(self.videos[self.active].info.path.clone()));
             },
-            M::CopyPathname => {
+            M::CopyFile | M::CopyPathname => {
                 if let Some(video) = self.videos.get(self.active) {
-                    self.cmds.push(Cmd::CopyPathname(video.info.path.clone()));
+                    let path = video.info.path.clone();
+                    self.cmds.push(if action == M::CopyFile { Cmd::CopyFile(path) } else { Cmd::CopyPathname(path) });
                 }
             }
+            M::Undo => if self.edit_history().undo { self.key(Key::Undo); },
+            M::Redo => if self.edit_history().redo { self.key(Key::Redo); },
             M::Export => self.export(),
             M::CopyFrame => self.copy_frame(),
             M::MaskImport | M::MaskExport | M::MaskClear | M::MaskAutodetect => {
@@ -9433,9 +9449,14 @@ mod tests {
         app.apply_watermark(crate::watermark::Proposal{pixels:proposal,samples:16, evidence: None, barely_changes: false}, None);
         let detected=app.masks[0].as_ref().unwrap().pixels.clone();
         app.activate(Action::UndoMask);assert_eq!(*app.masks[0].as_ref().unwrap().pixels,*stroke);
-        app.activate(Action::UndoMask);assert_eq!(*app.masks[0].as_ref().unwrap().pixels,*empty);
+        assert!(app.edit_history().undo);
+        app.menu(crate::open::MenuAction::Undo);
+        assert_eq!(*app.masks[0].as_ref().unwrap().pixels,*empty);
         assert!(!app.can_undo_mask());
-        app.activate(Action::RedoMask);app.key(Key::Redo);
+        assert!(!app.edit_history().undo && app.edit_history().redo);
+        app.activate(Action::RedoMask);
+        app.menu(crate::open::MenuAction::Redo);
+        assert!(!app.edit_history().redo);
         assert_eq!(*app.masks[0].as_ref().unwrap().pixels,*detected);
         app.activate(Action::UndoMask);
         app.mouse_down(r.x+r.w*0.2,r.y+r.h*0.2);app.mouse_up();
@@ -10608,10 +10629,11 @@ mod tests {
     }
 
     #[test]
-    fn copy_pathname_targets_the_focused_source() {
+    fn edit_copy_commands_target_the_focused_source() {
         use crate::open::MenuAction;
 
         let mut empty = App::new(Vec::new(), &crate::config::Config::default());
+        empty.menu(MenuAction::CopyFile);
         empty.menu(MenuAction::CopyPathname);
         assert!(empty.take_cmds().is_empty());
 
@@ -10621,6 +10643,8 @@ mod tests {
         app.videos[1].info.path = focused.clone();
         app.select(1);
         app.take_cmds();
+        app.menu(MenuAction::CopyFile);
+        assert!(matches!(app.take_cmds().as_slice(), [Cmd::CopyFile(path)] if path == &focused));
         app.menu(MenuAction::CopyPathname);
         assert!(matches!(
             app.take_cmds().as_slice(),
@@ -11203,7 +11227,8 @@ mod tests {
         assert_eq!(app.cut.as_ref().unwrap().splits(), &[1.0]);
         press(&mut app, CutAction::ToggleSplit);
         assert!(!app.split_tool);
-        app.cut_action(CutAction::Undo);
+        assert!(app.edit_history().undo && !app.edit_history().redo);
+        app.menu(crate::open::MenuAction::Undo);
         assert!(app.cut.as_ref().unwrap().splits().is_empty());
         let splits: Vec<_> = app.controls().into_iter().filter(|c| matches!(c.action, Action::Cut(CutAction::Split))).collect();
         assert_eq!(splits.len(), 1, "only the footer carries a one-shot Split");

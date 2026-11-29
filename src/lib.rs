@@ -677,6 +677,7 @@ impl Runner {
                     if let Some(w) = &self.window { w.request_redraw(); }
                 }
                 Cmd::Reveal(path) => open::reveal(&path),
+                Cmd::CopyFile(path) => open::copy_file(&path),
                 Cmd::CopyPathname(path) => open::copy_pathname(&path),
                 Cmd::Quit => event_loop.exit(),
                 Cmd::ToggleFullscreen => {
@@ -1226,7 +1227,7 @@ impl ApplicationHandler for Runner {
             self.app.notify(message);
             if let Some(w) = &self.window { w.request_redraw(); }
         }
-        open::sync_menus(self.app.workspace_mode(), self.app.ready(), self.app.can_export(), self.app.mask_menu());
+        open::sync_menus(self.app.workspace_mode(), self.app.ready(), self.app.can_export(), self.app.edit_history(), self.app.mask_menu());
         // The cadence rules live in `schedule` (tested there), not here.
         let Some(w) = &self.window else { return };
         match schedule::next_frame(

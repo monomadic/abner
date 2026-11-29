@@ -1,5 +1,12 @@
 # abner — history
 
+## 2026-11-29 — macOS Edit menu
+
+Undo and Redo follow the active editor’s history. Timeline supports Undo, and
+mask painting supports both. Copy (⌘C) puts the focused source file on the
+pasteboard for Finder. Copy Path copies its absolute path as text. Frame >
+Copy Frame as PNG moves to ⇧⌘C.
+
 ## 2026-11-27 — Finish processed exports on shares without hard links
 
 When a volume rejects hard links, Abner reserves the output filename and moves
