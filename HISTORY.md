@@ -1,5 +1,10 @@
 # abner — history
 
+## 2026-11-29 — Text fields: Option-Backspace deletes a word
+
+⌥⌫ deletes back to the start of the word behind the caret, taking any spaces
+or punctuation in between; with a selection it deletes the selection, as ⌫ does.
+
 ## 2026-11-29 — Text fields: Option-arrows move by word
 
 ⌥← goes to the start of the word behind the caret and ⌥→ to the end of the

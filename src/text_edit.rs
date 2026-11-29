@@ -18,6 +18,8 @@ pub(crate) enum Edit {
     Delete,
     Clear,
     DeleteToStart,
+    /// Option with Backspace: back to the start of the word behind the caret.
+    DeleteWord,
     SelectAll,
     /// Shift with a move: the caret goes, the other end of the selection stays.
     SelectLeft,
@@ -350,6 +352,7 @@ impl Cursor {
                     (Edit::Backspace, None) => (before(), at),
                     (Edit::Delete, None) => (at, after()),
                     (Edit::DeleteToStart, None) => (0, at),
+                    (Edit::DeleteWord, None) => (word_before(value, at), at),
                     _ => unreachable!(),
                 };
                 value.replace_range(start..end, "");
@@ -483,6 +486,24 @@ mod tests {
         cursor.apply(&mut value, Edit::SelectStart);
         cursor.apply(&mut value, Edit::Right);
         assert_eq!((cursor.position(&value), cursor.selection(&value)), (value.len(), None));
+    }
+
+    #[test]
+    fn option_backspace_deletes_the_word_behind_the_caret() {
+        let mut value = String::from("low dub, clip_2");
+        let mut cursor = Cursor::default();
+        cursor.apply(&mut value, Edit::DeleteWord);
+        assert_eq!((value.as_str(), cursor.position(&value)), ("low dub, ", 9));
+        // From between words it takes the gap and the word before it.
+        cursor.apply(&mut value, Edit::DeleteWord);
+        assert_eq!((value.as_str(), cursor.position(&value)), ("low ", 4));
+        // A selection goes instead of a word.
+        cursor.apply(&mut value, Edit::SelectLeft);
+        cursor.apply(&mut value, Edit::DeleteWord);
+        assert_eq!(value, "low");
+        cursor.apply(&mut value, Edit::DeleteWord);
+        cursor.apply(&mut value, Edit::DeleteWord);
+        assert_eq!((value.as_str(), cursor.position(&value)), ("", 0));
     }
 
     #[test]

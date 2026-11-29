@@ -939,7 +939,7 @@ impl ApplicationHandler for Runner {
                         (false, 0) => Edit::Right, (false, 1) => Edit::WordRight, (false, _) => Edit::End,
                         (true, 0) => Edit::SelectRight, (true, 1) => Edit::SelectWordRight, (true, _) => Edit::SelectEnd,
                     }),
-                    WinitKey::Named(NamedKey::Backspace) => Some(if command { Edit::DeleteToStart } else { Edit::Backspace }),
+                    WinitKey::Named(NamedKey::Backspace) => Some(match reach { 0 => Edit::Backspace, 1 => Edit::DeleteWord, _ => Edit::DeleteToStart }),
                     WinitKey::Named(NamedKey::Delete) => Some(Edit::Delete),
                     WinitKey::Character(s) if command => match s.to_ascii_lowercase().as_str() {
                         "a" => Some(Edit::SelectAll),
