@@ -28,6 +28,9 @@ pub struct Job {
     pub output: PathBuf,
     pub stages: Vec<Stage>,
     pub copy_audio: bool,
+    /// An 8-bit greyscale PNG of the video's size, bound to the first stage's
+    /// mask input; see [`crate::mask`].
+    pub mask: Option<PathBuf>,
     /// Bounds frame batches, excluding model/runtime allocations and decoder caches.
     pub memory_bytes: usize,
 }
@@ -493,13 +496,18 @@ pub fn run(
         .create_new(true)
         .open(&path)
         .map_err(err)?;
-    let mut chain = Chain::new(
+    let inputs = match &job.mask {
+        Some(path) => crate::mask::bindings(registry, &job.stages, path, [w, h])?,
+        None => Default::default(),
+    };
+    let mut chain = Chain::with_inputs(
         registry,
         &job.stages,
         w,
         h,
         job.memory_bytes,
         cancel.clone(),
+        inputs,
     )?;
     chain.configure_input_rate(registry, &job.stages, [vt.timescale, delta])?;
     let tracker = crate::progress::ProgressTracker::new(chain.stages(), progress);

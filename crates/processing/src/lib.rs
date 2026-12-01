@@ -2,6 +2,7 @@
 //! Plugins own their algorithms; this crate owns chain execution and media jobs.
 pub mod cli;
 pub mod color;
+pub mod mask;
 pub mod media;
 pub mod negotiation;
 pub mod progress;
@@ -112,6 +113,20 @@ impl Chain {
         budget: usize,
         cancellation: Cancellation,
     ) -> Result<Self> {
+        Self::with_inputs(registry, stages, width, height, budget, cancellation, Default::default())
+    }
+    /// [`Chain::new`] with spatial inputs (a mask, say) bound to the first
+    /// stage. A stage whose required input is not bound is refused here,
+    /// before any frame is decoded.
+    pub fn with_inputs(
+        registry: &Registry,
+        stages: &[Stage],
+        width: usize,
+        height: usize,
+        budget: usize,
+        cancellation: Cancellation,
+        mut inputs: abner_processor_api::SpatialBindings,
+    ) -> Result<Self> {
         cancellation.check()?;
         if width == 0 || height == 0 || width > 8192 || height > 8192 || width * height * 6 > budget
         {
@@ -134,10 +149,12 @@ impl Chain {
         let mut sessions = Vec::new();
         for stage in stages {
             cancellation.check()?;
-            let session = registry.get(&stage.processor)?.create(
+            let session = abner_processor_api::create_bound(
+                registry.get(&stage.processor)?,
                 dimensions[0],
                 dimensions[1],
                 &stage.settings,
+                std::mem::take(&mut inputs),
             )?;
             dimensions = session.output_dimensions();
             if dimensions.contains(&0)

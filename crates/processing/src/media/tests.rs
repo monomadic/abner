@@ -170,6 +170,7 @@ fn native_roundtrip_preserves_audio_timing_and_never_overwrites() {
         output: work.0.join("output.mov"),
         stages: vec![],
         copy_audio: true,
+        mask: None,
         memory_bytes: 1024 * 1024,
     };
     let report = run(
@@ -291,6 +292,7 @@ fn retimed_output_keeps_duration_and_failed_jobs_publish_nothing() {
             settings: serde_json::json!({}),
         }],
         copy_audio: true,
+        mask: None,
         memory_bytes: 1024 * 1024,
     };
     let report = run(&job, &registry, &Cancellation::default(), Arc::new(|_| {})).unwrap();
@@ -387,6 +389,7 @@ fn native_yuv_plugin_matches_empty_chain_encoded_packets() {
         output: work.0.join("identity.mov"),
         stages: vec![],
         copy_audio: true,
+        mask: None,
         memory_bytes: 1024 * 1024,
     };
     let mut registry = Registry::default();
@@ -475,6 +478,7 @@ fn job_progress_folds_frame_steps_into_the_total() {
         output: work.0.join("out.mov"),
         stages: vec![Stage { processor: "stepping".into(), settings: serde_json::json!({}) }],
         copy_audio: true,
+        mask: None,
         memory_bytes: 1024 * 1024,
     };
     let mut registry = Registry::default();
@@ -497,4 +501,100 @@ fn job_progress_folds_frame_steps_into_the_total() {
     // Each call's last step ends with the call: no stale 4/4 on the frame bar.
     assert!(seen.iter().filter(|p| p.frame.is_none()).count() >= total as usize);
     assert!(seen.last().unwrap().frame.is_none());
+}
+
+static MASKED_PIXELS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+struct MaskFixture;
+struct MaskSession(Cancellation);
+impl abner_processor_api::Session for MaskSession {
+    fn process(&mut self, _: Frame) -> Result<Vec<Frame>> {
+        Err("the mask did not reach the session".into())
+    }
+    fn process_with_inputs(
+        &mut self,
+        mut frame: Frame,
+        inputs: Vec<abner_processor_api::SpatialInput>,
+    ) -> Result<Vec<Frame>> {
+        let mask = inputs[0].mask.as_ref().ok_or("no mask")?;
+        assert_eq!(inputs[0].region, [0, 0, 64, 64]);
+        for (pixel, _) in frame.pixels.as_chunks_mut::<3>().0.iter_mut().zip(mask).filter(|(_, m)| **m > 0) {
+            *pixel = [65535; 3];
+            MASKED_PIXELS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        Ok(vec![frame])
+    }
+    fn finish(&mut self) -> Result<Vec<Frame>> {
+        Ok(vec![])
+    }
+    fn output_dimensions(&self) -> [usize; 2] {
+        [64, 64]
+    }
+    fn cancellation(&self) -> Cancellation {
+        self.0.clone()
+    }
+    fn progress(&self) -> abner_processor_api::Progress {
+        abner_processor_api::Progress { phase: "mask".into(), completed: 0, total: None }
+    }
+}
+impl abner_processor_api::Factory for MaskFixture {
+    fn descriptor(&self) -> abner_processor_api::Descriptor {
+        abner_processor_api::Descriptor {
+            id: "mask-fixture".into(),
+            name: "Mask fixture".into(),
+            settings_schema: serde_json::json!({}),
+            presets: vec![],
+        }
+    }
+    fn spatial_inputs(&self) -> Vec<abner_processor_api::SpatialInputDescriptor> {
+        vec![abner_processor_api::SpatialInputDescriptor {
+            key: "area".into(),
+            title: "Area".into(),
+            kind: abner_processor_api::SpatialInputKind::Mask,
+            required: true,
+        }]
+    }
+    fn create(&self, _: usize, _: usize, _: &serde_json::Value) -> Result<Box<dyn abner_processor_api::Session>> {
+        Ok(Box::new(MaskSession(Cancellation::default())))
+    }
+}
+#[test]
+fn a_mask_file_reaches_the_first_stage_on_every_frame() {
+    let path = std::env::temp_dir().join(format!(
+        "processing-mask-job-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    fs::create_dir(&path).unwrap();
+    let work = Work(path);
+    let input = work.0.join("source.mov");
+    fixture(&input);
+    let mut selection = vec![0u8; 64 * 64];
+    selection[..10].fill(255);
+    let mask = work.0.join("mask.png");
+    crate::mask::write(&mask, 64, 64, png::ColorType::Grayscale, &selection);
+    let mut registry = Registry::default();
+    registry.register(Box::new(MaskFixture)).unwrap();
+    let mut job = Job {
+        input,
+        output: work.0.join("output.mov"),
+        stages: vec![Stage { processor: "mask-fixture".into(), settings: serde_json::json!({}) }],
+        copy_audio: true,
+        mask: Some(mask.clone()),
+        memory_bytes: 1024 * 1024,
+    };
+    let quiet = || Arc::new(|_: &crate::progress::JobProgress| {});
+    let report = run(&job, &registry, &Cancellation::default(), quiet()).unwrap();
+    assert_eq!(report.frames, 3);
+    assert_eq!(MASKED_PIXELS.load(std::sync::atomic::Ordering::Relaxed), 3 * 10);
+    // A required mask that was not given, or one of the wrong size, stops
+    // the job before any output exists.
+    job.output = work.0.join("unbound.mov");
+    job.mask = None;
+    let error = run(&job, &registry, &Cancellation::default(), quiet()).unwrap_err();
+    assert_eq!(error, "Configure Area first");
+    crate::mask::write(&mask, 2, 2, png::ColorType::Grayscale, &[255; 4]);
+    job.mask = Some(mask);
+    let error = run(&job, &registry, &Cancellation::default(), quiet()).unwrap_err();
+    assert!(error.contains("is 2 × 2; the video is 64 × 64"), "{error}");
+    assert!(!job.output.exists());
 }

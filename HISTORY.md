@@ -1,5 +1,19 @@
 # abner — history
 
+## 2026-12-01 — Headless CLI: a mask from a file
+
+`run --mask FILE.png` binds an 8-bit greyscale PNG of the video's size to the
+one mask input the first processor declares, for every frame (white selects;
+grey values are coverage). RGB files with three equal channels are accepted;
+colour, alpha, palettes, other bit depths and other sizes are refused. The
+job carries the path (`Job::mask`) and `crates/processing/src/mask.rs` decodes
+and binds it once the video's size is known. `Chain::with_inputs` creates every
+stage through `create_bound`, so a processor whose required input is not
+bound now stops the job before any frame is decoded ("Configure … first")
+where it used to fail on the first frame. As in the application, spatial
+inputs reach the first stage only. Tests cover decoding, binding and a
+three-frame job in which the mask reaches the session on every frame.
+
 ## 2026-12-01 — Sources workspace
 
 Sources now keeps its six comparison modes above the picture, with Crop, Mask

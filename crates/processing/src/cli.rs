@@ -19,6 +19,8 @@ const HELP: &str = "processor-cli list | describe ID | run [OPTIONS]
   --output NEW.mov     ProRes HQ, high-precision RGB input; no overwrite
   --processor ID       one processor; --settings FILE supplies its JSON settings
   --chain FILE         JSON array of {processor, settings}, instead of --processor
+  --mask FILE.png      8-bit greyscale PNG of the video's size; white selects.
+                       Bound to the first processor's mask input for every frame
   --no-audio           omit audio; otherwise copy packets and verify preservation
   --memory-mib N       returned-frame batch budget (default 512; excludes models)
 Unsupported formats are rejected, never silently converted or dropped.";
@@ -73,6 +75,7 @@ pub fn run_args(registry: &Registry, args: impl IntoIterator<Item = String>) -> 
             "--processor",
             "--settings",
             "--chain",
+            "--mask",
             "--memory-mib",
         ]
         .contains(&k.as_str())
@@ -118,6 +121,7 @@ pub fn run_args(registry: &Registry, args: impl IntoIterator<Item = String>) -> 
         output: PathBuf::from(opts.get("--output").ok_or("--output is required")?),
         stages,
         copy_audio: audio,
+        mask: opts.get("--mask").map(PathBuf::from),
         memory_bytes: memory
             .checked_mul(1024 * 1024)
             .ok_or("memory budget overflow")?,
