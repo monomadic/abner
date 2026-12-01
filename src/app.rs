@@ -8,7 +8,7 @@
 //! jump in time — the other stream was already decoding the same moment.
 
 use std::time::Instant;
-use crate::canvas::{Button, Canvas, ButtonBar, TimelineAttachment};
+use crate::canvas::{Button, Canvas, ButtonBar, SourceBarAction, TimelineAttachment};
 
 use crate::cut::{Cut, Snap};
 use crate::player::Player;
@@ -4866,12 +4866,16 @@ impl App {
         }
         // The header is black with no line under it on every page (Figma 612:5852).
         items.push(Item::Rect(RectItem::new(RectPx { x: 0.0, y: 0.0, w: vp.0, h: HEADER_H }, hex_color(0x000000))));
-        for r in [RectPx { x: l.rail - 1.0, y: HEADER_H, w: 1.0, h: vp.1 - HEADER_H - STATUS_H },
-            RectPx { x: l.rail, y: l.canvas.y - 1.0, w: l.canvas.w, h: 1.0 },
+        let sources = self.workspace_mode() == 0;
+        if !sources {
+            items.push(Item::Rect(RectItem::new(RectPx {
+                x: l.rail - 1.0, y: HEADER_H, w: 1.0, h: vp.1 - HEADER_H - STATUS_H,
+            }, WORKSPACE_RULE)));
+        }
+        for r in [RectPx { x: l.rail, y: l.canvas.y - 1.0, w: l.canvas.w, h: 1.0 },
             RectPx { x: l.rail, y: l.transport.y, w: l.canvas.w, h: 1.0 }] {
             items.push(Item::Rect(RectItem::new(r, WORKSPACE_RULE)));
         }
-        let sources = self.workspace_mode() == 0;
         if let Some(bar) = l.surface.button_bar {
             if sources { bar.draw_radii(items, [0., 0., 10., 10.]); } else { bar.draw(items); }
         }
@@ -4904,18 +4908,14 @@ impl App {
                     inspector_label(items, r.x+r.w/2., r.y+r.h/2., 12., hex_color(if control.selected { 0xf4f3ed } else { 0xaaaaaa }), control.label, Align::Center, r.w-4.);
                     continue;
                 }
-                let icon = match control.action { Action::LaunchEditor(true) => Some(22), Action::LaunchEditor(false) => Some(23), Action::CopySource => Some(24), _ => None };
-                if let Some(index) = icon {
-                    let rgb = match (control.action, disabled, hovered) {
-                        (_, true, _) => 0x393939,
-                        (Action::CopySource, _, true) => 0x2878ff,
-                        (Action::CopySource, _, false) => 0x005cff,
-                        (_, _, true) => 0x636363,
-                        _ => 0x535151,
-                    };
-                    items.push(Item::Rect(RectItem { radius: 4., ..RectItem::new(r,hex_color(rgb)) }));
-                    items.push(Item::FrameIcon { x:r.x+10., y:r.y+4.5, index });
-                    inspector_label(items,r.x+28.,r.y+11.,12.,hex_color(0xe6e6e6),control.label,Align::Left,r.w-30.);
+                let action = match control.action {
+                    Action::LaunchEditor(true) => Some(SourceBarAction::Crop),
+                    Action::LaunchEditor(false) => Some(SourceBarAction::Mask),
+                    Action::CopySource => Some(SourceBarAction::SaveCopy),
+                    _ => None,
+                };
+                if let Some(action) = action {
+                    ButtonBar::source_action(items, r, action, &control.label, hovered, disabled);
                     continue;
                 }
                 if matches!(control.action, Action::Param(_)) { control.draw(items,hovered,disabled); continue; }
@@ -5072,7 +5072,7 @@ impl App {
             items.push(Item::Clip(None));
             let hover = self.cursor_inside && contains(toggle,self.cursor.0,self.cursor.1);
             items.push(Item::Rect(RectItem {radius:5.,..RectItem::new(toggle,hex_color(if hover {0x333333} else {0x1c1d1c}))}));
-            items.push(Item::FrameIcon { x:toggle.x+7.,y:toggle.y+7.,index:25 });
+            items.push(Item::FrameIcon { x:toggle.x+7.,y:toggle.y+7.,index:22 });
         } else {
             draw_sidebar_toggle(items, toggle, false, self.show_sources, self.cursor_inside && contains(toggle, self.cursor.0, self.cursor.1));
             items.push(Item::Clip(None));
@@ -10602,7 +10602,12 @@ mod tests {
                 let mut items = Vec::new();
                 if cut_mode { app.build_cut_hud(&mut items, vp); }
                 else { app.build_hud(&mut items, vp); }
-                assert!(items.iter().any(|i| match i { Item::Label(t) => t.string == copy.label, Item::Text(t) => t.text == copy.label, _ => false }));
+                assert!(items.iter().any(|i| matches!(i, Item::Label(t) if t.string == copy.label)));
+                if !cut_mode {
+                    for label in ["Crop", "Mask"] {
+                        assert!(items.iter().any(|i| matches!(i, Item::Label(t) if t.string == label)));
+                    }
+                }
             }
         }
     }

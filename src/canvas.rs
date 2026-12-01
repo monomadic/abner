@@ -8,6 +8,8 @@ pub(crate) struct ButtonBar {
     pub r: RectPx,
 }
 
+pub(crate) enum SourceBarAction { Crop, Mask, SaveCopy }
+
 enum ButtonStyle {
     Standard,
     Primary,
@@ -239,6 +241,31 @@ impl ButtonBar {
     pub fn primary(items: &mut Vec<Item>, r: RectPx, label: &str, hovered: bool, disabled: bool) {
         Self::paint_button(items, r, label, false, hovered, disabled, ButtonStyle::Primary);
     }
+    /// The Sources bar uses a 14×13 Figma icon and an SF Pro Medium label.
+    pub fn source_action(items: &mut Vec<Item>, r: RectPx, action: SourceBarAction, label: &str,
+                         hovered: bool, disabled: bool) {
+        use figleaf::{ImagePaint, Paint, Text, paint::Align};
+        use std::sync::LazyLock;
+        use crate::render::toolbar_icon_image;
+
+        static CROP: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/sources-icons/crop.svg")));
+        static MASK: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/sources-icons/mask.svg")));
+        static COPY: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/sources-icons/save-copy.svg")));
+        let (image, normal, hover) = match action {
+            SourceBarAction::Crop => (&*CROP, 0x535151, 0x636363),
+            SourceBarAction::Mask => (&*MASK, 0x535151, 0x636363),
+            SourceBarAction::SaveCopy => (&*COPY, 0x005cff, 0x2878ff),
+        };
+        let fill = if disabled { 0x393939 } else if hovered { hover } else { normal };
+        items.push(Item::Shape(Shape::rect(rect(r)).radius(4.).fill(hex_color(fill))));
+        let glyph = Rect::new(r.x + 10., r.y + (r.h - 13.) / 2., 14., 13.);
+        items.push(Item::Shape(Shape::rect(glyph).paint(Paint::Image(ImagePaint::new(image.clone())))));
+        let bounds = Rect::new(r.x + 28., r.y, (r.w - 30.).max(1.), r.h);
+        items.push(Item::Label(Text::new(label, bounds).font(1).size(12., 16.)
+            .color(hex_color(if disabled { 0x858587 } else { 0xe6e6e6 }))
+            .align(Align::Start, Align::Center).clip(bounds)));
+    }
+
     /// Center labels in controls that share a narrow bar.
     pub fn compact(items: &mut Vec<Item>, r: RectPx, label: &str, hovered: bool, disabled: bool, primary: bool) {
         Self::paint_button(items, r, label, false, hovered, disabled, ButtonStyle::Compact { primary });

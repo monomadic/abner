@@ -128,7 +128,7 @@ fn decode_logo() -> Logo {
 }
 
 // Original Figma card-instance exports, including their intrinsic view boxes.
-const FRAME_ICON_SVGS: [&[u8]; 26] = [
+const FRAME_ICON_SVGS: [&[u8]; 23] = [
     include_bytes!("../assets/frame-icons/key.svg"), include_bytes!("../assets/frame-icons/i.svg"),
     include_bytes!("../assets/frame-icons/p.svg"), include_bytes!("../assets/frame-icons/b.svg"),
     include_bytes!("../assets/spatial-icons/mask.svg"), include_bytes!("../assets/spatial-icons/crop.svg"),
@@ -150,9 +150,6 @@ const FRAME_ICON_SVGS: [&[u8]; 26] = [
     include_bytes!("../assets/process-icons/preset-next.svg"),
     include_bytes!("../assets/process-icons/preset-save.svg"),
     include_bytes!("../assets/process-icons/preset-delete.svg"),
-    include_bytes!("../assets/sources-icons/crop.svg"),
-    include_bytes!("../assets/sources-icons/mask.svg"),
-    include_bytes!("../assets/sources-icons/save-copy.svg"),
     include_bytes!("../assets/sources-icons/sidebar.svg"),
 ];
 /// The Process page's render snapshots: `RENDER_THUMBS` atlas cells after the
@@ -168,9 +165,21 @@ fn frame_icon_tree(index: usize) -> resvg::usvg::Tree {
 }
 
 fn frame_icon_pixels(index: usize) -> Vec<u8> {
-    let tree = frame_icon_tree(index);
-    let mut pix = resvg::tiny_skia::Pixmap::new(THUMB_W, THUMB_H).unwrap();
-    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(ICON_SCALE, ICON_SCALE), &mut pix.as_mut());
+    rasterize_icon(&frame_icon_tree(index), THUMB_W, THUMB_H)
+}
+
+/// The same original SVG pixels for Figleaf image paints and atlas-backed controls.
+pub(crate) fn toolbar_icon_image(svg: &[u8]) -> figleaf::Image {
+    let tree = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default())
+        .expect("bundled Sources toolbar icon must parse");
+    let width = (tree.size().width() * ICON_SCALE).ceil() as u32;
+    let height = (tree.size().height() * ICON_SCALE).ceil() as u32;
+    figleaf::Image::new([width, height], rasterize_icon(&tree, width, height))
+}
+
+fn rasterize_icon(tree: &resvg::usvg::Tree, width: u32, height: u32) -> Vec<u8> {
+    let mut pix = resvg::tiny_skia::Pixmap::new(width, height).unwrap();
+    resvg::render(tree, resvg::tiny_skia::Transform::from_scale(ICON_SCALE, ICON_SCALE), &mut pix.as_mut());
     // resvg returns premultiplied sRGB; the texture pipeline expects straight alpha.
     let mut rgba = pix.data().to_vec();
     for p in rgba.as_chunks_mut::<4>().0.iter_mut() {
