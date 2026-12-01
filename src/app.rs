@@ -5119,23 +5119,32 @@ impl App {
                 ..RectItem::new(r, if active { WORKSPACE_PANEL } else { hex_color(0x000000) }) }));
             // The preview sits inside the ring AND the card's 2px padding —
             // the deliberate dark rim between ring and picture — with only
-            // rounded corners. The full UV rectangle preserves every frame.
+            // rounded corners. Sources overlay cards use a centered image fill.
             let thumb = self.source_thumb(i);
             let stage = self.source_stage();
             let overlay = stage == SourceStage::Overlay;
             let compact = stage >= SourceStage::Thumb;
-            items.push(Item::Clip(Some(intersect(thumb, visible))));
-            let quad = thumb;
+            let quad = if sources && overlay {
+                RectPx { x: r.x + 4., w: r.w - 8., ..thumb }
+            } else { thumb };
+            items.push(Item::Clip(Some(intersect(quad, visible))));
             items.push(Item::Rect(RectItem { radius: 6.0, ..RectItem::new(quad, WORKSPACE_PANEL) }));
             if v.delivered {
                 let (w, h) = (v.info.width.max(1) as f32, v.info.height.max(1) as f32);
-                let uv = v.input_crop.map_or([0.0, 0.0, 1.0, 1.0], |c| [c.x / w, c.y / h, (c.x + c.w) / w, (c.y + c.h) / h]);
+                let mut uv = v.input_crop.map_or([0.0, 0.0, 1.0, 1.0], |c| [c.x / w, c.y / h, (c.x + c.w) / w, (c.y + c.h) / h]);
+                // The card is at least as wide as the aspect-fit thumbnail.
+                // Scale the picture to its width and crop the excess height.
+                if quad.w > thumb.w {
+                    let trim = (uv[3] - uv[1]) * (1. - thumb.w / quad.w) * 0.5;
+                    uv[1] += trim;
+                    uv[3] -= trim;
+                }
                 items.push(Item::Video { a: i, b: i, r: quad, uv, mode: VideoMode::Tex, p0: 6.0, p1: 0.0 });
             }
             // Overlaid, a dark strip across the preview's foot carries the
             // label: clipped flat on top, the preview's rounding below.
             if overlay {
-                let strip = RectPx { x: thumb.x, y: thumb.y + thumb.h - label_h, w: thumb.w, h: label_h };
+                let strip = RectPx { x: quad.x, y: quad.y + quad.h - label_h, w: quad.w, h: label_h };
                 items.push(Item::Clip(Some(intersect(strip, visible))));
                 items.push(Item::Rect(RectItem { radius: 6.0,
                     ..RectItem::new(RectPx { y: strip.y - 6.0, h: strip.h + 6.0, ..strip }, [0.0, 0.0, 0.0, 0.8]) }));
