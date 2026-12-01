@@ -128,7 +128,7 @@ fn decode_logo() -> Logo {
 }
 
 // Original Figma card-instance exports, including their intrinsic view boxes.
-const FRAME_ICON_SVGS: [&[u8]; 22] = [
+const FRAME_ICON_SVGS: [&[u8]; 26] = [
     include_bytes!("../assets/frame-icons/key.svg"), include_bytes!("../assets/frame-icons/i.svg"),
     include_bytes!("../assets/frame-icons/p.svg"), include_bytes!("../assets/frame-icons/b.svg"),
     include_bytes!("../assets/spatial-icons/mask.svg"), include_bytes!("../assets/spatial-icons/crop.svg"),
@@ -150,6 +150,10 @@ const FRAME_ICON_SVGS: [&[u8]; 22] = [
     include_bytes!("../assets/process-icons/preset-next.svg"),
     include_bytes!("../assets/process-icons/preset-save.svg"),
     include_bytes!("../assets/process-icons/preset-delete.svg"),
+    include_bytes!("../assets/sources-icons/crop.svg"),
+    include_bytes!("../assets/sources-icons/mask.svg"),
+    include_bytes!("../assets/sources-icons/save-copy.svg"),
+    include_bytes!("../assets/sources-icons/sidebar.svg"),
 ];
 /// The Process page's render snapshots: `RENDER_THUMBS` atlas cells after the
 /// frame icons, so the recent row and the timeline strip never share them.
@@ -434,7 +438,7 @@ pub enum Item {
     /// effect the glyph atlas cannot draw (an inner shadow). Font 0 is the
     /// bundled header face. Everything else stays `Item::Text`.
     Label(figleaf::Text),
-    TagRow { x: f32, y: f32, width: f32, labels: Vec<String> },
+    TagRow { x: f32, y: f32, width: f32, labels: Vec<String>, compact: bool },
     /// Soft rectangular shadow. Inner shades the canvas edge; outer sits
     /// behind a fitted video rectangle. Both use logical pixel widths.
     Shadow { r: RectPx, inner: bool, blur: f32, alpha: f32 },
@@ -1540,19 +1544,18 @@ impl Gpu {
                         pad: 0.0,
                     })
                 }
-                Item::TagRow { x, y, width, labels } => {
+                Item::TagRow { x, y, width, labels, compact } => {
                     self.text.set_interface(false);
                     self.text.set_header(true);
                     self.text.set_regular(false);
                     self.text.set_inspector(0);
-                    let gap = 4.0;
-                    let padding = 3.0;
+                    let (size, gap, padding, height) = if *compact { (9., 3., 2., 14.) } else { (10., 4., 3., 16.) };
                     let chrome = 2.0 * padding * labels.len() as f32
                         + gap * labels.len().saturating_sub(1) as f32;
                     let natural: f32 = labels.iter()
-                        .map(|label| self.text.layout(label, 10.0 * scale, 0.0).w / scale)
+                        .map(|label| self.text.layout(label, size * scale, 0.0).w / scale)
                         .sum();
-                    let px = (10.0 * (width - chrome) / natural.max(1.0)).clamp(8.0, 10.0);
+                    let px = (size * (width - chrome) / natural.max(1.0)).clamp(8.0, size);
                     let mut left = *x;
                     for label in labels {
                         let available = x + width - left - 2.0 * padding;
@@ -1565,11 +1568,11 @@ impl Gpu {
                         }
                         let line = self.text.layout(&fitted, px * scale, 0.0);
                         let w = line.w / scale + 2.0 * padding;
-                        let rect = RectPx { x: left, y: y - 8.0, w, h: 16.0 };
+                        let rect = RectPx { x: left, y: y - height / 2., w, h: height };
                         push(&mut data, &mut batches, clip, None, rect_inst(&RectItem {
-                            radius: 3.0,
+                            radius: if *compact { 2. } else { 3. },
                             border_w: 1.0,
-                            border_color: crate::app::hex_color(0xd8d8d8),
+                            border_color: crate::app::hex_color(if *compact { 0xb3bdc9 } else { 0xd8d8d8 }),
                             ..RectItem::new(rect, crate::app::hex_color(0x090909))
                         }));
                         let top = y - line.h / scale / 2.0;

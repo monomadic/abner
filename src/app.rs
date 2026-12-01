@@ -3229,7 +3229,7 @@ impl App {
         // covers its top strip; the panel owns where the picture fits.
         if self.processors.open && self.show_ui { cell=self.processors.picture_area(self.vp); }
         let frame=if (self.processors.open || self.cut_mode) && self.show_ui {Canvas::new(cell).fit(dims)}
-            else {Self::fit_rect(dims, inset_rect(cell, if self.show_ui { 24.0 } else { 0.0 }))};
+            else {Self::fit_rect(dims, inset_rect(cell, if !self.show_ui { 0. } else if self.workspace_mode() == 0 { 43.5 } else { 24. }))};
         if self.applied_crop(idx).is_some(){Self::fit_rect(self.image_dims(idx),frame)}else{frame}
     }
 
@@ -3510,7 +3510,7 @@ impl App {
         let canvas = self.workspace().canvas;
         let board = Canvas::new(canvas);
         // Timeline's picture meets the header on a rounded canvas, its bar below.
-        let corners = if self.cut_mode { [CANVAS_RADIUS, CANVAS_RADIUS, 0.0, 0.0] } else { [0.0; 4] };
+        let corners = if self.cut_mode || self.workspace_mode() == 0 { [CANVAS_RADIUS, CANVAS_RADIUS, 0.0, 0.0] } else { [0.0; 4] };
         if self.show_ui {
             board.ground_radii(&mut items, corners);
         }
@@ -3828,7 +3828,7 @@ impl App {
         let lift = if self.show_ui && self.cut_mode {
             self.frame_detail_extra() + if self.cut_encode_rail() { 26.0 } else { 0.0 }
         } else { 0.0 };
-        Workspace::new(self.vp, self.show_ui, self.cut_mode, lift, self.rail_slide, self.side_slide, self.detail_slide, self.source_width)
+        Workspace::new(self.vp, self.show_ui, self.cut_mode, self.workspace_mode() == 0, lift, self.rail_slide, self.side_slide, self.detail_slide, self.source_width)
     }
 
     fn cut_frame_cells(&self) -> bool {
@@ -3935,7 +3935,11 @@ impl App {
         // A portrait clip stops at a 4:3 card's height: `source_thumb`
         // centres the narrower preview and `source_card` hugs it, so it
         // doesn't fill the rail on its own.
-        (width * ih / iw)
+        let height = if self.workspace_mode() == 0 && self.source_stage() == SourceStage::Overlay {
+            // Fit the whole card to the source aspect, with a four-point rim around the preview.
+            ((width + 8.) * ih / iw).floor() - 8.
+        } else { width * ih / iw };
+        height.max(1.).min(width * ih / iw)
             .min(width * PORTRAIT_THUMB_MAX)
             .min((self.workspace().list.h - self.source_chrome()).max(1.0))
     }
@@ -4443,8 +4447,8 @@ impl App {
 
     fn controls(&self) -> Vec<Control> {
         let l = self.workspace();
-        // Timeline keeps its bar under the picture; the other pages over it.
-        let bar = l.surface.button_bar.filter(|_| self.cut_mode).unwrap_or(ButtonBar::at(l.canvas.x, HEADER_H, l.canvas.w));
+        // Use the canvas attachment for both painting and input.
+        let bar = l.surface.button_bar.unwrap_or(ButtonBar::at(l.canvas.x, HEADER_H, l.canvas.w));
         let mut out = self.mode_selector().controls();
         out.push(Control { hint: "⌘E", ..Control::new(self.footer_export(), "Export", false, Action::Export) });
         if self.processors.open || self.export_page.open {
@@ -4466,86 +4470,42 @@ impl App {
                 Action::ToggleDetail,
             ));
         }
-        let copy = bar.trailing(160.);
-        if self.ready() && !self.mask_mode {
-            out.push(Control::new(copy, "Copy As New Source", false, Action::CopySource));
-        }
         if self.cut_mode {
+            out.push(Control::new(bar.trailing(160.), "Copy As New Source", false, Action::CopySource));
             out.push(Control::new(bar.control(bar.content().x,92.),"Crop clip",false,Action::LaunchEditor(true)));
             if self.vp.0 >= CUT_COLUMNS_MIN_W {
-                out.push(Control::new(
-                    self.inspector_toggle(),
-                    "",
-                    self.show_inspector,
-                    Action::ToggleInspector,
-                ));
+                out.push(Control::new(self.inspector_toggle(), "", self.show_inspector, Action::ToggleInspector));
             }
             self.cut_controls(&mut out);
             return out;
         }
-        if l.panel > 0.0 && !self.mask_mode {
-            // A compact panel keeps one full-width Add button.
-            let compact = l.panel < SOURCE_COMPACT_W;
-            let w = if compact { l.panel - 24.0 } else { (l.panel - 32.0) / 2.0 };
-            let row: &[(f32, &str, Action)] = if compact { &[(l.list.x + 12.0, "+ Add", Action::OpenFiles)] } else { &[
-                (l.list.x + 12.0, "Duplicate", Action::Duplicate),
-                (l.list.x + 20.0 + w, "+ Add files", Action::OpenFiles),
-            ] };
-            for &(x, label, action) in row {
-                out.push(Control::new(
-                    RectPx {
-                        x,
-                        y: self.vp.1 - STATUS_H - 34.0,
-                        w,
-                        h: 28.0,
-                    },
-                    label,
-                    false,
-                    action,
-                ));
+        if !self.mask_mode {
+            let action = |x, w| RectPx { x, y: bar.r.y + 4., w, h: 22. };
+            let x = bar.r.x + 12.;
+            out.push(Control::new(action(x, 67.), "Crop", false, Action::LaunchEditor(true)));
+            out.push(Control::new(action(x + 71., 69.), "Mask", false, Action::LaunchEditor(false)));
+            out.push(Control::new(action(bar.r.x + bar.r.w - 111., 99.), "Save Copy", false, Action::CopySource));
+            let width = ((l.canvas.w - 24. - 5.) / 6.).clamp(1., 103.);
+            let left = l.canvas.x + (l.transport.w - (width * 6. + 5.)) / 2.;
+            for (i, (mode, label)) in [(Mode::Overlay, "Single"), (Mode::SideBySide, "Side by side"),
+                (Mode::Delta, "Difference"), (Mode::Split, "Wipe"), (Mode::Checker, "Checker"),
+                (Mode::Blend, "Blend")].into_iter().enumerate() {
+                let r = RectPx { x: left + i as f32 * (width + 1.), y: HEADER_H + 12., w: width, h: 21. };
+                out.push(Control::new(r, label, self.mode == mode, Action::View(mode)));
             }
+            if matches!(self.mode, Mode::Delta | Mode::Checker | Mode::Blend) {
+                for (i, (label, up)) in [("−", false), ("+", true)].into_iter().enumerate() {
+                    out.push(Control::new(action(x + 152. + 28. * i as f32, 24.), label, false, Action::Param(up)));
+                }
+            }
+            return out;
         }
         let apply=bar.trailing(76.);
         let cancel=bar.control(apply.x-ButtonBar::GROUP_GAP-76.,76.);
         let reset=bar.control(cancel.x-ButtonBar::GROUP_GAP-68.,68.);
         let content_end=if self.editor.is_some() {reset.x-ButtonBar::GROUP_GAP}else{bar.content().x+bar.content().w};
         let mut x = bar.content().x;
-        if !self.mask_mode {
-            let view_end = copy.x - ButtonBar::GROUP_GAP;
-            for (label,tool) in [("Crop",2),("Mask",1)] {
-                out.push(Control::new(bar.control(x,58.),label,false,Action::LaunchEditor(tool==2)));x+=58.+ButtonBar::GAP;
-            }
-            for (mode, label, w) in [
-                (Mode::Overlay, "Single", 62.0),
-                (Mode::SideBySide, "Side by side", 102.0),
-                (Mode::Delta, "Difference", 96.0),
-                (Mode::Split, "Wipe", 58.0),
-                (Mode::Checker, "Checker", 74.0),
-                (Mode::Blend, "Blend", 64.0),
-            ] {
-                if x + w > view_end { break; }
-                out.push(Control::new(
-                    bar.control(x,w),
-                    label,
-                    self.mode == mode,
-                    Action::View(mode),
-                ));
-                x += w + ButtonBar::GAP;
-            }
-            if matches!(self.mode, Mode::Delta | Mode::Checker | Mode::Blend)
-                && x + 56.0 + ButtonBar::GAP <= view_end
-            {
-                for (label, up) in [("−", false), ("+", true)] {
-                    out.push(Control::new(
-                        bar.control(x,28.),
-                        label,
-                        false,
-                        Action::Param(up),
-                    ));
-                    x += 28.0 + ButtonBar::GAP;
-                }
-            }
-        } else if self.crop.is_some() {
+        if self.crop.is_some() {
             x += 142.0;
             for (label, w, action) in [
                 ("Save still + mask", 138.0, Action::Save),
@@ -4704,8 +4664,6 @@ impl App {
             | Action::DetectRun | Action::DetectDiscard | Action::DetectAccept | Action::DetectOffset(_) | Action::DetectWhere(_) | Action::DetectRange(_) | Action::DetectRetry(_)
             | Action::Erase(_) | Action::MaskView(_) | Action::BrushPreset(_) | Action::InvertMask | Action::ClearMask => unreachable!(),
             Action::CopySource => self.copy_source(),
-            Action::Duplicate => self.duplicate_sources(),
-            Action::OpenFiles => self.cmds.push(Cmd::OpenFiles),
             Action::ToggleSources => self.show_sources = !self.show_sources,
             Action::ToggleInspector => self.show_inspector = !self.show_inspector,
             Action::ToggleDetail => self.show_detail = !self.show_detail,
@@ -4829,11 +4787,12 @@ impl App {
         if self.fullscreen { 14.0 } else { 78.0 }
     }
 
-    /// The sidebar toggle rides the right end of the rail's heading strip,
+    /// Sources pins its toggle before the tabs. Other rail views use the heading,
     /// so it slides with the panel and lands at the top of the mini strip.
     /// On a compact panel the title goes and the toggle takes its place at
     /// the panel's left (never left of where the mini strip has it).
     fn sidebar_toggle(&self) -> RectPx {
+        if self.workspace_mode() == 0 { return RectPx { x: self.header_left(), y: 7., w: 30., h: 30. }; }
         let l = self.workspace();
         RectPx {
             x: if l.panel > 0.0 && l.panel < SOURCE_COMPACT_W { (l.list.x + 14.0).max(6.0) } else { l.rail - 38.0 },
@@ -4859,11 +4818,12 @@ impl App {
     /// the header carries at its right — the persistent encode indicator.
     fn mode_selector(&self) -> ModeSelector {
         let count = 4.;
+        let left = self.header_left() + if self.workspace_mode() == 0 { 35. } else { 0. };
         let right = self.status_chip().x;
-        let tab_w = ((right - 12.0 - self.header_left() - 5.0 * TAB_GAP) / 6.0).clamp(40.0, TAB_W);
+        let tab_w = ((right - 12.0 - left - 5.0 * TAB_GAP) / 6.0).clamp(40.0, TAB_W);
         ModeSelector {
             rect: RectPx {
-                x: self.header_left(),
+                x: left,
                 y: (HEADER_H - TAB_H) / 2.0,
                 w: count * tab_w + (count-1.) * TAB_GAP,
                 h: TAB_H,
@@ -4911,7 +4871,10 @@ impl App {
             RectPx { x: l.rail, y: l.transport.y, w: l.canvas.w, h: 1.0 }] {
             items.push(Item::Rect(RectItem::new(r, WORKSPACE_RULE)));
         }
-        if let Some(bar) = l.surface.button_bar { bar.draw(items); }
+        let sources = self.workspace_mode() == 0;
+        if let Some(bar) = l.surface.button_bar {
+            if sources { bar.draw_radii(items, [0., 0., 10., 10.]); } else { bar.draw(items); }
+        }
         self.mode_selector().draw(items, self.cursor, self.cursor_inside);
         let (text, lamp) = self.encode_status();
         draw_status_chip(items, self.status_chip(), lamp, text, hex_color(0xc8c8c8));
@@ -4924,13 +4887,42 @@ impl App {
             let disabled = self.control_dead(&control.action)
                 || matches!(control.action, Action::Save) && self.mask_save.is_some()
                 || matches!(control.action, Action::Export) && self.crop_export.is_some();
+            if sources {
+                let r = control.r;
+                if let Action::View(mode) = control.action {
+                    let first = mode == Mode::Overlay;
+                    let last = mode == Mode::Blend;
+                    let left = if first { 6. } else { 0. };
+                    let right = if last { 6. } else { 0. };
+                    if first {
+                        let outer = RectPx { x: r.x - 1., y: r.y - 1., w: r.w * 6. + 7., h: r.h + 2. };
+                        items.push(Item::Rect(RectItem { radius: 6., ..RectItem::new(outer, hex_color(0x363636)) }));
+                    }
+                    let rgb = if control.selected { 0x3c3c3c } else if hovered { 0x202020 } else { 0 };
+                    items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(r.x,r.y,r.w,r.h))
+                        .radii([left,right,right,left]).fill(hex_color(rgb))));
+                    inspector_label(items, r.x+r.w/2., r.y+r.h/2., 12., hex_color(if control.selected { 0xf4f3ed } else { 0xaaaaaa }), control.label, Align::Center, r.w-4.);
+                    continue;
+                }
+                let icon = match control.action { Action::LaunchEditor(true) => Some(22), Action::LaunchEditor(false) => Some(23), Action::CopySource => Some(24), _ => None };
+                if let Some(index) = icon {
+                    let rgb = match (control.action, disabled, hovered) {
+                        (_, true, _) => 0x393939,
+                        (Action::CopySource, _, true) => 0x2878ff,
+                        (Action::CopySource, _, false) => 0x005cff,
+                        (_, _, true) => 0x636363,
+                        _ => 0x535151,
+                    };
+                    items.push(Item::Rect(RectItem { radius: 4., ..RectItem::new(r,hex_color(rgb)) }));
+                    items.push(Item::FrameIcon { x:r.x+10., y:r.y+4.5, index });
+                    inspector_label(items,r.x+28.,r.y+11.,12.,hex_color(0xe6e6e6),control.label,Align::Left,r.w-30.);
+                    continue;
+                }
+                if matches!(control.action, Action::Param(_)) { control.draw(items,hovered,disabled); continue; }
+            }
             if (HEADER_H..HEADER_H + ButtonBar::HEIGHT).contains(&control.r.y) {
                 control.draw(items, hovered, disabled);
                 continue;
-            }
-            if matches!(control.action, Action::Duplicate | Action::OpenFiles) {
-                items.push(Item::Rect(RectItem { radius: 8.0, border_w: 1.0,
-                    border_color: hex_color(SOURCE_BORDER), ..RectItem::new(control.r, hex_color(SOURCE_SURFACE)) }));
             }
             if control.selected || hovered {
                 items.push(Item::Rect(RectItem { radius: if control.selected { 7.0 } else { 6.0 },
@@ -4957,7 +4949,10 @@ impl App {
                 Mode::Checker => format!("{:.0} px", self.checker_px),
                 _ => String::new(),
             };
-            ui_label(items, vp.0 - 16.0, HEADER_H + ButtonBar::HEIGHT / 2.0, 11.0, WORKSPACE_DIM, parameter, Align::Right, 90.0);
+            if !parameter.is_empty() {
+                let bar = l.surface.button_bar.unwrap();
+                ui_label(items, bar.r.x + 226., bar.r.y + 15., 11., WORKSPACE_DIM, parameter, Align::Left, 90.);
+            }
         }
 
         self.build_sources(items);
@@ -4970,19 +4965,26 @@ impl App {
     /// rows between two dashed hairlines, and the directory in accent blue.
     fn build_inspector(&self, items: &mut Vec<Item>) {
         let l = self.workspace();
+        let sources = self.workspace_mode() == 0;
         if l.inspector.h > 0.0 {
             let v = &self.videos[self.active];
             let (y, x0, x1) = (l.inspector.y, l.inspector.x + 16.0, l.inspector.x + l.panel - 16.0);
             // The content keeps its full layout, anchored at the top, and
             // the visible rect clips it while the panel folds.
             items.push(Item::Clip(Some(RectPx { x: 0.0, y: l.inspector.y, w: l.rail, h: l.inspector.h })));
-            items.push(Item::Rect(RectItem::new(RectPx { h: RAIL_INSPECTOR_H, ..l.inspector }, hex_color(INSPECTOR_BG))));
-            draw_keycap(items, RectPx { x: x0, y: y + 16.0, w: 24.0, h: 24.0 }, self.active + 1, mix(INSPECTOR_BG, 0xffffff, 0.5));
-            items.push(Item::Text(TextItem { header: true, valign: VAlign::Middle, max_width: Some(l.panel - 80.0),
-                ..TextItem::new(x0 + 32.0, y + 28.0, 13.0, hex_color(SOURCE_INK), name_of(&v.info.path)) }));
-            // Dashed hairlines: rects, there is no line primitive.
-            for ry in [y + 49.0, y + 178.0] {
-                draw_dashed_hairline(items, x0, x1, ry);
+            if sources {
+                items.push(Item::Text(TextItem { regular: true, valign: VAlign::Middle, max_width: Some(x1-x0),
+                    ..TextItem::new(x0,y+20.5,13.,hex_color(0xededeb),name_of(&v.info.path)) }));
+                items.push(Item::Rect(RectItem::new(RectPx {x:x0,y:y+29.,w:x1-x0,h:1.},hex_color(0x343434))));
+            } else {
+                items.push(Item::Rect(RectItem::new(RectPx { h: RAIL_INSPECTOR_H, ..l.inspector }, hex_color(INSPECTOR_BG))));
+                draw_keycap(items, RectPx { x: x0, y: y + 16.0, w: 24.0, h: 24.0 }, self.active + 1, mix(INSPECTOR_BG, 0xffffff, 0.5));
+                items.push(Item::Text(TextItem { header: true, valign: VAlign::Middle, max_width: Some(l.panel - 80.0),
+                    ..TextItem::new(x0 + 32.0, y + 28.0, 13.0, hex_color(SOURCE_INK), name_of(&v.info.path)) }));
+                // Dashed hairlines: rects, there is no line primitive.
+                for ry in [y + 49.0, y + 178.0] {
+                    draw_dashed_hairline(items, x0, x1, ry);
+                }
             }
             for (i, (key, value)) in [
                 ("Format", format!("{} {}", v.info.codec, v.info.pix_fmt)),
@@ -4991,22 +4993,24 @@ impl App {
                 ("Bitrate", v.info.bit_rate.map(|b| format!("{:.2} Mb/s", b as f64 / 1e6)).unwrap_or_else(|| "—".into())),
                 ("Size", fmt_size(v.info.file_size)),
             ].into_iter().enumerate() {
-                let ry = y + 68.5 + i as f32 * 23.0;
+                let ry = y + if sources { 46. + i as f32 * 21. } else { 68.5 + i as f32 * 23. };
                 items.push(Item::Text(TextItem { regular: true, valign: VAlign::Middle, max_width: Some(78.0),
                     ..TextItem::new(x0, ry, 11.0, WORKSPACE_DIM, key) }));
                 items.push(Item::Text(TextItem { regular: true, align: Align::Right, valign: VAlign::Middle, max_width: Some(l.panel - 110.0),
                     ..TextItem::new(x1, ry, 11.0, WORKSPACE_TEXT, value) }));
             }
-            let dir = v.info.path.parent().unwrap_or_else(|| std::path::Path::new(""));
-            let color = hex_color(INSPECTOR_PATH);
-            // Folder outline, drawn as geometry so it works with the mono font.
-            let folder = RectPx { x: x0, y: y + 189.0, w: 13.0, h: 10.0 };
-            items.push(Item::Rect(RectItem { radius: 1.0, border_w: 1.3, border_color: color,
-                ..RectItem::new(folder, [0.0; 4]) }));
-            items.push(Item::Rect(RectItem { radius: 0.5, ..RectItem::new(
-                RectPx { x: x0, y: y + 186.5, w: 5.0, h: 2.5 }, color) }));
-            items.push(Item::Text(TextItem { regular: true, valign: VAlign::Middle, max_width: Some(l.panel - 55.0),
-                ..TextItem::new(x0 + 19.0, y + 195.0, 10.0, color, dir.to_string_lossy()) }));
+            if !sources {
+                let dir = v.info.path.parent().unwrap_or_else(|| std::path::Path::new(""));
+                let color = hex_color(INSPECTOR_PATH);
+                // Folder outline, drawn as geometry so it works with the mono font.
+                let folder = RectPx { x: x0, y: y + 189.0, w: 13.0, h: 10.0 };
+                items.push(Item::Rect(RectItem { radius: 1.0, border_w: 1.3, border_color: color,
+                    ..RectItem::new(folder, [0.0; 4]) }));
+                items.push(Item::Rect(RectItem { radius: 0.5, ..RectItem::new(
+                    RectPx { x: x0, y: y + 186.5, w: 5.0, h: 2.5 }, color) }));
+                items.push(Item::Text(TextItem { regular: true, valign: VAlign::Middle, max_width: Some(l.panel - 55.0),
+                    ..TextItem::new(x0 + 19.0, y + 195.0, 10.0, color, dir.to_string_lossy()) }));
+            }
             items.push(Item::Clip(None));
         }
         if l.grip.h > 0.0 {
@@ -5016,7 +5020,7 @@ impl App {
     }
 
     fn inspector_path_hit(&self, x: f32, y: f32) -> bool {
-        if !self.ready() || !self.show_ui || !self.cursor_inside { return false; }
+        if !self.ready() || !self.show_ui || !self.cursor_inside || self.workspace_mode() == 0 { return false; }
         let l = self.workspace();
         let row = RectPx { x: l.inspector.x + 16.0, y: l.inspector.y + 183.0,
             w: (l.panel - 32.0).max(0.0), h: 24.0 };
@@ -5042,20 +5046,37 @@ impl App {
         if l.rail <= 0.0 { return; }
         let ink = hex_color(SOURCE_INK);
         let secondary = hex_color(SOURCE_SECONDARY);
+        let sources = self.workspace_mode() == 0;
+        let label_h = if sources { 38. } else { SOURCE_LABEL_H };
         let first = self.source_first();
         // Heading strip: "Sources N" anchored on the panel (it slides out
         // with the cards) and the toggle on the rail's right end.
         items.push(Item::Clip(Some(RectPx { x: 0.0, y: HEADER_H, w: l.rail, h: RAIL_HEAD_H })));
         if l.panel >= SOURCE_COMPACT_W {
-            let (hx, hy) = (l.list.x + 14.0, HEADER_H + RAIL_HEAD_H / 2.0);
+            let (hx, hy) = (l.list.x + if sources { 12. } else { 14. }, HEADER_H + RAIL_HEAD_H / 2.0);
             items.push(Item::Text(TextItem { header: true, valign: VAlign::Middle, max_width: Some(l.panel - 110.0),
                 ..TextItem::new(hx, hy, 13.0, ink, "Sources") }));
-            items.push(Item::Text(TextItem { header: true, valign: VAlign::Middle, max_width: Some(40.0),
-                ..TextItem::new(hx + 8.0 * 13.0 * MONO_ADV, hy, 13.0, secondary, self.videos.len().to_string()) }));
+            if sources {
+                let count = self.videos.len().to_string();
+                let w = 29_f32.max(14. + count.len() as f32 * 8.);
+                let pill = RectPx { x:l.list.x+l.panel-12.-w,y:hy-8.,w,h:16. };
+                items.push(Item::Rect(RectItem { radius:8., ..RectItem::new(pill,hex_color(0x222222)) }));
+                inspector_label(items,pill.x+w/2.,hy,12.,hex_color(0xd1d1d1),count,Align::Center,w);
+            } else {
+                items.push(Item::Text(TextItem { header: true, valign: VAlign::Middle, max_width: Some(40.0),
+                    ..TextItem::new(hx + 8.0 * 13.0 * MONO_ADV, hy, 13.0, secondary, self.videos.len().to_string()) }));
+            }
         }
         let toggle = self.sidebar_toggle();
-        draw_sidebar_toggle(items, toggle, false, self.show_sources, self.cursor_inside && contains(toggle, self.cursor.0, self.cursor.1));
-        items.push(Item::Clip(None));
+        if sources {
+            items.push(Item::Clip(None));
+            let hover = self.cursor_inside && contains(toggle,self.cursor.0,self.cursor.1);
+            items.push(Item::Rect(RectItem {radius:5.,..RectItem::new(toggle,hex_color(if hover {0x333333} else {0x1c1d1c}))}));
+            items.push(Item::FrameIcon { x:toggle.x+7.,y:toggle.y+7.,index:25 });
+        } else {
+            draw_sidebar_toggle(items, toggle, false, self.show_sources, self.cursor_inside && contains(toggle, self.cursor.0, self.cursor.1));
+            items.push(Item::Clip(None));
+        }
         // The mini strip: one keycap per clip, ringed on the focused one.
         // It fades in as the panel slides out (the cards keep drawing
         // underneath until they are gone), so the two cross over.
@@ -5116,8 +5137,7 @@ impl App {
             // Overlaid, a dark strip across the preview's foot carries the
             // label: clipped flat on top, the preview's rounding below.
             if overlay {
-                let strip = RectPx { x: r.x + 4.0, y: thumb.y + thumb.h - SOURCE_LABEL_H,
-                    w: r.w - 8.0, h: SOURCE_LABEL_H };
+                let strip = RectPx { x: thumb.x, y: thumb.y + thumb.h - label_h, w: thumb.w, h: label_h };
                 items.push(Item::Clip(Some(intersect(strip, visible))));
                 items.push(Item::Rect(RectItem { radius: 6.0,
                     ..RectItem::new(RectPx { y: strip.y - 6.0, h: strip.h + 6.0, ..strip }, [0.0, 0.0, 0.0, 0.8]) }));
@@ -5137,7 +5157,7 @@ impl App {
                 items.push(Item::Rect(RectItem { radius: 7.0, ..RectItem::new(cap, hex_color(0xffffff)) }));
                 items.push(Item::Text(TextItem { header: true, align: Align::Center, valign: VAlign::Middle, max_width: Some(cap.w - 4.0),
                     ..TextItem::new(cap.x + cap.w / 2.0, cap.y + cap.h / 2.0, 16.0, hex_color(0xb4b4b4), (i + 1).to_string()) }));
-            } else if !(active && stage == SourceStage::Keycap) {
+            } else if !(active && stage == SourceStage::Keycap) && (!sources || compact) {
                 let badge = RectPx { x: thumb.x + 7.0, y: thumb.y + 7.0, w: 24.0, h: 24.0 };
                 items.push(Item::Rect(RectItem { radius: 12.0, ..RectItem::new(badge, SOURCE_KEYCAP) }));
                 items.push(Item::Text(TextItem { header: true, align: Align::Center, valign: VAlign::Middle, max_width: Some(22.0),
@@ -5145,7 +5165,7 @@ impl App {
             }
             let shared = self.videos.iter().filter(|other| other.info.path == v.info.path).count();
             if !compact && (shared > 1 || v.linked_copy) {
-                let foot = if overlay { SOURCE_LABEL_H } else { 0.0 };
+                let foot = if overlay { label_h } else { 0.0 };
                 let chip = RectPx { x: thumb.x + 7.0, y: thumb.y + (thumb.h - foot - 30.0).max(7.0), w: (thumb.w - 48.0).min(142.0), h: 23.0 };
                 items.push(Item::Rect(RectItem { radius: 5.0, ..RectItem::new(chip, hex_color(0x080d14)) }));
                 ui_label(items, chip.x + 6.0, chip.y + 11.5, 10.0, secondary,
@@ -5191,10 +5211,10 @@ impl App {
             // preview; the name and the metadata are 18px lines.
             // Overlaid, the same two lines sit inside the strip at 9px in.
             let (tx, tw) = if overlay { (r.x + 13.0, r.w - 26.0) } else { (r.x + 11.0, r.w - 22.0) };
-            let base = if overlay { thumb.y + thumb.h - SOURCE_LABEL_H } else { thumb.y + thumb.h };
+            let base = if overlay { thumb.y + thumb.h - label_h } else { thumb.y + thumb.h };
             let name = format!("{}{}", name_of(&v.info.path), if v.linked_copy { " · copy" } else { "" });
-            items.push(Item::Text(TextItem { header: true, valign: VAlign::Middle, max_width: Some(tw),
-                ..TextItem::new(tx, base + 15.0, 13.0, ink, name) }));
+            items.push(Item::Text(TextItem { header: !sources, interface: sources, valign: VAlign::Middle, max_width: Some(tw),
+                ..TextItem::new(tx, base + if sources { 11. } else { 15. }, if sources {11.} else {13.}, ink, name) }));
             let short_edge = v.info.width.min(v.info.height);
             let resolution = match short_edge {
                 4320.. => "8K".into(),
@@ -5214,14 +5234,14 @@ impl App {
                 "av1" => "AV01".into(),
                 codec => codec.to_ascii_uppercase(),
             };
-            let meta_y = base + 34.0;
+            let meta_y = base + if sources { 28. } else { 34. };
             let mut labels = vec![resolution, rate, codec];
             if let Some(ext) = v.info.path.extension().and_then(|ext| ext.to_str()) {
                 labels.push(ext.to_ascii_uppercase());
             }
             let duration_width = if !overlay && tw >= 200.0 { 36.0 } else { 0.0 };
             items.push(Item::TagRow {
-                x: tx, y: meta_y, width: tw - duration_width, labels,
+                x: tx, y: meta_y, width: tw - duration_width, labels, compact: sources,
             });
             if duration_width > 0.0 {
                 let seconds = v.info.duration.max(0.0) as u64;
@@ -5297,6 +5317,13 @@ impl App {
         }
         let mode = if !self.mask_mode { "SOURCES" } else if self.crop.is_some() { "CROP" } else { "MASK" };
         ui_label(items, 16.0, y + STATUS_H / 2.0, 10.0, if self.mask_mode { MASK_RED } else { ACCENT }, mode, Align::Left, 70.0);
+        if self.workspace_mode() == 0 {
+            self.draw_footer_end(items, vp);
+            if let Some(notice) = self.fresh_notice() {
+                ui_label(items,218.,y+19.,10.,WORKSPACE_DIM,notice,Align::Left,(vp.0-250.-build_w).max(0.));
+            }
+            return;
+        }
         let status = if let Some(notice) = self.fresh_notice() { notice.to_string() }
             else if !self.mask_status.is_empty() && self.mask_mode { self.mask_status.clone() }
             else { format!("Clip {} · {}", self.active + 1, self.zoom_label()) };
@@ -5319,6 +5346,9 @@ impl App {
     /// Right-aligned ahead of the build stamp, but never left of the page's
     /// own footer buttons (`footer_export_rect`).
     fn footer_export(&self) -> RectPx {
+        if self.workspace_mode() == 0 {
+            return RectPx { x:98., y:self.vp.1-STATUS_H+6., w:FOOTER_BUTTON_W, h:26. };
+        }
         let left = if self.cut_mode { let r = self.cut_footer_render(); r.x + r.w + 8.0 }
             else if self.processors.open { crate::processor_gui::Panel::segment_button(self.vp).x + 174.0 }
             else { 90.0 };
@@ -8265,7 +8295,7 @@ impl Workspace {
     /// height (frame detail, the encode rail); everything above moves with it.
     // Keep the explicit geometry/pipeline inputs at this boundary.
     #[allow(clippy::too_many_arguments)]
-    fn new(vp: (f32, f32), visible: bool, cut: bool, lift: f32, slide: f32, side_slide: f32, detail_slide: f32, source_width: Option<f32>) -> Self {
+    fn new(vp: (f32, f32), visible: bool, cut: bool, sources: bool, lift: f32, slide: f32, side_slide: f32, detail_slide: f32, source_width: Option<f32>) -> Self {
         let (w, h) = vp;
         let none = RectPx { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
         // `rail` is what the layout gives the panel this frame; `panel` is
@@ -8304,7 +8334,7 @@ impl Workspace {
             let attached = surface.timeline.unwrap();
             let transport_y = attached.transport.y;
             let top = (transport_y - CUT_HEADER_H).max(1.0);
-            let (grip, inspector) = Self::detail(ox, panel, h, list_y, transport_y, detail_slide);
+            let (grip, inspector) = Self::detail(ox, panel, h, list_y, transport_y, detail_slide, false);
             return Self {
                 rail, panel, mini, inspector, grip,
                 list: list_of(transport_y, grip.y),
@@ -8314,15 +8344,18 @@ impl Workspace {
                 timeline: attached.lanes,
             };
         }
-        let surface = Canvas::layout(RectPx { x:rail,y:if visible {HEADER_H}else{0.},w:(w-rail).max(1.),h:if visible {(h-HEADER_H-STATUS_H).max(0.)}else{h} },
+        let mut surface = Canvas::layout(RectPx { x:rail,y:if visible {HEADER_H}else{0.},w:(w-rail).max(1.),h:if visible {(h-HEADER_H-STATUS_H).max(0.)}else{h} },
             visible, visible.then_some(TimelineAttachment { x:rail,width:w-rail,transport_height:TRANSPORT_H,lanes_height:0. }));
+        if visible && sources {
+            surface = surface.bar_below();
+            let bar = surface.button_bar.as_mut().unwrap();
+            surface.r.w = (surface.r.w - 10.).max(1.);
+            surface.r.h += bar.r.h - 30.;
+            bar.r = RectPx { y: surface.r.y + surface.r.h, w: surface.r.w, h: 30., ..bar.r };
+        }
         let canvas = surface.r;
-        // Sources sidebar (278:584): the list starts 14px under the header
-        // and the focused inspector is 216px. The app's own rows — the
-        // footer line above the inspector and the Duplicate / Add files
-        // buttons under it — are not in the design and take their own
-        // strips, so nothing overlaps the inspector's path line.
-        let (grip, inspector) = Self::detail(ox, panel, h, list_y, h - STATUS_H - RAIL_ACTIONS_H, detail_slide);
+        // The shorter Sources inspector extends down to the workspace footer.
+        let (grip, inspector) = Self::detail(ox, panel, h, list_y, h - STATUS_H - if sources { 0. } else { RAIL_ACTIONS_H }, detail_slide, sources);
         Self {
             rail, panel, mini, canvas, surface, inspector, grip, timeline: none, side: none,
             list: list_of(h - STATUS_H, grip.y),
@@ -8337,14 +8370,15 @@ impl Workspace {
     /// holds one source card, the footer, the grip and the panel: the
     /// list never shrinks below a card, so on a shorter rail (cut mode's
     /// ends at the transport) the panel would ride over what is under it.
-    fn detail(ox: f32, panel: f32, h: f32, list_y: f32, bottom: f32, detail_slide: f32) -> (RectPx, RectPx) {
+    fn detail(ox: f32, panel: f32, h: f32, list_y: f32, bottom: f32, detail_slide: f32, sources: bool) -> (RectPx, RectPx) {
         let none = RectPx { x: ox, y: bottom, w: panel, h: 0.0 };
-        let needed = SOURCE_H + RAIL_FOOTER_H + RAIL_GRIP_H + RAIL_INSPECTOR_H;
+        let (height, grip_height) = if sources { (146., 10.) } else { (RAIL_INSPECTOR_H, RAIL_GRIP_H) };
+        let needed = SOURCE_H + RAIL_FOOTER_H + grip_height + height;
         if panel < SOURCE_COMPACT_W || h < 800.0 || bottom - list_y < needed { return (none, none); }
         let ease = |t: f32| { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
-        let shown = (RAIL_INSPECTOR_H * ease(detail_slide)).round();
+        let shown = (height * ease(detail_slide)).round();
         let inspector = RectPx { x: ox, y: bottom - shown, w: panel, h: shown };
-        let grip = RectPx { x: ox, y: inspector.y - RAIL_GRIP_H, w: panel, h: RAIL_GRIP_H };
+        let grip = RectPx { x: ox, y: inspector.y - grip_height, w: panel, h: grip_height };
         (grip, inspector)
     }
 }
@@ -8405,7 +8439,7 @@ impl DetectionReview {
     }
 }
 #[derive(Clone, Copy)]
-enum Action { LaunchEditor(bool), ResetEdit, ApplyEdit, CancelEdit, DetectRun, DetectDiscard, DetectAccept, DetectOffset(i8), DetectWhere(bool), DetectRange(u8), DetectRetry(u8), LeaveDiscard, LeaveKeep, LeaveApply, Erase(bool), MaskView(u8), BrushPreset(u16), InvertMask, ClearMask, Duplicate, CopySource, OpenFiles, ToggleSources, ToggleInspector, ToggleDetail, Tool(usize), View(Mode), Autodetect, DetectionArea, UndoMask, RedoMask, Brush(bool), Save, Export, Param(bool), Cut(CutAction) }
+enum Action { LaunchEditor(bool), ResetEdit, ApplyEdit, CancelEdit, DetectRun, DetectDiscard, DetectAccept, DetectOffset(i8), DetectWhere(bool), DetectRange(u8), DetectRetry(u8), LeaveDiscard, LeaveKeep, LeaveApply, Erase(bool), MaskView(u8), BrushPreset(u16), InvertMask, ClearMask, CopySource, ToggleSources, ToggleInspector, ToggleDetail, Tool(usize), View(Mode), Autodetect, DetectionArea, UndoMask, RedoMask, Brush(bool), Save, Export, Param(bool), Cut(CutAction) }
 #[derive(Clone, Copy, PartialEq)]
 enum CutAction { TogglePosters, FrameChanges(bool), TimeDisplay(bool),
     // Set in / out: no key or button reaches these while the feature is disabled.
@@ -9761,6 +9795,7 @@ mod tests {
         let Some(clip) = test_clip() else { return };
         let mut app = mk_app(&clip, 1);
         app.vp = (1280.0, 800.0);
+        app.key(Key::Char('m'));
         let inspector = app.workspace().inspector;
         let (x, y) = (inspector.x + 24.0, inspector.y + 195.0);
         app.cursor_moved(x, y);
@@ -10002,7 +10037,7 @@ mod tests {
         app.vp = (1280.0, 800.0);
         // Four permanent tabs; temporary editor tabs share the same header area.
         let tabs = app.header_tabs();
-        assert_eq!((tabs.x, tabs.w, tabs.h), (78.0, 455.0, TAB_H));
+        assert_eq!((tabs.x, tabs.w, tabs.h), (113.0, 455.0, TAB_H));
         assert!(app.titlebar_background(800.0, 20.0));
         assert!(!app.titlebar_background(50.0, 20.0));
         assert!(!app.titlebar_background(100.0, 20.0));
@@ -10015,7 +10050,7 @@ mod tests {
             assert_eq!(controls.len(), if matches!(mode,1|2){5}else{4});
             assert_eq!(controls.iter().filter(|c| c.selected).count(), 1);
             let during = app.header_tabs();
-            assert_eq!((tabs.x,tabs.y,tabs.w,tabs.h),(during.x,during.y,during.w,during.h));
+            assert_eq!((if mode == 0 {113.} else {78.},tabs.y,tabs.w,tabs.h),(during.x,during.y,during.w,during.h));
             for control in &controls {
                 assert!(!app.titlebar_background(control.r.x + control.r.w/2.,control.r.y + control.r.h/2.));
                 assert_eq!(control.selected,matches!(control.action,Action::Tool(i) if i == mode));
@@ -10042,7 +10077,7 @@ mod tests {
         let mut app = mk_app(&clip, 2);
         app.vp = (1280.0, 900.0);
         let open = app.workspace();
-        assert_eq!((open.inspector.h, open.grip.h), (RAIL_INSPECTOR_H, RAIL_GRIP_H));
+        assert_eq!((open.inspector.h, open.grip.h), (146., 10.));
         assert_eq!(open.grip.y + open.grip.h, open.inspector.y);
         assert!(open.list.y + open.list.h + RAIL_FOOTER_H <= open.grip.y);
         assert!(app.controls().iter().any(|c| matches!(c.action, Action::ToggleDetail) && c.selected));
@@ -10054,21 +10089,21 @@ mod tests {
         let desc = app.tick(DETAIL_SLIDE_S / 2.0, (1280.0, 900.0), 2.0);
         assert!(desc.animating);
         let mid = app.workspace();
-        assert!(mid.inspector.h > 0.0 && mid.inspector.h < RAIL_INSPECTOR_H, "{}", mid.inspector.h);
+        assert!(mid.inspector.h > 0.0 && mid.inspector.h < 146., "{}", mid.inspector.h);
         assert!(mid.inspector.y > open.inspector.y && mid.list.h > open.list.h);
         assert!(!app.inspector_path_hit(mid.inspector.x + 24.0, mid.inspector.y + 195.0));
         app.tick(DETAIL_SLIDE_S, (1280.0, 900.0), 2.0);
         let shut = app.workspace();
         assert_eq!(shut.inspector.h, 0.0);
-        assert_eq!(shut.grip.y + shut.grip.h, open.inspector.y + RAIL_INSPECTOR_H);
-        assert_eq!(shut.list.h, open.list.h + RAIL_INSPECTOR_H);
+        assert_eq!(shut.grip.y + shut.grip.h, open.inspector.y + 146.);
+        assert_eq!(shut.list.h, open.list.h + 146.);
         assert!(app.controls().iter().any(|c| matches!(c.action, Action::ToggleDetail) && !c.selected));
         // The grip rode down with the edge; a click there brings it back.
         app.mouse_down(shut.grip.x + 140.0, shut.grip.y + 7.0);
         app.mouse_up();
         app.tick(DETAIL_SLIDE_S, (1280.0, 900.0), 2.0);
         let back = app.workspace();
-        assert_eq!((back.inspector.y, back.inspector.h, back.list.h), (open.inspector.y, RAIL_INSPECTOR_H, open.list.h));
+        assert_eq!((back.inspector.y, back.inspector.h, back.list.h), (open.inspector.y, 146., open.list.h));
         // Hiding the rail takes the grip with it.
         app.set_sources_visible(false);
         assert_eq!(app.workspace().grip.h, 0.0);
@@ -10084,7 +10119,7 @@ mod tests {
         let mut app = mk_app(&clip, 1);
         app.vp = (1280.0, 800.0);
         let input = app.workspace();
-        assert_eq!(input.inspector.h, RAIL_INSPECTOR_H);
+        assert_eq!(input.inspector.h, 146.);
         app.set_cut_default(true);
         let cut = app.workspace();
         assert_eq!((cut.inspector.h, cut.grip.h), (0.0, 0.0));
@@ -10126,8 +10161,8 @@ mod tests {
         assert_eq!(app.workspace().rail, SOURCES_DEFAULT_W);
         assert!(app.controls().iter().any(|c| matches!(c.action, Action::ToggleSources) && c.selected));
         let r = app.sidebar_toggle();
-        assert!(r.x + r.w <= SOURCES_DEFAULT_W && r.y >= HEADER_H && r.y + r.h <= HEADER_H + RAIL_HEAD_H, "the toggle rides the rail's heading strip");
-        assert_eq!(tabs.x, 78.0, "the selector starts where the toggle used to");
+        assert_eq!((r.x, r.y, r.w, r.h), (78., 7., 30., 30.));
+        assert_eq!(tabs.x, r.x + r.w + TAB_GAP);
         app.mouse_down(r.x + 16.0, r.y + 14.0);
         app.mouse_up();
         assert!(!app.show_sources);
@@ -10146,13 +10181,12 @@ mod tests {
         // Settled, the rail is the mini strip: the toggle at its top and a
         // keycap per clip, the cards and their controls gone.
         assert!(l.mini);
-        assert_eq!((l.rail, l.canvas.x, l.canvas.w, l.panel, l.inspector.h), (RAIL_MINI_W, RAIL_MINI_W, 1280.0 - RAIL_MINI_W, 0.0, 0.0));
-        assert!(app.controls().iter().all(|c| !matches!(c.action, Action::Duplicate | Action::OpenFiles)));
+        assert_eq!((l.rail, l.canvas.x, l.canvas.w, l.panel, l.inspector.h), (RAIL_MINI_W, RAIL_MINI_W, 1280.0 - RAIL_MINI_W - 10., 0.0, 0.0));
         assert!(app.controls().iter().any(|c| matches!(c.action, Action::ToggleSources) && !c.selected));
         let t = app.header_tabs();
         assert_eq!((t.x, t.y, t.w, t.h), (tabs.x, tabs.y, tabs.w, tabs.h));
         let mini = app.sidebar_toggle();
-        assert!(mini.x >= 0.0 && mini.x + mini.w <= RAIL_MINI_W && mini.y == r.y);
+        assert_eq!((mini.x, mini.y), (r.x, r.y));
         // Clicking where a card used to be reaches the canvas, not a clip;
         // a keycap in the strip still picks its clip.
         app.mouse_down(60.0, HEADER_H + 80.0);
@@ -10167,6 +10201,7 @@ mod tests {
         app.key(Key::Char('m'));
         assert!(app.mask_mode);
         assert_eq!(app.workspace().rail, RAIL_MINI_W);
+        let mini = app.sidebar_toggle();
         app.mouse_down(mini.x + 16.0, mini.y + 14.0);
         app.mouse_up();
         assert!(app.show_sources && app.mask_mode);
@@ -10187,6 +10222,7 @@ mod tests {
         app.mouse_up();
         assert_eq!(app.active, 1);
         assert!(app.cut_mode && app.cut_video == 1);
+        let r = app.sidebar_toggle();
         app.mouse_down(r.x + 16.0, r.y + 14.0);
         app.mouse_up();
         app.tick(RAIL_SLIDE_S, (1280.0, 1100.0), 2.0);
@@ -10220,9 +10256,9 @@ mod tests {
         app.set_cut_mode(false);
         let card = app.source_row(0);
         assert_eq!((card.y, card.h), (HEADER_H + RAIL_HEAD_H + 10.0, app.source_pitch(0) - 12.0));
-        let thumb_h = app.source_thumb_height(0);
+        let thumb = app.source_thumb(0);
         let info = &app.videos[0].info;
-        assert!(((card.w - 8.0) / thumb_h - info.width as f32 / info.height as f32).abs() < 1e-5);
+        assert!((thumb.w / thumb.h - info.width as f32 / info.height as f32).abs() < 1e-5);
         assert_eq!(app.source_row(1).y - card.y, app.source_pitch(0));
     }
 
@@ -10269,7 +10305,8 @@ mod tests {
             app.vp = vp;
             let l = app.workspace();
             assert_eq!(l.canvas.x, l.rail);
-            assert_eq!(l.canvas.y + l.canvas.h, l.transport.y);
+            let bar = l.surface.button_bar.unwrap().r;
+            assert_eq!((l.canvas.y + l.canvas.h, bar.y + bar.h), (bar.y, l.transport.y));
             for c in app.controls() {
                 assert!(c.r.x + c.r.w <= vp.0, "control overflow at {vp:?}: {}", c.label);
             }
@@ -10338,8 +10375,8 @@ mod tests {
     #[test]
     fn canvas_bar_metrics_match_across_all_pages() {
         for vp in [(720.,480.),(1280.,800.),(1920.,1080.)] {
-            let sources=Workspace::new(vp,true,false,0.,1.,1.,1.,None);
-            let timeline=Workspace::new(vp,true,true,0.,1.,1.,1.,None);
+            let sources=Workspace::new(vp,true,false,false,0.,1.,1.,1.,None);
+            let timeline=Workspace::new(vp,true,true,false,0.,1.,1.,1.,None);
             let export=crate::export_page::Layout::new(vp);
             let process=crate::processor_gui::Panel::default().viewer(vp);
             assert_eq!(sources.canvas.y,HEADER_H+ButtonBar::HEIGHT);
@@ -10548,15 +10585,15 @@ mod tests {
                 let copy = controls.iter().find(|c| matches!(c.action, Action::CopySource)).unwrap();
                 let bar = app.workspace().surface.button_bar.unwrap();
                 let content = bar.content();
-                assert_eq!(copy.label, "Copy As New Source");
+                assert_eq!(copy.label, if cut_mode { "Copy As New Source" } else { "Save Copy" });
                 assert!(copy.r.x >= content.x && copy.r.x + copy.r.w <= content.x + content.w);
-                assert_eq!(copy.r.y, content.y);
+                assert_eq!(copy.r.y, if cut_mode { content.y } else { bar.r.y + 4. });
                 assert!(controls.iter().filter(|c| c.r.y == copy.r.y).all(|c|
                     matches!(c.action, Action::CopySource) || c.r.x + c.r.w <= copy.r.x));
                 let mut items = Vec::new();
                 if cut_mode { app.build_cut_hud(&mut items, vp); }
                 else { app.build_hud(&mut items, vp); }
-                assert!(items.iter().any(|i| matches!(i, Item::Label(t) if t.string == copy.label)));
+                assert!(items.iter().any(|i| match i { Item::Label(t) => t.string == copy.label, Item::Text(t) => t.text == copy.label, _ => false }));
             }
         }
     }

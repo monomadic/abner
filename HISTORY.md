@@ -1,5 +1,12 @@
 # abner — history
 
+## 2026-12-01 — Sources workspace
+
+Sources now keeps its six comparison modes above the picture, with Crop, Mask
+and Save Copy below it. The header holds the sidebar toggle, the rail has a
+source count and compact metadata inspector, and Export sits beside the page
+name in the footer. Save Copy uses the existing file-copy and import action.
+
 ## 2026-11-29 — Text fields: Option-Backspace deletes a word
 
 ⌥⌫ deletes back to the start of the word behind the caret, taking any spaces
