@@ -4871,11 +4871,13 @@ impl App {
             items.push(Item::Rect(RectItem::new(RectPx {
                 x: l.rail - 1.0, y: HEADER_H, w: 1.0, h: vp.1 - HEADER_H - STATUS_H,
             }, WORKSPACE_RULE)));
+            items.push(Item::Rect(RectItem::new(RectPx {
+                x: l.rail, y: l.canvas.y - 1.0, w: l.canvas.w, h: 1.0,
+            }, WORKSPACE_RULE)));
         }
-        for r in [RectPx { x: l.rail, y: l.canvas.y - 1.0, w: l.canvas.w, h: 1.0 },
-            RectPx { x: l.rail, y: l.transport.y, w: l.canvas.w, h: 1.0 }] {
-            items.push(Item::Rect(RectItem::new(r, WORKSPACE_RULE)));
-        }
+        items.push(Item::Rect(RectItem::new(RectPx {
+            x: l.rail, y: l.transport.y, w: l.canvas.w, h: 1.0,
+        }, WORKSPACE_RULE)));
         if let Some(bar) = l.surface.button_bar {
             if sources { bar.draw_radii(items, [0., 0., 10., 10.]); } else { bar.draw(items); }
         }
