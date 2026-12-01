@@ -3829,10 +3829,6 @@ impl Panel {
             RectPx { x: 0.0, y: HEADER_H, w: l, h: Self::bottom(vp) - HEADER_H },
             hex_color(0x050505),
         )));
-        items.push(Item::Rect(RectItem::new(
-            RectPx { x: l - 1.0, y: HEADER_H, w: 1.0, h: Self::bottom(vp) - HEADER_H },
-            WORKSPACE_RULE,
-        )));
         let (hx, hy) = (RAIL_PAD_X + 14.0, HEADER_H + RAIL_PAD_Y + RAIL_HEAD_H / 2.0);
         items.push(Item::Text(TextItem { header: true, valign: VAlign::Middle, max_width: Some(l - 110.0),
             ..TextItem::new(hx, hy, 13.0, ink, "Processors") }));

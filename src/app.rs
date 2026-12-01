@@ -4218,7 +4218,6 @@ impl App {
         if s.w > 0. {
             items.push(Item::Clip(None));
             items.push(Item::Rect(RectItem::new(s, WORKSPACE_PANEL)));
-            items.push(Item::Rect(RectItem::new(RectPx { w: 1., ..s }, WORKSPACE_RULE)));
             items.push(Item::Clip(Some(s)));
             let (x, w) = (s.x + 16., (s.w - 32.).max(1.));
             let idle = self.watermark_task.is_none() && self.detection_result.is_none();
@@ -4338,7 +4337,6 @@ impl App {
         if s.w > 0. {
             items.push(Item::Clip(None));
             items.push(Item::Rect(RectItem::new(s, WORKSPACE_PANEL)));
-            items.push(Item::Rect(RectItem::new(RectPx { w: 1., ..s }, WORKSPACE_RULE)));
             items.push(Item::Clip(Some(s)));
             let (x, w) = (s.x + 16., (s.w - 32.).max(1.));
             let head = |items: &mut Vec<Item>, y: f32, t: &str| ui_label(items, x, s.y + y, 10., WORKSPACE_MUTED, t, Align::Left, w);
@@ -4867,19 +4865,8 @@ impl App {
         // The header is black with no line under it on every page (Figma 612:5852).
         items.push(Item::Rect(RectItem::new(RectPx { x: 0.0, y: 0.0, w: vp.0, h: HEADER_H }, hex_color(0x000000))));
         let sources = self.workspace_mode() == 0;
-        if !sources {
-            items.push(Item::Rect(RectItem::new(RectPx {
-                x: l.rail - 1.0, y: HEADER_H, w: 1.0, h: vp.1 - HEADER_H - STATUS_H,
-            }, WORKSPACE_RULE)));
-            items.push(Item::Rect(RectItem::new(RectPx {
-                x: l.rail, y: l.canvas.y - 1.0, w: l.canvas.w, h: 1.0,
-            }, WORKSPACE_RULE)));
-            items.push(Item::Rect(RectItem::new(RectPx {
-                x: l.rail, y: l.transport.y, w: l.canvas.w, h: 1.0,
-            }, WORKSPACE_RULE)));
-        }
         if let Some(bar) = l.surface.button_bar {
-            if sources { bar.draw_sources(items); } else { bar.draw(items); }
+            if sources { bar.draw_radii(items, [0., 0., CANVAS_RADIUS, CANVAS_RADIUS]); } else { bar.draw(items); }
         }
         self.mode_selector().draw(items, self.cursor, self.cursor_inside);
         let (text, lamp) = self.encode_status();
@@ -7139,9 +7126,7 @@ impl App {
         // the rail, so nothing the rail overran shows through them.
         items.push(Item::Rect(RectItem::new(l.transport, hex_color(CUT_BAR))));
         items.push(Item::Rect(RectItem::new(l.timeline, hex_color(CUT_TL))));
-        for r in [RectPx { h: 1.0, ..l.transport }, RectPx { h: 1.0, ..l.timeline }] {
-            items.push(Item::Rect(RectItem::new(r, rule)));
-        }
+        items.push(Item::Rect(RectItem::new(RectPx { h: 1.0, ..l.timeline }, rule)));
 
         if let Some(bar) = l.surface.button_bar { bar.draw_radii(items, [0.0, 0.0, CANVAS_RADIUS, CANVAS_RADIUS]); }
         // ---- Figma timeline header ----

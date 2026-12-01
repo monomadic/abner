@@ -207,29 +207,12 @@ impl ButtonBar {
     pub fn draw(&self, items: &mut Vec<Item>) {
         self.draw_radii(items, [4.0, 4.0, 0.0, 0.0]);
     }
-    /// The bar with its own corner radii (clockwise from the top left); the
-    /// bottom hairline stops short of rounded bottom corners.
+    /// Paint the bar to its rounded bounds, without a rule across the canvas edge.
     pub fn draw_radii(&self, items: &mut Vec<Item>, radii: [f32; 4]) {
-        self.draw_surface(items, radii, true);
-    }
-
-    pub fn draw_sources(&self, items: &mut Vec<Item>) {
-        self.draw_surface(items, [0., 0., 10., 10.], false);
-    }
-
-    fn draw_surface(&self, items: &mut Vec<Item>, radii: [f32; 4], bottom_rule: bool) {
         let r = self.r;
         use figleaf::{Rect, Shadow, Shape};
         let frame = Shape::rect(Rect::new(r.x, r.y, r.w, r.h)).radii(radii);
         items.push(Item::Shape(frame.clone().fill(hex_color(0x3b3b3a))));
-        if bottom_rule {
-            let inset = radii[2].max(radii[3]);
-            items.push(Item::Shape(
-                Shape::rect(Rect::new(r.x + inset, r.y + r.h - 1.0, (r.w - 2.0 * inset).max(0.0), 1.0))
-                    .fill(hex_color(0x585454)),
-            ));
-        }
-        // The shadow falls over the stroke, as Figma paints it.
         items.push(Item::Shape(frame.shadow(Shadow::inner(
             [0.0, 0.0, 0.0, 0.29],
             [0.0, 2.0],
