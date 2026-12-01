@@ -349,10 +349,17 @@ fn choices(s: &Value) -> Option<Vec<Choice>> {
         .collect()
 }
 fn fields(schema: &Value) -> Vec<Field> {
-    schema["properties"]
-        .as_object()
+    let Some(properties) = schema["properties"].as_object() else {
+        return vec![];
+    };
+    // Lowest `propertyOrder` first; properties without one follow, by key.
+    let mut ordered: Vec<_> = properties.iter().collect();
+    ordered.sort_by(|a, b| {
+        let at = |s: &Value| s["propertyOrder"].as_f64().unwrap_or(f64::INFINITY);
+        at(a.1).total_cmp(&at(b.1)).then_with(|| a.0.cmp(b.0))
+    });
+    ordered
         .into_iter()
-        .flat_map(|p| p.iter())
         .map(|(key, s)| {
             let kind = if let Some(c) = choices(s) {
                 Kind::Enum(c)
@@ -4847,6 +4854,16 @@ mod tests {
             f.iter().find(|f| f.key == "mask").unwrap().kind,
             Kind::Unsupported
         ));
+    }
+    #[test]
+    fn property_order_places_fields_before_unordered_ones() {
+        let f = fields(&json!({"properties":{
+            "amount":{"type":"boolean","propertyOrder":2},
+            "blur":{"type":"boolean"},
+            "aux":{"type":"boolean"},
+            "mode":{"type":"boolean","propertyOrder":1}}}));
+        let keys: Vec<_> = f.iter().map(|f| f.key.as_str()).collect();
+        assert_eq!(keys, ["mode", "amount", "aux", "blur"]);
     }
     #[test]
     fn numeric_controls_clamp_and_keep_integer_types() {

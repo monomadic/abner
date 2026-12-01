@@ -45,6 +45,8 @@ pub struct Descriptor {
     /// `description` is shown as a tooltip. To explain each choice of a
     /// selector, use `oneOf` with one `{"const", "title", "description"}`
     /// per choice; the hovered setting shows the current choice's text.
+    /// A numeric `propertyOrder` on a property places it in the editor,
+    /// lowest first; properties without one follow, sorted by key.
     pub settings_schema: serde_json::Value,
     pub presets: Vec<Preset>,
 }
