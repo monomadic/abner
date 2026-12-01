@@ -4872,12 +4872,12 @@ impl App {
             items.push(Item::Rect(RectItem::new(RectPx {
                 x: l.rail, y: l.canvas.y - 1.0, w: l.canvas.w, h: 1.0,
             }, WORKSPACE_RULE)));
+            items.push(Item::Rect(RectItem::new(RectPx {
+                x: l.rail, y: l.transport.y, w: l.canvas.w, h: 1.0,
+            }, WORKSPACE_RULE)));
         }
-        items.push(Item::Rect(RectItem::new(RectPx {
-            x: l.rail, y: l.transport.y, w: l.canvas.w, h: 1.0,
-        }, WORKSPACE_RULE)));
         if let Some(bar) = l.surface.button_bar {
-            if sources { bar.draw_radii(items, [0., 0., 10., 10.]); } else { bar.draw(items); }
+            if sources { bar.draw_sources(items); } else { bar.draw(items); }
         }
         self.mode_selector().draw(items, self.cursor, self.cursor_inside);
         let (text, lamp) = self.encode_status();
