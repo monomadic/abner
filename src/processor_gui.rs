@@ -1349,6 +1349,9 @@ pub struct Panel {
     time: f64,
     pub segment_start: f64,
     pub timeline_revision: u64,
+    /// The timeline's kept ranges in source time, when it removed anything:
+    /// the transport shows and scrubs the OUTPUT, so a cut is not on it.
+    pub keeps: Vec<(f64, f64)>,
     duration: f64,
     fps: f64,
     source: usize,
@@ -1464,6 +1467,7 @@ impl Default for Panel {
             time: 0.0,
             segment_start: 0.0,
             timeline_revision: 0,
+            keeps: Vec::new(),
             duration: 1.0,
             fps: 24.0,
             source: 0,
@@ -1801,15 +1805,41 @@ impl Panel {
         if self.search_focused() { self.search_changed(); }
         true
     }
+    /// The transport's length: the timeline's output.
+    fn out_duration(&self) -> f64 {
+        crate::cut::output_duration(&self.keeps, self.duration)
+    }
+    /// Where source time `pts` sits on the transport, 0..1.
+    fn out_fraction(&self, pts: f64) -> f32 {
+        (crate::cut::output_time(&self.keeps, pts) / self.out_duration().max(0.001)).clamp(0.0, 1.0) as f32
+    }
+    /// `t` on the output frame grid, moved off removed material: forward to
+    /// the next kept frame, or back to the last one before the cut.
+    fn kept_time(&self, t: f64, forward: bool) -> f64 {
+        let r = self.rate;
+        let grid = |t: f64| (t * r + 0.1).floor() / r;
+        let last = ((self.duration * r).ceil() - 1.0).max(0.0) / r;
+        let t = grid(t).clamp(0.0, last);
+        if self.keeps.is_empty() || self.keeps.iter().any(|&(a, b)| t >= a - 1e-6 && t < b - 1e-6) { return t; }
+        // The first grid frame at or after a range's start, the last before its end.
+        let first = |a: f64| ((a * r - 1e-6).ceil() / r).min(last);
+        let end = |b: f64| (((b * r - 1e-6).ceil() - 1.0).max(0.0) / r).min(last);
+        let next = self.keeps.iter().find(|k| k.0 > t - 1e-6).map(|k| first(k.0));
+        let prev = self.keeps.iter().rev().find(|k| k.1 <= t + 1e-6).map(|k| end(k.1));
+        if forward { next.or(prev) } else { prev.or(next) }.unwrap_or(t)
+    }
     fn pointer_time(&self, x: f32, timeline: RectPx) -> f64 {
-        let t = ((x - timeline.x) / timeline.w).clamp(0.0, 1.0) as f64 * self.duration;
-        (t * self.rate).floor().min((self.duration * self.rate).ceil() - 1.0).max(0.0) / self.rate
+        let out = ((x - timeline.x) / timeline.w).clamp(0.0, 1.0) as f64 * self.out_duration();
+        if self.keeps.is_empty() {
+            return (out * self.rate).floor().min((self.duration * self.rate).ceil() - 1.0).max(0.0) / self.rate;
+        }
+        self.kept_time(crate::cut::source_time(&self.keeps, out), true)
     }
     /// Markers select their exact cached timestamp; the rest of the track
     /// seeks on the output frame grid, never the container's keyframe grid.
     fn timeline_time(&self, x: f32, timeline: RectPx) -> f64 {
         self.viewing_frames().iter()
-            .map(|f| (f, (timeline.x + timeline.w * (f.pts / self.duration.max(0.001)) as f32 - x).abs()))
+            .map(|f| (f, (timeline.x + timeline.w * self.out_fraction(f.pts) - x).abs()))
             .filter(|(_, distance)| *distance <= 4.0)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map_or_else(|| self.pointer_time(x, timeline), |(f, _)| f.pts)
@@ -2066,7 +2096,8 @@ impl Panel {
     fn step(&mut self, dir: i32) {
         let r = self.rate;
         let n = (self.time * r + 0.1).floor() + dir as f64;
-        self.seek = Some((n / r).clamp(0.0, (self.duration - 1.0 / r).max(0.0)));
+        let t = (n / r).clamp(0.0, (self.duration - 1.0 / r).max(0.0));
+        self.seek = Some(if self.keeps.is_empty() { t } else { self.kept_time(t, dir >= 0) });
     }
     /// The source frame the original shows at output time `t`: the latest
     /// one at or before it.
@@ -4152,10 +4183,14 @@ impl Panel {
         let t = self.timeline(viewport);
         let track = RectPx { y: t.y + 12.0, h: 4.0, ..t };
         items.push(Item::Rect(RectItem { radius: 2.0, ..RectItem::new(track, TRACK) }));
-        let fraction = (self.time / self.duration.max(0.001)).clamp(0.0, 1.0) as f32;
+        let fraction = self.out_fraction(self.time);
         items.push(Item::Rect(RectItem { radius: 2.0,
             ..RectItem::new(RectPx { w: track.w * fraction, ..track }, ACCENT) }));
-        let at = |pts: f64| t.x + t.w * (pts / self.duration.max(0.001)).clamp(0.0, 1.0) as f32;
+        let at = |pts: f64| t.x + t.w * self.out_fraction(pts);
+        // Where the timeline joined two kept ranges: a notch through the track.
+        for k in self.keeps.iter().skip(1) {
+            items.push(Item::Rect(RectItem::new(RectPx { x: at(k.0) - 0.5, y: t.y + 9.0, w: 1.0, h: 10.0 }, WORKSPACE_DIM)));
+        }
         // One mark per render: a tick for a frame, a block for a stretch.
         let spans = self.spans();
         for &(id, from, to) in &spans {
@@ -4194,9 +4229,9 @@ impl Panel {
         items.push(Item::Rect(RectItem { radius: 6.0,
             ..RectItem::new(RectPx { x: x - 6.0, y: track.y - 4.0, w: 12.0, h: 12.0 }, ACCENT) }));
         ui_label(items, t.x, t.y + 37.0, 11.0, WORKSPACE_TEXT,
-            format!("{} / {}", fmt_time(self.time), fmt_time(self.duration)), Align::Left, t.w * 0.55);
+            format!("{} / {}", fmt_time(crate::cut::output_time(&self.keeps, self.time)), fmt_time(self.out_duration())), Align::Left, t.w * 0.55);
         ui_label(items, t.x + t.w, t.y + 37.0, 10.0, WORKSPACE_DIM,
-            format!("frame {} · {} rendered", (self.time * self.rate).round() as i64, spans.len()),
+            format!("frame {} · {} rendered", (crate::cut::output_time(&self.keeps, self.time) * self.rate).round() as i64, spans.len()),
             Align::Right, t.w * 0.45);
         self.draw_footer(items, vp);
         if self.right(vp) > 0.0 && self.picker.is_none() { self.draw_settings(items, viewport); }
@@ -4875,6 +4910,31 @@ mod tests {
         assert!(text_value(&f[1], &s, "1.2").is_err());
         assert!(text_value(&f[1], &s, "-1").is_err());
         assert_eq!(text_value(&f[1], &s, "8").unwrap(), Some(json!(8)));
+    }
+    /// With timeline cuts the transport is the OUTPUT: its length is what is
+    /// kept, a click maps through the cut, and a step crosses it.
+    #[test]
+    fn transport_spans_the_timelines_output() {
+        let mut p = Panel::default();
+        p.enter();
+        p.duration = 60.0;
+        p.fps = 30.0;
+        p.rate = 30.0;
+        p.keeps = vec![(0.0, 10.0), (30.0, 60.0)];
+        let track = p.timeline(PageViewport::new((1280.0, 800.0), true));
+        assert_eq!(p.out_duration(), 40.0);
+        // A quarter of the way in is the join; the half is 10 s past it.
+        assert!((p.pointer_time(track.x + track.w * 0.5, track) - 40.0).abs() < 1e-6);
+        assert!((p.pointer_time(track.x + track.w * 0.2, track) - 8.0).abs() < 1e-6);
+        assert!((p.out_fraction(40.0) - 0.5).abs() < 1e-6);
+        assert_eq!(p.out_fraction(20.0), 0.25, "removed material sits on the join");
+        p.time = 10.0 - 1.0 / 30.0;
+        p.step(1);
+        assert!((p.take_seek().unwrap() - 30.0).abs() < 1e-6);
+        p.time = 30.0;
+        p.step(-1);
+        assert!((p.take_seek().unwrap() - (10.0 - 1.0 / 30.0)).abs() < 1e-6);
+        assert_eq!(p.kept_time(60.0, true), 60.0 - 1.0 / 30.0);
     }
     #[test]
     fn seekbar_seeks_frames_between_previews_and_selects_exact_markers() {

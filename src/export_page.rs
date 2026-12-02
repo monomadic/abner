@@ -184,6 +184,9 @@ pub(crate) struct Page {
     container: Container,
     pub following: bool,
     pub original: bool,
+    /// The timeline's kept ranges (empty = unedited): before a job runs the
+    /// seek bar reads the source on the output's clock.
+    pub keeps: Vec<(f64, f64)>,
     job: Option<Job>,
     frames: VecDeque<Rendered>,
     selected: usize,
@@ -226,6 +229,7 @@ impl Default for Page {
             container: Container::Mp4,
             following: true,
             original: false,
+            keeps: Vec::new(),
             job: None,
             frames: VecDeque::new(),
             selected: 0,
@@ -1337,13 +1341,13 @@ impl Page {
             if self.record.is_none() { break; }
             export_label(items,RectPx{x:card.x+20.+i as f32*third,y:stats_y,w:third,h:20.},&text,if card.w<600.{9.}else{12.},dim,false,align);
         }
-        let time = current.map_or(shown_pts, Self::frame_time);
+        let time = current.map_or_else(|| crate::cut::output_time(&self.keeps, shown_pts), Self::frame_time);
         let (time_width, time_size) = if l.transport.w < 560. { (90., 12.) } else { (132., 16.) };
         let time_rect = RectPx { x: l.seek.x, y: l.seek.y - 48., w: time_width, h: 34. };
         let fps = current.map_or(info.fps, |frame| 1. / frame.frame_duration);
         export_label(items, time_rect, &timecode(time, fps), time_size, ink, true, Align::Left);
         surface(items, l.seek, 0x303132, 0.);
-        surface(items,RectPx{w:l.seek.w * (time / if self.record.is_some() { self.duration.max(0.001) } else { info.duration.max(0.001) }).clamp(0., 1.) as f32,..l.seek},0x0059ff,0.);
+        surface(items,RectPx{w:l.seek.w * (time / if self.record.is_some() { self.duration.max(0.001) } else { crate::cut::output_duration(&self.keeps, info.duration).max(0.001) }).clamp(0., 1.) as f32,..l.seek},0x0059ff,0.);
         crate::app::footer_bar(items, vp, "EXPORT", crate::app::ACCENT);
         let status=if paused { "Export paused".into() } else if self.busy() {render_line(done,self.count,self.frames.back().map(|f|f.frame_duration),self.duration,elapsed,self.job.as_ref().and_then(|j|j.stage.lock().ok().and_then(|s|s.clone())).as_ref(),self.frame_report().as_ref())}else{self.status.clone()};
         export_label(items,RectPx{x:252.,y:l.footer.y,w:vp.0-390.,h:l.footer.h},&status,10.,hex_color(0x8b8b8b),false,Align::Left);

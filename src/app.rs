@@ -2289,6 +2289,13 @@ impl App {
     /// stops decoding at the jump and warms the landing (`Player::set_jumps`).
     /// The numbers are `tick`'s own: a wrap at `wrap - 0.05`, a skip from a
     /// cut's start (less `Cut::skip`'s epsilon) to its end, or to 0 past `end`.
+    /// The timeline edit the page on screen plays the RESULT of: the Timeline
+    /// itself, and Process and Export, which take its output as their input.
+    fn result_cut(&self) -> Option<&Cut> {
+        self.cut.as_ref().filter(|_| self.active == self.cut_video
+            && (self.cut_mode || self.processors.open || self.export_page.open))
+    }
+
     fn sync_jumps(&self) {
         let end = if self.wrap.is_finite() { self.wrap - 0.05 } else { f64::MAX };
         let wrap: Vec<(f64, f64)> = if self.wrap.is_finite() { vec![(end, 0.0)] } else { Vec::new() };
@@ -2297,7 +2304,7 @@ impl App {
         for (i, v) in self.videos.iter().enumerate() {
             let mut jumps = wrap.clone();
             jumps.extend(preview_loop);
-            if self.cut_mode && i == self.active && let Some(cut) = &self.cut {
+            if i == self.active && let Some(cut) = self.result_cut() {
                 jumps.extend(cut.cuts().iter().map(|&(a, b)| (a - 1e-3, if b >= end { 0.0 } else { b })));
             }
             v.player.set_jumps(jumps);
@@ -3397,10 +3404,18 @@ impl App {
                 self.seek_all(0.0, true);
             }
             // Cut mode plays the RESULT: removed material is jumped over.
-            if self.cut_mode && let Some(to) = self.cut.as_ref().and_then(|c| c.skip(self.t)) {
+            if let Some(to) = self.result_cut().and_then(|c| c.skip(self.t)) {
                 let end = if self.wrap.is_finite() { self.wrap - 0.05 } else { f64::MAX };
                 self.seek_all(if to >= end { 0.0 } else { to }, true);
             }
+        }
+        // Process and Export never rest on removed material either: arriving
+        // from a ghost on the Timeline moves to the next kept frame.
+        if !self.playing && !self.cut_mode && self.started
+            && let Some(to) = self.result_cut().and_then(|c| c.skip(self.t)) {
+            let end = if self.wrap.is_finite() { self.wrap - 0.05 } else { f64::MAX };
+            let to = if to >= end { self.result_cut().and_then(|c| c.keeps().first().map(|k| k.0)).unwrap_or(0.0) } else { to };
+            if (to - self.t).abs() > 1e-6 { self.seek_all(to, true); self.adopt_seek = false; }
         }
 
         // Drain frames against the master clock.
@@ -3546,6 +3561,10 @@ impl App {
                 })
             });
         let preview_end = segment.map(|s| s.end);
+        let keeps = self.cut.as_ref().filter(|c| self.active == self.cut_video && !c.cuts().is_empty())
+            .map(|c| c.keeps()).unwrap_or_default();
+        if self.export_page.keeps != keeps { self.export_page.keeps = keeps.clone(); }
+        if self.processors.keeps != keeps { self.processors.keeps = keeps; }
         self.processors.input_owner(self.videos[self.active].spatial_id);
         self.processors.set_crops(self.crop_schedule());
         if self.pending_processor_mask && self.editor.is_none() && self.processors.request_mask(false) {
@@ -11707,6 +11726,54 @@ mod tests {
         let start = app.cut.as_ref().unwrap().keeps()[0].0;
         assert!(start > 0.0 && (app.t - start).abs() < 1e-3);
         assert!((app.videos[0].shown_pts - start).abs() < 1e-3);
+    }
+
+    /// Process and Export take the timeline's OUTPUT: neither rests on
+    /// removed material, playback there jumps it, and both transports are
+    /// handed the kept ranges.
+    #[test]
+    fn process_and_export_take_the_timelines_output() {
+        let Some(clip) = test_clip() else { return };
+        let mut app = mk_app(&clip, 1);
+        let vp = (1280.0, 720.0);
+        app.playing = false;
+        app.show_ui = true;
+        app.set_cut_mode(true);
+        let settle = |app: &mut App| for _ in 0..40 {
+            app.tick(0.016, vp, 1.0);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        settle(&mut app);
+        let (a, b) = {
+            let c = app.cut.as_mut().unwrap();
+            c.snap = Snap::Frame;
+            c.set_in(c.duration * 0.25);
+            c.set_out(c.duration * 0.5);
+            assert!(c.cut_selection());
+            c.cuts()[0]
+        };
+        let keeps = app.cut.as_ref().unwrap().keeps();
+        for page in [WorkspacePage::Process, WorkspacePage::Export] {
+            app.select_workspace_mode(WorkspacePage::Timeline);
+            app.seek_all((a + b) / 2.0, true);
+            settle(&mut app);
+            assert!(app.t > a && app.t < b, "the Timeline may rest on a ghost");
+            app.select_workspace_mode(page);
+            settle(&mut app);
+            assert!((app.t - b).abs() < 1.5 / app.fps, "{page:?} rested at {} inside the cut {a}..{b}", app.t);
+            assert_eq!(app.processors.keeps, keeps);
+            assert_eq!(app.export_page.keeps, keeps);
+            // Playing into the cut comes out at its far side.
+            app.seek_all((a - 3.0 / app.fps).max(0.0), true);
+            settle(&mut app);
+            app.playing = true;
+            for _ in 0..30 {
+                app.tick(0.016, vp, 1.0);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                assert!(app.t < a || app.t >= b - 1e-3, "{page:?} played removed material at {}", app.t);
+            }
+            app.playing = false;
+        }
     }
 
     /// Resting on the timeline prefetches the frame a click there would

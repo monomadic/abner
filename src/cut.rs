@@ -1280,6 +1280,29 @@ fn read_wave(path: &Path, cancel: &Arc<AtomicBool>, tx: &std::sync::mpsc::Sender
     });
 }
 
+/// Source time `t` on the OUTPUT's clock: what is kept before it. A time
+/// inside a cut reads as the join it disappears into. No ranges = no edit.
+pub fn output_time(keeps: &[(f64, f64)], t: f64) -> f64 {
+    if keeps.is_empty() { return t; }
+    keeps.iter().map(|&(a, b)| (t.min(b) - a).max(0.0)).sum()
+}
+
+/// The source time that plays at output time `out` (the inverse of
+/// `output_time`; a join belongs to the range that starts there).
+pub fn source_time(keeps: &[(f64, f64)], out: f64) -> f64 {
+    let mut left = out.max(0.0);
+    for (i, &(a, b)) in keeps.iter().enumerate() {
+        if left < b - a - EPS || i + 1 == keeps.len() { return a + left.min(b - a); }
+        left -= b - a;
+    }
+    out
+}
+
+/// The length of the output: the kept ranges' sum, or `duration` unedited.
+pub fn output_duration(keeps: &[(f64, f64)], duration: f64) -> f64 {
+    if keeps.is_empty() { duration } else { keeps.iter().map(|k| k.1 - k.0).sum() }
+}
+
 /// The chapters an export carries, on the OUTPUT's clock: a chapter that
 /// starts inside a kept range moves up by what was cut before it; one that
 /// starts inside a cut is dropped. Each runs to the next start (the last to

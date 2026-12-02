@@ -1,5 +1,18 @@
 # abner — history
 
+## 2026-12-03 — Process and Export take the timeline's output
+
+A timeline edit used to reach Export only as the ranges its job wrote; the
+Process and Export previews still played, scrubbed and counted the whole source.
+Both pages now work on the RESULT (`App::result_cut`): playback jumps removed
+material as the Timeline does, and neither page rests on a ghost (arriving from
+one moves to the next kept frame). The Process transport is the output's length
+(`Panel::keeps`, `cut::output_time` / `source_time`): a click maps through the
+cuts, a step crosses them, each join is a notch on the track, and the readout is
+output time and frame. Export's seek bar reads the same clock before a job runs.
+Times inside the panel stay SOURCE time, so the preview cache and renders are
+untouched. Sources still plays the whole file.
+
 ## 2026-12-02 — Timeline Render and fullscreen footer
 
 Timeline Render writes a numbered sibling and focuses it in Sources. It keeps the
