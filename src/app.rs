@@ -377,9 +377,9 @@ pub struct App {
     /// Finder-style button in the header hides the rail in every mode that
     /// has one. Remembered across mode switches; opening a clip never
     /// forces a hidden rail open.
-    show_sources: bool,
+    sidebar_visible: bool,
     /// How far the rail is in, 0..1: the design's 200 ms slide
-    /// (`RAIL_SLIDE_S`) toward `show_sources`. The panel's width in the
+    /// (`RAIL_SLIDE_S`) toward `sidebar_visible`. The panel's width in the
     /// layout follows it; the panel's CONTENT keeps its full width and
     /// slides left, so nothing squashes.
     rail_slide: f32,
@@ -838,7 +838,7 @@ impl App {
             keys: cfg.keys.clone(),
             start_paused: cfg.playback.start_paused,
             show_ui: true,
-            show_sources: true,
+            sidebar_visible: true,
             rail_slide: 1.0,
             show_inspector: true,
             side_slide: 1.0,
@@ -1162,7 +1162,7 @@ impl App {
     fn source_resize_hit(&self, x: f32, y: f32) -> bool {
         let l = self.workspace();
         self.ready() && self.show_ui && !self.processors.open && !self.export_page.open
-            && self.show_sources && self.rail_slide >= 0.999 && !l.mini
+            && self.sidebar_visible && self.rail_slide >= 0.999 && !l.mini
             && (x - l.rail).abs() <= 5.0 && y >= HEADER_H && y < l.transport.y
     }
 
@@ -1262,7 +1262,7 @@ impl App {
         let c=self.canvas();RectPx{x:c.x+10.,y:c.y+8.,w:c.w-20.,h:116.}
     }
     fn detection_track(&self)->RectPx {
-        if self.inplace_mask() { let t=self.processors.timeline(self.vp); return RectPx{y:t.y+12.,h:4.,..t}; }
+        if self.inplace_mask() { let t=self.processors.timeline(self.page_viewport()); return RectPx{y:t.y+12.,h:4.,..t}; }
         let p=self.detection_panel_rect();RectPx{x:p.x+16.,y:p.y+45.,w:p.w-32.,h:12.}
     }
     fn detection_whole(&self)->RectPx {
@@ -2459,7 +2459,6 @@ impl App {
     }
     pub fn set_processors(&mut self, registry: abner_processor_api::Registry) {
         self.processors = crate::processor_gui::Panel::new(registry);
-        self.processors.sidebar_hidden = !self.show_sources;
         self.processors.set_budget(self.preview_bytes);
     }
 
@@ -2740,14 +2739,14 @@ impl App {
             // collapses into it; dragging back out in the same gesture
             // reopens it.
             let want = x + offset;
-            self.show_sidebar(want >= (RAIL_MIN_W + RAIL_MINI_W) / 2.0);
+            self.sidebar_visible = want >= (RAIL_MIN_W + RAIL_MINI_W) / 2.0;
             self.source_width = Some(want.clamp(RAIL_MIN_W, (self.vp.0 * 0.45).clamp(180.0, 480.0)));
             self.cursor = (x, y);
             self.cursor_inside = true;
             return;
         }
         if self.export_page.open { self.cursor=(x,y);self.cursor_inside=true;self.export_page.drag_text(x);return; }
-        if self.show_ui && !(self.mask_mode && (self.painting || self.crop_drag.is_some() || contains(self.canvas(), x, y))) && self.processors.pointer(x, y, self.vp) {
+        if self.show_ui && !(self.mask_mode && (self.painting || self.crop_drag.is_some() || contains(self.canvas(), x, y))) && self.processors.pointer(x, y, self.page_viewport()) {
             self.cursor = (x, y);
             self.apply_processor_transport();
             return;
@@ -2835,7 +2834,7 @@ impl App {
     }
 
     pub fn mouse_down(&mut self, x: f32, y: f32) {
-        if self.processors.modal_open() { self.processors.click(x, y, self.vp); return; }
+        if self.processors.modal_open() { self.processors.click(x, y, self.page_viewport()); return; }
         if self.detection_press(x,y) {return;}
 
         if self.ready() && self.show_ui && y < HEADER_H {
@@ -2853,7 +2852,7 @@ impl App {
         if self.export_page.open && self.ready() {
             self.cursor = (x,y);
             if !self.show_ui {return;}
-            let action = self.export_page.click(self.vp, x, y);
+            let action = self.export_page.click(self.page_viewport(), x, y);
             if action != Some(crate::export_page::Action::EditFilename) && !self.export_page.finish_filename() { return; }
             if let Some(action) = action {
                 self.export_action(action);
@@ -2891,9 +2890,9 @@ impl App {
                 self.activate(c.action); return;
             }
             // The tool bar and the inspector cover the page's own controls.
-            if self.inplace_mask() && (contains(self.processors.tool_bar(self.vp).r, x, y) || contains(self.processors.side_rect(self.vp), x, y)) { return; }
+            if self.inplace_mask() && (contains(self.processors.tool_bar(self.page_viewport()).r, x, y) || contains(self.processors.side_rect(self.vp), x, y)) { return; }
         }
-        if self.show_ui && self.ready() && !(self.mask_mode && contains(self.canvas(),x,y)) && self.processors.click(x, y, self.vp) {
+        if self.show_ui && self.ready() && !(self.mask_mode && contains(self.canvas(),x,y)) && self.processors.click(x, y, self.page_viewport()) {
             self.apply_processor_transport();
             return;
         }
@@ -2936,7 +2935,7 @@ impl App {
                         }
                         if self.workspace().mini && idx == self.active {
                             // The mini strip's focused keycap reopens the rail.
-                            self.show_sidebar(true);
+                            self.sidebar_visible = true;
                         } else { self.select(idx); }
                         break;
                     }
@@ -3007,7 +3006,7 @@ impl App {
         self.detection_drag=None;self.detection_samples_drag=false;self.detection_sensitivity_drag=false;self.brush_slider_drag=false;
         // Dragged shut: the toggle reopens the rail at the width it had.
         if let Some((_, from)) = self.source_resize.take()
-            && !self.show_sources { self.source_width = Some(from); }
+            && !self.sidebar_visible { self.source_width = Some(from); }
         if self.processors.release() {
             // While dragging, coalesce to let useful decodes finish. On release,
             // the final target owns the decoder immediately: do not wait for
@@ -3074,9 +3073,9 @@ impl App {
     }
 
     pub fn scroll(&mut self, dx: f32, dy: f32) {
-        if self.export_page.open { if self.export_page.scroll(dy,self.cursor,self.vp) { return; }
+        if self.export_page.open { if self.export_page.scroll(dy,self.cursor,self.page_viewport()) { return; }
             if self.ready() { self.pan_canvas(dx,dy); } return; }
-        if self.show_ui && self.processors.scroll(dy, self.cursor, self.vp) { return; }
+        if self.show_ui && self.processors.scroll(dy, self.cursor, self.page_viewport()) { return; }
         self.stroke_last = None;
         if !self.ready() { return; }
         if self.processors.open { return self.pan_canvas(dx, dy); }
@@ -3167,7 +3166,7 @@ impl App {
             return (base.w>0.).then(||width as f32/(base.w*self.scale.max(0.1)));
         }
         if self.processors.open {
-            return self.processors.actual_zoom(self.vp, self.show_ui, self.scale);
+            return self.processors.actual_zoom(self.page_viewport(), self.show_ui, self.scale);
         }
         let v = self.videos.get(self.active)?;
         let base = self.base_rect(self.active);
@@ -3225,7 +3224,7 @@ impl App {
     }
 
     fn base_rect(&self, idx: usize) -> RectPx {
-        if self.export_page.open { return self.export_page.base_rect(self.vp,self.show_ui,&self.videos[self.active].info); }
+        if self.export_page.open { return self.export_page.base_rect(self.page_viewport(),self.show_ui,&self.videos[self.active].info); }
         let dims = (self.videos[idx].info.width,self.videos[idx].info.height);
         let mut cell = self.video_cell(idx);
         if self.mask_mode && self.crop.is_none() && self.detection_panel && self.show_ui {
@@ -3233,7 +3232,7 @@ impl App {
         }
         // The Process viewer meets the header and the embedded editor's bar
         // covers its top strip; the panel owns where the picture fits.
-        if self.processors.open && self.show_ui { cell=self.processors.picture_area(self.vp); }
+        if self.processors.open && self.show_ui { cell=self.processors.picture_area(self.page_viewport()); }
         let frame=if (self.processors.open || self.cut_mode) && self.show_ui {Canvas::new(cell).fit(dims)}
             else {Self::fit_rect(dims, inset_rect(cell, if !self.show_ui { 0. } else if self.workspace_mode() == WorkspacePage::Sources { 43.5 } else { 24. }))};
         if self.applied_crop(idx).is_some(){Self::fit_rect(self.image_dims(idx),frame)}else{frame}
@@ -3243,8 +3242,8 @@ impl App {
     /// viewer while that mode is up (the same `Canvas` as the timeline's),
     /// the workspace canvas otherwise.
     fn canvas(&self) -> RectPx {
-        if self.export_page.open { return self.export_page.canvas(self.vp,self.show_ui).r; }
-        if self.processors.open && self.show_ui { self.processors.viewer(self.vp) } else { self.workspace().canvas }
+        if self.export_page.open { return self.export_page.canvas(self.page_viewport(),self.show_ui).r; }
+        if self.processors.open && self.show_ui { self.processors.viewer(self.page_viewport()) } else { self.workspace().canvas }
     }
 
     /// Zoom and pan as the processors viewer draws them.
@@ -3490,7 +3489,7 @@ impl App {
             let target = if shown { 1.0 } else { 0.0 };
             if cur < target { (cur + step).min(target) } else { (cur - step).max(target) }
         };
-        self.rail_slide = toward(self.rail_slide, self.show_sources);
+        self.rail_slide = toward(self.rail_slide, self.sidebar_visible);
         self.side_slide = toward(self.side_slide, self.show_inspector);
         let step = dt / DETAIL_SLIDE_S;
         let target = if self.show_detail { 1.0 } else { 0.0 };
@@ -3573,14 +3572,14 @@ impl App {
             crate::spatial::Owner::Plugin {id,key} => Some((id.clone(),key.clone(),self.crop.is_some())),
             _ => None,
         });
-        self.processors.draw(&mut items, vp, n, self.view(), self.show_ui, |items, preview| {
+        self.processors.draw(&mut items, self.page_viewport(), n, self.view(), self.show_ui, |items, preview| {
             if self.mask_mode { self.draw_processor_editor_video(items); }
             else { preview.draw(items, true); }
         });
         if self.processors.open && self.mask_mode && self.show_ui {
             let canvas = self.canvas();
             let inplace = self.inplace_mask();
-            let bar = if inplace { self.processors.tool_bar(vp) } else { ButtonBar::at(canvas.x,HEADER_H,canvas.w) };
+            let bar = if inplace { self.processors.tool_bar(self.page_viewport()) } else { ButtonBar::at(canvas.x,HEADER_H,canvas.w) };
             items.push(Item::Clip(Some(bar.r)));
             bar.draw(&mut items);
             let controls = self.embedded_editor_controls();
@@ -3665,7 +3664,7 @@ impl App {
             && let Some(t) = self.export_page.seek.take() { self.seek_all(t,true);self.adopt_seek=false; }
         if self.export_page.open {
             self.update_export_copy_availability();
-            self.export_page.draw(&mut items,vp,self.active,n+1,&self.videos[self.active].info,self.cursor,self.videos[self.active].shown_pts,self.show_ui,self.view());
+            self.export_page.draw(&mut items,self.page_viewport(),self.active,n+1,&self.videos[self.active].info,self.cursor,self.videos[self.active].shown_pts,self.show_ui,self.view());
         }
         if self.show_ui {
             items.push(Item::Clip(None));
@@ -3674,7 +3673,7 @@ impl App {
                 if !self.processors.open { self.build_status_line(&mut items, vp); }
                 self.draw_footer_end(&mut items, vp);
             }
-            if self.processors.open { self.processors.draw_picker(&mut items, vp); }
+            if self.processors.open { self.processors.draw_picker(&mut items, self.page_viewport()); }
         }
         let animating = self.source_copy.is_some() || self.export_page.has_jobs() || self.export_page.playing() || self.processors.animating()
             || self.playing
@@ -3709,6 +3708,10 @@ impl App {
 
     /// Shared layout for drawing and hit testing; the image transform is always
     /// relative to this canvas, including in mask/crop and side-by-side modes.
+    fn page_viewport(&self) -> PageViewport {
+        PageViewport::new(self.vp, self.sidebar_visible)
+    }
+
     fn workspace(&self) -> Workspace {
         // Frame detail and the encode rail grow the lanes upward; the
         // transport, the canvas AND the rail are laid out against that.
@@ -4017,7 +4020,7 @@ impl App {
             return None;
         }
         let shrink = controls.iter().find(|c| matches!(c.action, Action::DetectOffset(-1)))?;
-        let bar = self.processors.tool_bar(self.vp).content();
+        let bar = self.processors.tool_bar(self.page_viewport()).content();
         let x = bar.x + 6.;
         Some(RectPx { x, y: bar.y + 18., w: (shrink.r.x - x - 12.).clamp(1., 172.), h: 4. })
     }
@@ -4042,7 +4045,7 @@ impl App {
     }
 
     fn autodetect_controls(&self) -> Vec<Control> {
-        let bar = self.processors.tool_bar(self.vp);
+        let bar = self.processors.tool_bar(self.page_viewport());
         let mut out = Vec::new();
         // The bar: one decision per state, primary at the right end.
         let content = bar.content();
@@ -4113,7 +4116,7 @@ impl App {
             line(items, 62., 13., WORKSPACE_TEXT, "Autodetect");
             line(items, 81., 10., WORKSPACE_MUTED, "Finds pixels that stay still while");
             line(items, 95., 10., WORKSPACE_MUTED, "the picture changes.");
-            let compact_review = self.has_detection_sensitivity() && self.processors.tool_bar(self.vp).content().w < 390.;
+            let compact_review = self.has_detection_sensitivity() && self.processors.tool_bar(self.page_viewport()).content().w < 390.;
             line(items, 118., 10., WORKSPACE_MUTED, if compact_review { "REVIEW" } else { "1 · WHERE TO LOOK" });
             if !compact_review {
                 match self.detection_area.and(self.detection_search_region()) {
@@ -4167,7 +4170,7 @@ impl App {
                 items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(RectPx { x: at(t) - 3., y: track.y - 6., w: 6., h: 16. }, DETECT_ORANGE) }));
             }
         }
-        items.push(Item::Rect(RectItem::new(self.processors.rail_rect(self.vp), [0., 0., 0., 0.78])));
+        items.push(Item::Rect(RectItem::new(self.processors.rail_rect(self.page_viewport()), [0., 0., 0., 0.78])));
     }
     /// A reviewed detection joins the mask as one undo step.
     fn merge_detection(&mut self, pixels: impl IntoIterator<Item = u8>, added: usize, samples: usize) {
@@ -4258,7 +4261,7 @@ impl App {
             items.push(Item::Clip(None));
         }
         // The chain and the renders stay visible, set back while editing.
-        items.push(Item::Rect(RectItem::new(self.processors.rail_rect(self.vp), [0., 0., 0., 0.78])));
+        items.push(Item::Rect(RectItem::new(self.processors.rail_rect(self.page_viewport()), [0., 0., 0., 0.78])));
     }
     /// One undo step that rewrites every mask pixel (invert, clear).
     fn edit_mask(&mut self, status: &str, f: impl Fn(u8) -> u8) {
@@ -4284,7 +4287,7 @@ impl App {
         if self.inplace_mask() {
             // Leading tools while they fit, the two decisions always: a
             // narrow bar drops a tool before it drops Cancel or Done.
-            let bar = self.processors.tool_bar(self.vp);
+            let bar = self.processors.tool_bar(self.page_viewport());
             if let Some(to) = &self.leave_prompt {
                 // One question in the tools' place; nothing else is offered.
                 let apply = bar.trailing(if matches!(to, Leave::Close) { 76. } else { 124. });
@@ -4341,7 +4344,7 @@ impl App {
 
     fn header_controls(&self) -> Vec<Control> {
         let mut controls = self.mode_selector().controls();
-        controls.push(Control::new(self.sidebar_toggle(), "", self.show_sources, Action::ToggleSources));
+        controls.push(Control::new(self.sidebar_toggle(), "", self.sidebar_visible, Action::ToggleSources));
         if self.cut_mode && self.vp.0 >= CUT_COLUMNS_MIN_W {
             controls.push(Control::new(self.inspector_toggle(), "", self.show_inspector, Action::ToggleInspector));
         }
@@ -4544,7 +4547,7 @@ impl App {
             | Action::Erase(_) | Action::MaskView(_) | Action::BrushPreset(_) | Action::InvertMask | Action::ClearMask => unreachable!(),
             Action::CopySource => self.copy_source(),
             Action::ToggleSources => {
-                self.show_sidebar(!self.show_sources);
+                self.sidebar_visible = !self.sidebar_visible;
             }
             Action::ToggleInspector => self.show_inspector = !self.show_inspector,
             Action::ToggleDetail => self.show_detail = !self.show_detail,
@@ -4612,14 +4615,8 @@ impl App {
     }
 
     /// `--no-sources`: the rail hidden, as the header toggle leaves it.
-    fn show_sidebar(&mut self, shown: bool) {
-        self.show_sources = shown;
-        self.processors.sidebar_hidden = !shown;
-        self.export_page.sidebar_hidden = !shown;
-    }
-
     pub fn set_sources_visible(&mut self, shown: bool) {
-        self.show_sidebar(shown);
+        self.sidebar_visible = shown;
         self.rail_slide = if shown { 1.0 } else { 0.0 };
     }
 
@@ -4642,7 +4639,7 @@ impl App {
     }
 
     fn rail_sliding(&self) -> bool {
-        self.rail_slide != if self.show_sources { 1.0 } else { 0.0 }
+        self.rail_slide != if self.sidebar_visible { 1.0 } else { 0.0 }
             || self.side_slide != if self.show_inspector { 1.0 } else { 0.0 }
             || self.detail_slide != if self.show_detail { 1.0 } else { 0.0 }
     }
@@ -8438,6 +8435,19 @@ pub(crate) fn sidebar_heading(items: &mut Vec<Item>, x: f32, cy: f32, width: f32
         ..TextItem::new(x, cy, 13., hex_color(SOURCE_INK), title) }));
 }
 
+/// Layout input shared by the Process and Export pages.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PageViewport {
+    pub size: (f32, f32),
+    pub sidebar_width: f32,
+}
+
+impl PageViewport {
+    pub fn new(size: (f32, f32), sidebar_visible: bool) -> Self {
+        Self { size, sidebar_width: if sidebar_visible { rail_full_width(size.0) } else { 0. } }
+    }
+}
+
 pub(crate) fn rail_full_width(w: f32) -> f32 {
     if w < 900.0 { 210.0_f32.min(w * 0.3) } else { 280.0 }
 }
@@ -8967,7 +8977,7 @@ mod tests {
         let during = app.content_rect(0);
         assert_eq!((before.x, before.y, before.w, before.h), (during.x, during.y, during.w, during.h), "the picture and its zoom stay put");
         // The tools sit on the bar under the picture, never over it.
-        let (bar, canvas) = (app.processors.tool_bar(app.vp).r, app.canvas());
+        let (bar, canvas) = (app.processors.tool_bar(app.page_viewport()).r, app.canvas());
         assert!(bar.y >= canvas.y + canvas.h - 0.5);
         let controls = app.embedded_editor_controls();
         let on_bar = |want: fn(&Action) -> bool| {
@@ -9063,7 +9073,7 @@ mod tests {
         let during = app.content_rect(0);
         assert_eq!((picture.y, picture.h), (during.y, during.h), "the setup never moves or covers the picture");
         // The range is on the real transport, the run on the bar under the picture.
-        let (track, timeline, bar) = (app.detection_track(), app.processors.timeline(app.vp), app.processors.tool_bar(app.vp).r);
+        let (track, timeline, bar) = (app.detection_track(), app.processors.timeline(app.page_viewport()), app.processors.tool_bar(app.page_viewport()).r);
         assert_eq!((track.x, track.w), (timeline.x, timeline.w));
         let detect = app.embedded_editor_controls().into_iter().find(|c| matches!(c.action, Action::DetectRun)).unwrap();
         assert!(detect.label == "Detect" && contains(bar, detect.r.x, detect.r.y));
@@ -9183,7 +9193,7 @@ mod tests {
         assert!(initial.iter().all(|&pixel| pixel == 0));
         let controls = app.embedded_editor_controls();
         let track = app.autodetect_sensitivity_track(&controls).unwrap();
-        let bar = app.processors.tool_bar(vp).content();
+        let bar = app.processors.tool_bar(PageViewport::new(vp, true)).content();
         let shrink = controls.iter().find(|c| matches!(c.action, Action::DetectOffset(-1))).unwrap();
         assert!(track.x >= bar.x && track.x + track.w < shrink.r.x);
 
@@ -9249,7 +9259,7 @@ mod tests {
         let vp = (720., 480.);
         let click = |app: &mut App, predicate: fn(Action) -> bool| {
             let r = app.embedded_editor_controls().iter().find(|c| predicate(c.action)).unwrap().r;
-            let bar = app.processors.tool_bar(app.vp).content();
+            let bar = app.processors.tool_bar(app.page_viewport()).content();
             assert!(r.x >= bar.x && r.x + r.w <= bar.x + bar.w);
             app.mouse_down(r.x + r.w / 2., r.y + r.h / 2.);
             app.mouse_up();
@@ -9566,9 +9576,9 @@ mod tests {
         app.tick(0.0, vp, 2.0);
         app.mouse_down(SOURCES_DEFAULT_W, HEADER_H + 20.0);
         app.cursor_moved(40.0, HEADER_H + 20.0);
-        assert!(!app.show_sources, "past the snap point the rail folds");
+        assert!(!app.sidebar_visible, "past the snap point the rail folds");
         app.cursor_moved(150.0, HEADER_H + 20.0);
-        assert!(app.show_sources, "dragging back out reopens it");
+        assert!(app.sidebar_visible, "dragging back out reopens it");
         app.cursor_moved(-50.0, HEADER_H + 20.0);
         app.mouse_up();
         app.tick(RAIL_SLIDE_S * 2.0, vp, 2.0);
@@ -9578,11 +9588,11 @@ mod tests {
         let other = app.mini_row(1);
         app.mouse_down(other.x + 4.0, other.y + 4.0);
         app.mouse_up();
-        assert_eq!((app.active, app.show_sources), (1, false));
+        assert_eq!((app.active, app.sidebar_visible), (1, false));
         let focused = app.mini_row(1);
         app.mouse_down(focused.x + 4.0, focused.y + 4.0);
         app.mouse_up();
-        assert!(app.show_sources);
+        assert!(app.sidebar_visible);
         app.tick(RAIL_SLIDE_S * 2.0, vp, 2.0);
         assert_eq!(app.workspace().rail, SOURCES_DEFAULT_W);
     }
@@ -10163,7 +10173,7 @@ mod tests {
         assert_eq!(tabs.x, r.x + r.w + TAB_GAP);
         app.mouse_down(r.x + 16.0, r.y + 14.0);
         app.mouse_up();
-        assert!(!app.show_sources);
+        assert!(!app.sidebar_visible);
         // The panel slides out over RAIL_SLIDE_S: half-way the layout has
         // given the canvas part of the width while the cards keep theirs
         // and sit partly off-screen; settled, the rail is gone.
@@ -10202,7 +10212,7 @@ mod tests {
         let mini = app.sidebar_toggle();
         app.mouse_down(mini.x + 16.0, mini.y + 14.0);
         app.mouse_up();
-        assert!(app.show_sources && app.mask_mode);
+        assert!(app.sidebar_visible && app.mask_mode);
         app.tick(RAIL_SLIDE_S, (1280.0, 800.0), 2.0);
         assert_eq!(app.workspace().rail, SOURCES_DEFAULT_W);
         // Timeline mode keeps the rail beside the video and a click there
@@ -10225,7 +10235,7 @@ mod tests {
         app.mouse_up();
         app.tick(RAIL_SLIDE_S, (1280.0, 1100.0), 2.0);
         let l = app.workspace();
-        assert!(!app.show_sources && app.cut_mode);
+        assert!(!app.sidebar_visible && app.cut_mode);
         assert_eq!((l.rail, l.canvas.x), (RAIL_MINI_W, RAIL_MINI_W));
         app.mouse_down(mini.x + 16.0, mini.y + 14.0);
         app.mouse_up();
@@ -10245,7 +10255,7 @@ mod tests {
         assert_eq!(mid.canvas.x + mid.canvas.w, mid.side.x);
         app.tick(RAIL_SLIDE_S, (1280.0, 1100.0), 2.0);
         let l = app.workspace();
-        assert!(!app.show_inspector && app.show_sources);
+        assert!(!app.show_inspector && app.sidebar_visible);
         assert_eq!((l.side.w, l.canvas.x + l.canvas.w, l.rail), (0.0, 1270.0, SOURCES_DEFAULT_W));
         app.mouse_down(t.x + 16.0, t.y + 14.0);
         app.mouse_up();
@@ -10373,15 +10383,16 @@ mod tests {
     #[test]
     fn canvas_bar_metrics_match_across_all_pages() {
         for vp in [(720.,480.),(1280.,800.),(1920.,1080.)] {
+        let viewport = PageViewport::new(vp, true);
             let sources = Workspace::new(vp, true, false, true, 0., 1., 1., 1., None);
             let timeline = Workspace::new(vp, true, true, false, 0., 1., 1., 1., None);
-            let export = crate::export_page::Layout::new(vp, false);
+            let export = crate::export_page::Layout::new(viewport);
             let process = crate::processor_gui::Panel::default();
             for (picture, bar) in [
                 (sources.canvas, sources.surface.button_bar.unwrap()),
                 (timeline.canvas, timeline.surface.button_bar.unwrap()),
                 (export.video, export.canvas.button_bar.unwrap()),
-                (process.viewer(vp), process.tool_bar(vp)),
+                (process.viewer(viewport), process.tool_bar(viewport)),
             ] {
                 assert_eq!(picture.y, HEADER_H);
                 assert_eq!((bar.r.x, bar.r.y, bar.r.w, bar.r.h),
@@ -10407,7 +10418,7 @@ mod tests {
         assert!(((pointer.0-picture.x)/picture.w-0.6).abs()<0.001);
         assert!(((pointer.1-picture.y)/picture.h-0.4).abs()<0.001);
         let zoom=app.zoom;
-        let layout=crate::export_page::Layout::new(app.vp, false);
+        let layout=crate::export_page::Layout::new(PageViewport::new(app.vp, true));
         for r in [layout.transport,layout.sidebar] {
             app.cursor_moved(r.x+10.,r.y+10.);
             app.pinch(0.5);
@@ -10418,7 +10429,7 @@ mod tests {
         app.scroll(10.,10.);
         assert_ne!(app.center,before);
         let mut items=Vec::new();
-        app.export_page.draw(&mut items,app.vp,app.active,3,&app.videos[app.active].info,app.cursor,0.,true,app.view());
+        app.export_page.draw(&mut items,app.page_viewport(),app.active,3,&app.videos[app.active].info,app.cursor,0.,true,app.view());
         let shown=items.iter().find_map(|i|if let Item::Video{r,..}=i{Some(*r)}else{None}).unwrap();
         let expected=app.content_rect(app.active);
         assert_eq!((shown.x,shown.y,shown.w,shown.h),(expected.x,expected.y,expected.w,expected.h));
@@ -11423,6 +11434,7 @@ mod tests {
         let Some(clip) = test_clip() else { return };
         let mut app = mk_app(&clip, 2);
         let vp = (1280.0, 800.0);
+        let viewport = PageViewport::new(vp, true);
         assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.started));
         app.activate(Action::Tool(WorkspacePage::Process));
         app.playing = false;
@@ -11431,9 +11443,9 @@ mod tests {
         let frame = app.tick(0.0, vp, 1.0);
         let track = frame.items.iter().rev().find_map(|item| match item {
             Item::Rect(r) if r.r.h == 4.0 && r.r.w > 100.0
-                && r.r.x > crate::processor_gui::Panel::default().viewer(vp).x
-                && r.r.y > crate::processor_gui::Panel::default().viewer(vp).y
-                    + crate::processor_gui::Panel::default().viewer(vp).h => Some(r.r),
+                && r.r.x > crate::processor_gui::Panel::default().viewer(viewport).x
+                && r.r.y > crate::processor_gui::Panel::default().viewer(viewport).y
+                    + crate::processor_gui::Panel::default().viewer(viewport).h => Some(r.r),
             _ => None,
         }).expect("processor seek track");
         app.mouse_down(track.x + track.w * 0.3, track.y);
@@ -11470,7 +11482,7 @@ mod tests {
         app.activate(Action::Tool(WorkspacePage::Process));
         app.playing = false;
         let frame = app.tick(0.0, vp, 1.0);
-        let canvas = crate::processor_gui::Panel::default().viewer(vp);
+        let canvas = crate::processor_gui::Panel::default().viewer(PageViewport::new(vp, true));
         let track = frame.items.iter().rev().find_map(|item| match item {
             Item::Rect(r) if r.r.h == 4.0 && r.r.w > 100.0
                 && r.r.x > canvas.x && r.r.y > canvas.y + canvas.h => Some(r.r),

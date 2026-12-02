@@ -1,6 +1,7 @@
 //! Runtime-schema controls and cancellable, bounded display previews.
 //! No processor identity or implementation belongs in this module.
 mod picker;
+use crate::app::PageViewport;
 use picker::Picker;
 use crate::canvas::{BarAction, BarPosition, CanvasVideo, Canvas, ButtonBar, TimelineAttachment};
 use abner_processor_api::{VideoFrame, FramePixels, PixelFormat};
@@ -11,7 +12,7 @@ use crate::{
         RAIL_INSPECTOR_H, SOURCE_BORDER, SOURCE_INK, SOURCE_RING,
         SOURCE_SUBTLE, SOURCE_SURFACE, WORKSPACE_DIM, WORKSPACE_MUTED,
         WORKSPACE_TEXT, draw_cut_footer_button,
-        draw_icon, draw_rail_grip, footer_export_rect, hex_color, mix, rail_full_width,
+        draw_icon, draw_rail_grip, footer_export_rect, hex_color, mix,
         status_build_width, ui_label, fmt_time, TRACK, FRAME_INK,
     },
     player::Rgba,
@@ -157,7 +158,7 @@ impl CardSlide {
 struct CardDrag {
     origin: (f32, f32),
     rect: RectPx,
-    viewport: (f32, f32),
+    viewport: PageViewport,
     active: bool,
     target: Option<usize>,
 }
@@ -1323,7 +1324,6 @@ pub struct Panel {
     /// hand the same registry to its own job.
     registry: Arc<Mutex<Registry>>,
     pub open: bool,
-    pub(crate) sidebar_hidden: bool,
     descriptors: Vec<Descriptor>,
     descriptions: BTreeMap<String, String>,
     build_statuses: BTreeMap<String, String>,
@@ -1444,7 +1444,6 @@ impl Default for Panel {
             preset_name: None,
             registry: Arc::new(Mutex::new(Registry::default())),
             open: false,
-            sidebar_hidden: false,
             descriptors: vec![],
             descriptions: BTreeMap::new(),
             build_statuses: BTreeMap::new(),
@@ -1817,7 +1816,8 @@ impl Panel {
             .map_or_else(|| self.pointer_time(x, timeline), |(f, _)| f.pts)
     }
 
-    pub fn pointer(&mut self, x: f32, y: f32, vp: (f32, f32)) -> bool {
+    pub fn pointer(&mut self, x: f32, y: f32, viewport: PageViewport) -> bool {
+        let vp = viewport.size;
         if !self.open {
             return false;
         }
@@ -1827,12 +1827,12 @@ impl Panel {
         }
         if let Some(mut drag) = self.card_drag {
             drag.active |= (x - drag.origin.0).hypot(y - drag.origin.1) >= 4.0;
-            drag.viewport = vp;
-            let list = self.list(vp);
+            drag.viewport = viewport;
+            let list = self.list(viewport);
             let target = if drag.active && hit(list, x, y) {
                 let visible = self.visible();
                 let slot = visible.iter().position(|&i| {
-                    let card = self.card(i, vp);
+                    let card = self.card(i, viewport);
                     y < card.y + card.h / 2.0
                 }).unwrap_or(visible.len());
                 let boundary = visible.get(slot).copied()
@@ -1847,7 +1847,7 @@ impl Panel {
             return true;
         }
         if self.scrubbing {
-            let t = self.timeline(vp);
+            let t = self.timeline(viewport);
             self.seek = Some(self.timeline_time(x, t));
             return true;
         }
@@ -1938,14 +1938,15 @@ impl Panel {
         self.descriptors.iter().find(|d| d.id == id).map(|d| d.name.as_str())
     }
     /// The bar under the picture, which the in-place mask editor takes over.
-    pub(crate) fn tool_bar(&self, vp: (f32, f32)) -> ButtonBar { self.canvas_layout(vp).button_bar.unwrap() }
+    pub(crate) fn tool_bar(&self, viewport: PageViewport) -> ButtonBar { self.canvas_layout(viewport).button_bar.unwrap() }
     /// The settings column, which becomes the mask inspector while painting.
     pub(crate) fn side_rect(&self, vp: (f32, f32)) -> RectPx {
         let w = self.right(vp);
         RectPx { x: vp.0 - w, y: HEADER_H, w, h: (Self::bottom(vp) - HEADER_H).max(0.) }
     }
-    pub(crate) fn rail_rect(&self, vp: (f32, f32)) -> RectPx {
-        RectPx { x: 0., y: HEADER_H, w: self.left(vp), h: (Self::bottom(vp) - HEADER_H).max(0.) }
+    pub(crate) fn rail_rect(&self, viewport: PageViewport) -> RectPx {
+        let vp = viewport.size;
+        RectPx { x: 0., y: HEADER_H, w: viewport.sidebar_width, h: (Self::bottom(vp) - HEADER_H).max(0.) }
     }
     pub(crate) fn focused_id(&self) -> Option<&str> {
         self.descriptors.get(self.selected).map(|d| d.id.as_str())
@@ -2536,10 +2537,6 @@ impl Panel {
     pub(crate) fn segment_button(vp: (f32, f32)) -> RectPx {
         RectPx { x: 230.0, y: Self::bottom(vp) + 6.0, w: 166.0, h: 26.0 }
     }
-    /// The Sources rail's width, so switching modes doesn't move the edge.
-    fn left(&self, vp: (f32, f32)) -> f32 {
-        if self.sidebar_hidden { 0. } else { rail_full_width(vp.0) }
-    }
     /// The rounded box the rows sit in starts 14px under the last chip row.
     fn group_top(&self, vp: (f32, f32)) -> f32 {
         let _ = vp;
@@ -2555,8 +2552,9 @@ impl Panel {
     fn actions_top(vp: (f32, f32)) -> f32 {
         Self::bottom(vp) - RAIL_PAD_Y - ACTIONS_H
     }
-    fn detail(&self, vp: (f32, f32)) -> (RectPx, RectPx) {
-        let l = self.left(vp);
+    fn detail(&self, viewport: PageViewport) -> (RectPx, RectPx) {
+        let vp = viewport.size;
+        let l = viewport.sidebar_width;
         if !self.added.iter().any(|x| *x) {
             let bottom = Self::bottom(vp) - 20.0;
             let height = (vp.1 * 0.335).clamp(110.0, 268.0) * self.detail_slide();
@@ -2576,33 +2574,35 @@ impl Panel {
         let grip = RectPx { x, y: inspector.y - RAIL_GRIP_H, w, h: RAIL_GRIP_H };
         (grip, inspector)
     }
-    fn list(&self, vp: (f32, f32)) -> RectPx {
-        let (grip, _) = self.detail(vp);
+    fn list(&self, viewport: PageViewport) -> RectPx {
+        let vp = viewport.size;
+        let (grip, _) = self.detail(viewport);
         let y = self.list_top(vp);
         let end = if grip.h > 0.0 { grip.y } else { Self::actions_top(vp) };
-        RectPx { x: 0.0, y, w: self.left(vp), h: (end - RAIL_FOOTER_H - GROUP_PAD - y - if self.added.iter().any(|v| *v) { 44.0 } else { 0.0 }).max(CARD_PITCH) }
+        RectPx { x: 0.0, y, w: viewport.sidebar_width, h: (end - RAIL_FOOTER_H - GROUP_PAD - y - if self.added.iter().any(|v| *v) { 44.0 } else { 0.0 }).max(CARD_PITCH) }
     }
     /// Processor `i`'s row; a row the filter hides has no area.
-    fn card(&self, i: usize, vp: (f32, f32)) -> RectPx {
+    fn card(&self, i: usize, viewport: PageViewport) -> RectPx {
+        let vp = viewport.size;
         let Some(at) = self.visible().iter().position(|v| *v == i) else {
             return RectPx { x: 0.0, y: -1e4, w: 0.0, h: 0.0 };
         };
         RectPx {
             x: RAIL_PAD_X + 1.0 + GROUP_PAD,
             y: self.list_top(vp) + at as f32 * CARD_PITCH - self.list_scroll,
-            w: self.left(vp) - 2.0 * (RAIL_PAD_X + 1.0 + GROUP_PAD),
+            w: viewport.sidebar_width - 2.0 * (RAIL_PAD_X + 1.0 + GROUP_PAD),
             h: ROW_H,
         }
     }
     fn card_offset(&self, i: usize, now: Instant) -> (f32, f32) {
         self.card_slides.get(&self.descriptors[i].id).map_or((0.0, 0.0), |s| s.offset(now))
     }
-    fn animated_card(&self, i: usize, vp: (f32, f32), now: Instant) -> RectPx {
+    fn animated_card(&self, i: usize, viewport: PageViewport, now: Instant) -> RectPx {
         if let Some(drag) = self.card_drag && drag.active && i == self.selected {
             return RectPx { x: drag.rect.x + self.cursor.0 - drag.origin.0,
                 y: drag.rect.y + self.cursor.1 - drag.origin.1, ..drag.rect };
         }
-        let r = self.card(i, vp);
+        let r = self.card(i, viewport);
         let offset = self.card_offset(i, now);
         RectPx { x: r.x + offset.0, y: r.y + offset.1, ..r }
     }
@@ -2661,8 +2661,8 @@ impl Panel {
         self.declarations.get(&self.descriptors[i].id)
             .is_some_and(|ds| ds.iter().any(|d| d.required && matches!(d.kind, K::Mask | K::MaskedImage)))
     }
-    fn mask_warning(&self, i: usize, vp: (f32, f32)) -> RectPx {
-        let c = self.card(i, vp);
+    fn mask_warning(&self, i: usize, viewport: PageViewport) -> RectPx {
+        let c = self.card(i, viewport);
         RectPx { x: c.x + c.w - 70., y: c.y + (c.h - 16.) / 2., w: 16., h: 16. }
     }
     fn draw_processor_card(&self, items: &mut Vec<Item>, i: usize, c: RectPx, floating: bool) {
@@ -2687,30 +2687,32 @@ impl Panel {
         draw_rail_switch(items, switch, self.switch_position(i, Instant::now()));
     }
     /// The row's pill switch: shared by painting and hit testing.
-    fn card_switch(&self, i: usize, vp: (f32, f32)) -> RectPx {
-        let r = self.card(i, vp);
+    fn card_switch(&self, i: usize, viewport: PageViewport) -> RectPx {
+        let r = self.card(i, viewport);
         RectPx { x: r.x + r.w - 46.0, y: r.y + (r.h - 18.0) / 2.0, w: 34.0, h: 18.0 }
     }
-    fn move_button(&self, vp: (f32, f32), down: bool) -> RectPx {
+    fn move_button(&self, viewport: PageViewport, down: bool) -> RectPx {
+        let vp = viewport.size;
         let x = RAIL_PAD_X + 12.0;
-        let w = (self.left(vp) - 2.0 * x - 9.0) / 2.0;
+        let w = (viewport.sidebar_width - 2.0 * x - 9.0) / 2.0;
         RectPx { x: if down { x + w + 9.0 } else { x }, y: Self::actions_top(vp) + 6.0, w, h: 27.0 }
     }
     fn right(&self, vp: (f32, f32)) -> f32 {
         if self.added.iter().any(|v| *v) { (vp.0 * 0.25).clamp(200.0, 310.0) } else { 0.0 }
     }
-    fn canvas_layout(&self, vp:(f32,f32)) -> Canvas {
-        let x=self.left(vp);
+    fn canvas_layout(&self, viewport: PageViewport) -> Canvas {
+        let vp = viewport.size;
+        let x=viewport.sidebar_width;
         let width = Canvas::column_width(vp.0, x, self.right(vp));
         Canvas::layout(RectPx{x,y:HEADER_H,w:width,h:(Self::bottom(vp)-HEADER_H).max(0.)}, Some(BarPosition::Below),
             Some(TimelineAttachment{x,width,transport_height:165.,lanes_height:0.}))
     }
-    pub(crate) fn viewer(&self, vp: (f32, f32)) -> RectPx { self.canvas_layout(vp).r }
+    pub(crate) fn viewer(&self, viewport: PageViewport) -> RectPx { self.canvas_layout(viewport).r }
     /// The part of the viewer the picture fits into: all of it, or below the
     /// embedded editor's bar while one is up, so a tall picture's top crop
     /// handles never sit under Save / Apply.
-    pub(crate) fn picture_area(&self, vp: (f32, f32)) -> RectPx {
-        let v = self.viewer(vp);
+    pub(crate) fn picture_area(&self, viewport: PageViewport) -> RectPx {
+        let v = self.viewer(viewport);
         if !self.editor_bar { return v; }
         let top = (HEADER_H + ButtonBar::HEIGHT).min(v.y + v.h);
         if top <= v.y { return v; }
@@ -2719,37 +2721,38 @@ impl Panel {
     /// The Source | Rendered switch at the right end of the bar under the
     /// picture, level with the format summary. Tab flips the same flag; the zoom is shared, so both sides
     /// show the same region of the picture.
-    fn compare_switch(&self, vp: (f32, f32)) -> RectPx {
-        self.canvas_layout(vp).button_bar.unwrap().trailing(168.)
+    fn compare_switch(&self, viewport: PageViewport) -> RectPx {
+        self.canvas_layout(viewport).button_bar.unwrap().trailing(168.)
     }
-    fn compare_half(&self, vp: (f32, f32), rendered: bool) -> RectPx {
-        let s = self.compare_switch(vp);
+    fn compare_half(&self, viewport: PageViewport, rendered: bool) -> RectPx {
+        let s = self.compare_switch(viewport);
         let width=(s.w-ButtonBar::GAP)/2.;
         RectPx { x:s.x+if rendered {width+ButtonBar::GAP}else{0.},w:width,..s }
     }
-    fn draw_compare_switch(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
+    fn draw_compare_switch(&self, items: &mut Vec<Item>, viewport: PageViewport) {
         let available = self.shown().is_some();
         for (rendered, label) in [(false, "Source"), (true, "Rendered")] {
-            let button = self.compare_half(vp, rendered);
+            let button = self.compare_half(viewport, rendered);
             let style = if self.show_rendered == rendered { BarAction::Selected } else { BarAction::Neutral };
             ButtonBar::action(items, button, style, label, hit(button, self.cursor.0, self.cursor.1), !available);
         }
     }
-    fn progress_panel(&self, vp: (f32, f32)) -> RectPx {
-        let (l, r) = (self.left(vp), self.right(vp));
+    fn progress_panel(&self, viewport: PageViewport) -> RectPx {
+        let vp = viewport.size;
+        let (l, r) = (viewport.sidebar_width, self.right(vp));
         RectPx { x: l + 16.0, y: Self::bottom(vp) - 79.0,
             w: (vp.0 - l - r - 32.0).max(1.0), h: 67.0 }
     }
-    fn progress_button(&self, vp: (f32, f32)) -> RectPx {
-        let r = self.progress_panel(vp);
+    fn progress_button(&self, viewport: PageViewport) -> RectPx {
+        let r = self.progress_panel(viewport);
         RectPx { x: r.x + r.w - 103.0, y: r.y + 5.0, w: 91.0, h: 22.0 }
     }
-    fn length_button(&self, vp: (f32, f32), i: usize) -> RectPx {
-        let b = self.progress_button(vp);
+    fn length_button(&self, viewport: PageViewport, i: usize) -> RectPx {
+        let b = self.progress_button(viewport);
         RectPx { x: b.x - 10.0 - (LENGTHS.len() - i) as f32 * 34.0, w: 34.0, ..b }
     }
-    fn loop_button(&self, vp: (f32, f32)) -> RectPx {
-        let first = self.length_button(vp, 0);
+    fn loop_button(&self, viewport: PageViewport) -> RectPx {
+        let first = self.length_button(viewport, 0);
         RectPx { x: first.x - 58.0, w: 50.0, ..first }
     }
     /// The focused processor's facts, pinned under its settings; dropped
@@ -2767,32 +2770,33 @@ impl Panel {
         RectPx { x: vp.0 - w, y: bottom - h, w, h }
     }
     /// The renders pane's rows, under its heading strip.
-    fn renders_list(&self, vp: (f32, f32)) -> RectPx {
-        let (_, pane) = self.detail(vp);
+    fn renders_list(&self, viewport: PageViewport) -> RectPx {
+        let (_, pane) = self.detail(viewport);
         RectPx { y: pane.y + RENDER_HEAD, h: (pane.h - RENDER_HEAD).max(0.0), ..pane }
     }
     /// Row `n` of the pane, newest render first.
-    fn render_row(&self, n: usize, vp: (f32, f32)) -> RectPx {
-        let list = self.renders_list(vp);
+    fn render_row(&self, n: usize, viewport: PageViewport) -> RectPx {
+        let list = self.renders_list(viewport);
         RectPx { x: list.x + 10.0, y: list.y + n as f32 * RENDER_PITCH - self.renders_scroll, w: list.w - 20.0, h: RENDER_ROW }
     }
     fn render_delete(row: RectPx) -> RectPx {
         RectPx { x: row.x + row.w - 28.0, y: row.y + (row.h - 22.0) / 2.0, w: 22.0, h: 22.0 }
     }
-    pub(crate) fn timeline(&self, vp: (f32, f32)) -> RectPx {
-        let last = self.transport(vp, 4);
+    pub(crate) fn timeline(&self, viewport: PageViewport) -> RectPx {
+        let vp = viewport.size;
+        let last = self.transport(viewport, 4);
         let x = last.x + last.w + 16.0;
-        RectPx { x, y: self.transport_y(vp) + 1.0,
+        RectPx { x, y: self.transport_y(viewport) + 1.0,
             w: (vp.0 - self.right(vp) - 16.0 - x).max(1.0), h: 28.0 }
     }
-    fn transport_y(&self, vp: (f32, f32)) -> f32 {
-        self.canvas_layout(vp).timeline.unwrap().transport.y + 20.0
+    fn transport_y(&self, viewport: PageViewport) -> f32 {
+        self.canvas_layout(viewport).timeline.unwrap().transport.y + 20.0
     }
     /// The Timeline's transport spacing: 24px glyph buttons on a 31px
     /// pitch, 36px either side of the 34px play disc.
-    fn transport(&self, vp: (f32, f32), i: usize) -> RectPx {
+    fn transport(&self, viewport: PageViewport, i: usize) -> RectPx {
         let (x, w) = [(0.0, 24.0), (31.0, 24.0), (62.0, 34.0), (103.0, 24.0), (134.0, 24.0)][i];
-        RectPx { x: self.left(vp) + 16.0 + x, y: self.transport_y(vp), w, h: 30.0 }
+        RectPx { x: viewport.sidebar_width + 16.0 + x, y: self.transport_y(viewport), w, h: 30.0 }
     }
     fn settings_switch(vp: (f32, f32)) -> RectPx {
         RectPx { x: vp.0 - 78.0, y: HEADER_H + 20.0, w: 61.0, h: 27.0 }
@@ -2920,7 +2924,8 @@ impl Panel {
         self.preset_name = None;
         self.changed();
     }
-    fn draw_settings(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
+    fn draw_settings(&self, items: &mut Vec<Item>, viewport: PageViewport) {
+        let vp = viewport.size;
         let x = vp.0 - self.right(vp) + 16.0;
         let w = self.right(vp) - 32.0;
         let top = HEADER_H;
@@ -2938,7 +2943,7 @@ impl Panel {
         self.draw_preset_controls(items, self.preset_buttons(vp));
         items.push(Item::Rect(RectItem::new(RectPx { x, y: top + 136.0, w, h: 1.0 }, hex_color(0x303234))));
         let clip = RectPx { x: x - 16.0, y: top + 158.0, w: self.right(vp), h: (self.info(vp).y - top - 158.0).max(1.0) };
-        self.draw_fields(items, vp, clip);
+        self.draw_fields(items, viewport, clip);
         self.draw_info(items, vp);
     }
     fn slider_fraction(&self, row: RectPx, x: f32) -> f64 {
@@ -2946,7 +2951,8 @@ impl Panel {
         ((x - start) / width) as f64
     }
 
-    fn draw_fields(&self, items: &mut Vec<Item>, vp: (f32, f32), clip: RectPx) {
+    fn draw_fields(&self, items: &mut Vec<Item>, viewport: PageViewport, clip: RectPx) {
+        let vp = viewport.size;
         use figleaf::StrokeAlign;
         use picker::{field_title, picker_text, ui_shape};
 
@@ -3253,7 +3259,7 @@ impl Panel {
         }
         items.push(Item::Clip(None));
 
-        self.draw_tooltip(items, vp, clip);
+        self.draw_tooltip(items, viewport, clip);
     }
     fn draw_field_value(
         &self,
@@ -3341,12 +3347,13 @@ impl Panel {
             h: if i<masks {mask_pitch(width)-8.} else if paired {96.} else {36.},
         }
     }
-    pub fn scroll(&mut self, dy: f32, cursor: (f32, f32), vp: (f32, f32)) -> bool {
+    pub fn scroll(&mut self, dy: f32, cursor: (f32, f32), viewport: PageViewport) -> bool {
+        let vp = viewport.size;
         if self.modal_open() { self.picker_scroll(dy, cursor, vp); return true; }
         let r = Self::bounds(vp);
         if self.open && hit(r, cursor.0, cursor.1) {
-            if cursor.0 < self.left(vp) {
-                let renders = self.renders_list(vp);
+            if cursor.0 < viewport.sidebar_width {
+                let renders = self.renders_list(viewport);
                 if hit(renders, cursor.0, cursor.1) {
                     self.renders_scroll = (self.renders_scroll - dy).clamp(
                         0.0,
@@ -3354,18 +3361,18 @@ impl Panel {
                     );
                     return true;
                 }
-                let list = self.list(vp);
+                let list = self.list(viewport);
                 self.list_scroll = (self.list_scroll - dy).clamp(
                     0.0,
                     (self.visible().len() as f32 * CARD_PITCH - 3.0 - list.h).max(0.0),
                 );
-                if self.card_drag.is_some() { self.pointer(cursor.0, cursor.1, vp); }
+                if self.card_drag.is_some() { self.pointer(cursor.0, cursor.1, viewport); }
                 return true;
             }
             if cursor.0 < vp.0 - self.right(vp) {
                 // Over the canvas the app pans a zoomed picture, as on the
                 // timeline; the rest of the middle column swallows it.
-                return !hit(self.viewer(vp), cursor.0, cursor.1);
+                return !hit(self.viewer(viewport), cursor.0, cursor.1);
             }
             self.scroll = (self.scroll - dy).clamp(
                 0.0,
@@ -3375,13 +3382,14 @@ impl Panel {
         }
         false
     }
-    pub fn click(&mut self, x: f32, y: f32, vp: (f32, f32)) -> bool {
+    pub fn click(&mut self, x: f32, y: f32, viewport: PageViewport) -> bool {
+        let vp = viewport.size;
         if !self.open {
             return false;
         }
         self.card_drag = None;
         if self.modal_open() { return self.picker_click(x, y, vp); }
-        if !self.sidebar_hidden && hit(self.add_button(vp), x, y) { self.open_picker(); return true; }
+        if viewport.sidebar_width > 0. && hit(self.add_button(viewport), x, y) { self.open_picker(); return true; }
         let r = Self::bounds(vp);
         if !hit(r, x, y) {
             return false;
@@ -3394,30 +3402,30 @@ impl Panel {
             }
             return true;
         }
-        if let Some(i) = (0..LENGTHS.len()).find(|i| hit(self.length_button(vp, *i), x, y)) {
+        if let Some(i) = (0..LENGTHS.len()).find(|i| hit(self.length_button(viewport, *i), x, y)) {
             self.length = i;
             return true;
         }
-        if hit(self.loop_button(vp), x, y) {
+        if hit(self.loop_button(viewport), x, y) {
             self.loop_preview = !self.loop_preview;
             return true;
         }
-        if hit(self.progress_button(vp), x, y) {
+        if hit(self.progress_button(viewport), x, y) {
             if self.busy { self.cancel_preview(); } else { self.request_preview(); }
             return true;
         }
-        if self.shown().is_some() && hit(self.compare_switch(vp), x, y) {
-            self.show_rendered = hit(self.compare_half(vp, true), x, y);
+        if self.shown().is_some() && hit(self.compare_switch(viewport), x, y) {
+            self.show_rendered = hit(self.compare_half(viewport, true), x, y);
             return true;
         }
-        if x < self.left(vp) {
-            let (grip, _) = self.detail(vp);
-            let renders = self.renders_list(vp);
+        if x < viewport.sidebar_width {
+            let (grip, _) = self.detail(viewport);
+            let renders = self.renders_list(viewport);
             if grip.h > 0.0 && hit(grip, x, y) {
                 self.toggle_detail();
             } else if hit(renders, x, y) {
                 let n = ((y - renders.y + self.renders_scroll) / RENDER_PITCH) as usize;
-                let row = self.render_row(n, vp);
+                let row = self.render_row(n, viewport);
                 let id = self.visible_renders().rev().nth(n).map(|r| r.id);
                 if let Some(id) = id && hit(row, x, y) {
                     if hit(Self::render_delete(row), x, y) {
@@ -3426,25 +3434,25 @@ impl Panel {
                         self.open_render(id);
                     }
                 }
-            } else if hit(self.move_button(vp, false), x, y) {
+            } else if hit(self.move_button(viewport, false), x, y) {
                 self.move_selected(-1);
-            } else if hit(self.move_button(vp, true), x, y) {
+            } else if hit(self.move_button(viewport, true), x, y) {
                 self.move_selected(1);
 
-            } else if hit(self.list(vp), x, y) {
+            } else if hit(self.list(viewport), x, y) {
                 let row = ((y - self.list_top(vp) + self.list_scroll) / CARD_PITCH) as usize;
-                if let Some(&index) = self.visible().get(row) && hit(self.card(index, vp), x, y) {
-                    if hit(self.mask_warning(index, vp), x, y) && self.missing_mask(index).is_some() {
+                if let Some(&index) = self.visible().get(row) && hit(self.card(index, viewport), x, y) {
+                    if hit(self.mask_warning(index, viewport), x, y) && self.missing_mask(index).is_some() {
                         self.select(index);
                         self.editor_request = Some((self.descriptors[index].id.clone(), self.missing_mask(index).unwrap().into(), false));
-                    } else if hit(self.card_switch(index, vp), x, y) {
+                    } else if hit(self.card_switch(index, viewport), x, y) {
                         self.toggle_enabled(index);
                     } else {
                         if index != self.selected { self.select(index); }
                         self.cursor = (x, y);
                         self.card_drag = Some(CardDrag {
-                            origin: (x, y), rect: self.animated_card(index, vp, Instant::now()),
-                            viewport: vp, active: false, target: None,
+                            origin: (x, y), rect: self.animated_card(index, viewport, Instant::now()),
+                            viewport, active: false, target: None,
                         });
                     }
                 }
@@ -3452,7 +3460,7 @@ impl Panel {
             return true;
         }
         for i in 0..5 {
-            if hit(self.transport(vp, i), x, y) {
+            if hit(self.transport(viewport, i), x, y) {
                 match i {
                     0 => self.jump(false),
                     1 => self.step(-1),
@@ -3463,7 +3471,7 @@ impl Panel {
                 return true;
             }
         }
-        let timeline = self.timeline(vp);
+        let timeline = self.timeline(viewport);
         if hit(timeline, x, y) {
             self.scrubbing = true;
             self.seek = Some(self.timeline_time(x, timeline));
@@ -3818,9 +3826,10 @@ impl Panel {
     /// strip, compact processor rows (name, categories, OFF/ON switch) ringed
     /// orange on the focused one, then the folding focused inspector and the
     /// Move up / down row in the Duplicate / Add files strip.
-    fn draw_rail(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
-        if !self.added.iter().any(|x| *x) { self.draw_empty_chain(items, vp); return; }
-        let l = self.left(vp);
+    fn draw_rail(&self, items: &mut Vec<Item>, viewport: PageViewport) {
+        let vp = viewport.size;
+        if !self.added.iter().any(|x| *x) { self.draw_empty_chain(items, viewport); return; }
+        let l = viewport.sidebar_width;
         let subtle = hex_color(SOURCE_SUBTLE);
         let over = |r: RectPx| hit(r, self.cursor.0, self.cursor.1);
         items.push(Item::Rect(RectItem::new(
@@ -3834,22 +3843,22 @@ impl Panel {
             items.push(Item::Text(TextItem { regular: true, align: Align::Right, valign: VAlign::Middle, max_width: Some(70.0),
                 ..TextItem::new(l - RAIL_PAD_X - 14.0, hy, 11.0, if on > 0 { hex_color(CUT_HEADER_BLUE) } else { subtle }, format!("{on} ACTIVE")) }));
         }
-        let list = self.list(vp);
+        let list = self.list(viewport);
         let visible = self.visible();
         if !visible.is_empty() {
             // The group contains the visible rows and the Add Processor footer.
             let top = self.group_top(vp);
-            let add = self.add_button(vp);
+            let add = self.add_button(viewport);
             let h = add.y + add.h + GROUP_PAD - top;
             items.push(Item::Rect(RectItem { radius: 14.0, border_w: 1.0, border_color: hex_color(0x2e2e2e),
                 ..RectItem::new(RectPx { x: RAIL_PAD_X, y: top, w: l - 2.0 * RAIL_PAD_X, h }, hex_color(0x121212)) }));
         }
-        self.draw_add_button(items, vp);
+        self.draw_add_button(items, viewport);
         items.push(Item::Clip(Some(list)));
         let now = Instant::now();
         for &i in &visible {
             if self.floating_card() && i == self.selected { continue; }
-            let c = self.animated_card(i, vp, now);
+            let c = self.animated_card(i, viewport, now);
             if c.y + c.h < list.y || c.y > list.y + list.h { continue; }
             self.draw_processor_card(items, i, c, false);
         }
@@ -3858,9 +3867,9 @@ impl Panel {
             items.push(Item::Text(TextItem { interface: true, valign: VAlign::Middle, max_width: Some(l - 2.0 * RAIL_PAD_X - 24.0),
                 ..TextItem::new(RAIL_PAD_X + 12.0, list.y + list.h + 16.0, 11.0, subtle, "No processors in this build") }));
         }
-        self.draw_renders(items, vp);
+        self.draw_renders(items, viewport);
         for down in [false, true] {
-            let b = self.move_button(vp, down);
+            let b = self.move_button(viewport, down);
             let hover = over(b) && !self.descriptors.is_empty();
             items.push(Item::Rect(RectItem { radius: 6.0, border_w: 1.0,
                 border_color: hex_color(SOURCE_BORDER), ..RectItem::new(b, hex_color(SOURCE_SURFACE)) }));
@@ -3873,8 +3882,8 @@ impl Panel {
     /// every Render press still holding frames, newest first — a snapshot,
     /// where and how much, and the chain. A click reopens it (`open_render`),
     /// the bin deletes it; the grip folds the pane.
-    fn draw_renders(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
-        let (grip, pane) = self.detail(vp);
+    fn draw_renders(&self, items: &mut Vec<Item>, viewport: PageViewport) {
+        let (grip, pane) = self.detail(viewport);
         if grip.h <= 0.0 {
             return;
         }
@@ -3887,7 +3896,7 @@ impl Panel {
             crate::app::sidebar_heading(items, pane.x + 16., hy, pane.w - 94., "Renders", Some(self.visible_renders().count()));
             items.push(Item::Text(TextItem { regular: true, align: Align::Right, valign: VAlign::Middle, max_width: Some(70.0),
                 ..TextItem::new(pane.x + pane.w - 16.0, hy, 10.0, WORKSPACE_DIM, "` cycles") }));
-            let list = self.renders_list(vp);
+            let list = self.renders_list(viewport);
             items.push(Item::Clip(Some(list)));
             if self.visible_renders().next().is_none() {
                 items.push(Item::Text(TextItem { regular: true, wrap: Some(pane.w - 32.0),
@@ -3895,7 +3904,7 @@ impl Panel {
                         "Nothing rendered for this source yet. Click a render to return to its frame, chain and settings.") }));
             }
             for (n, r) in self.visible_renders().rev().enumerate() {
-                let row = self.render_row(n, vp);
+                let row = self.render_row(n, viewport);
                 if row.y + row.h < list.y || row.y > list.y + list.h {
                     continue;
                 }
@@ -4040,13 +4049,14 @@ impl Panel {
     }
     /// Use the dimensions and fit of the image actually displayed, including
     /// A/B source selection and the fullscreen viewer's different fit geometry.
-    pub(crate) fn actual_zoom(&self, vp: (f32, f32), show_ui: bool, scale: f32) -> Option<f32> {
+    pub(crate) fn actual_zoom(&self, viewport: PageViewport, show_ui: bool, scale: f32) -> Option<f32> {
+        let vp = viewport.size;
         let dims = self.shown().filter(|_| self.show_rendered)
             .map_or(self.source_dims, |f| f.output);
         let dims = (dims[0], dims[1]);
         if dims.0 == 0 || dims.1 == 0 { return None; }
         let base = if show_ui {
-            Canvas::new(self.picture_area(vp)).fit(dims)
+            Canvas::new(self.picture_area(viewport)).fit(dims)
         } else {
             crate::app::App::fit_rect(dims, RectPx { x: 0.0, y: 0.0, w: vp.0, h: vp.1 })
         };
@@ -4055,8 +4065,9 @@ impl Panel {
 
     /// `view` is the app's shared zoom/center, which the viewer's canvas
     /// applies exactly as the timeline's does.
-    pub fn draw(&self, items: &mut Vec<Item>, vp: (f32, f32), slot: usize, view: (f32, (f32, f32)), show_ui: bool,
+    pub fn draw(&self, items: &mut Vec<Item>, viewport: PageViewport, slot: usize, view: (f32, (f32, f32)), show_ui: bool,
         draw_video: impl FnOnce(&mut Vec<Item>, CanvasVideo)) {
+        let vp = viewport.size;
         if !self.open {
             return;
         }
@@ -4087,8 +4098,8 @@ impl Panel {
             },
             hex_color(0x0f0f0f),
         )));
-        if !self.sidebar_hidden { self.draw_rail(items, vp); }
-        let v = self.viewer(vp);
+        if viewport.sidebar_width > 0. { self.draw_rail(items, viewport); }
+        let v = self.viewer(viewport);
         let cached = self.shown().filter(|_| self.show_rendered);
         let dims = cached.map_or(self.source_dims, |f| f.output);
         let source = if cached.is_some() {
@@ -4096,8 +4107,8 @@ impl Panel {
         } else {
             self.source
         };
-        let board = self.canvas_layout(vp);
-        let picture = Canvas::new(self.picture_area(vp)).picture((dims[0], dims[1]), view);
+        let board = self.canvas_layout(viewport);
+        let picture = Canvas::new(self.picture_area(viewport)).picture((dims[0], dims[1]), view);
         board.draw(items, true, |items| draw_video(items, CanvasVideo::source(source, picture)));
         items.push(Item::Clip(Some(r)));
         let header = board.button_bar.unwrap().r;
@@ -4129,13 +4140,13 @@ impl Panel {
         });
         ui_label(items, v.x + 12.0, header.y + header.h / 2.0, 10.0,
             hex_color(0xa3a5a8), format!("{} → {output}{note}", describe(self.source_dims)),
-            Align::Left, (self.compare_switch(vp).x - v.x - 24.0).max(1.0));
-        self.draw_compare_switch(items, vp);
+            Align::Left, (self.compare_switch(viewport).x - v.x - 24.0).max(1.0));
+        self.draw_compare_switch(items, viewport);
         items.push(Item::Clip(Some(r)));
-        self.draw_progress(items, vp);
-        if !self.added.iter().any(|v| *v) { items.push(Item::Rect(RectItem::new(self.progress_panel(vp), [0.0, 0.0, 0.0, 0.72]))); }
-        self.draw_transport(items, vp);
-        let t = self.timeline(vp);
+        self.draw_progress(items, viewport);
+        if !self.added.iter().any(|v| *v) { items.push(Item::Rect(RectItem::new(self.progress_panel(viewport), [0.0, 0.0, 0.0, 0.72]))); }
+        self.draw_transport(items, viewport);
+        let t = self.timeline(viewport);
         let track = RectPx { y: t.y + 12.0, h: 4.0, ..t };
         items.push(Item::Rect(RectItem { radius: 2.0, ..RectItem::new(track, TRACK) }));
         let fraction = (self.time / self.duration.max(0.001)).clamp(0.0, 1.0) as f32;
@@ -4185,17 +4196,18 @@ impl Panel {
             format!("frame {} · {} rendered", (self.time * self.rate).round() as i64, spans.len()),
             Align::Right, t.w * 0.45);
         self.draw_footer(items, vp);
-        if self.right(vp) > 0.0 && self.picker.is_none() { self.draw_settings(items, vp); }
+        if self.right(vp) > 0.0 && self.picker.is_none() { self.draw_settings(items, viewport); }
         if self.floating_card() {
             items.push(Item::Clip(None));
             self.draw_processor_card(items, self.selected,
-                self.animated_card(self.selected, vp, Instant::now()), true);
+                self.animated_card(self.selected, viewport, Instant::now()), true);
         }
     }
     /// The hovered setting explains itself: its schema `description`, then
     /// the current choice's, wrapped by the renderer to the left of the
     /// settings column so it covers the picture, never another setting.
-    fn draw_tooltip(&self, items: &mut Vec<Item>, vp: (f32, f32), clip: RectPx) {
+    fn draw_tooltip(&self, items: &mut Vec<Item>, viewport: PageViewport, clip: RectPx) {
+        let vp = viewport.size;
         if self.card_drag.is_some() || self.dragging.is_some() || !hit(clip, self.cursor.0, self.cursor.1) {
             return;
         }
@@ -4217,7 +4229,7 @@ impl Panel {
         }else{tip};
         let Some(tip)=tip else{return;};
         let right = if self.picker.is_some() { self.picker_layout(vp).settings.x } else { vp.0 - self.right(vp) };
-        let wrap = (right - self.left(vp) - 40.0).clamp(120.0, 300.0);
+        let wrap = (right - viewport.sidebar_width - 40.0).clamp(120.0, 300.0);
         let row = self.row(i, vp);
         items.push(Item::Text(TextItem {
             interface: true, tooltip:true,
@@ -4327,8 +4339,8 @@ impl Panel {
         }
     }
 
-    fn draw_progress(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
-        let r = self.progress_panel(vp);
+    fn draw_progress(&self, items: &mut Vec<Item>, viewport: PageViewport) {
+        let r = self.progress_panel(viewport);
         let ink = hex_color(0xededed);
         let secondary = hex_color(0xa4a7ad);
         let accent = hex_color(CUT_HEADER_BLUE);
@@ -4375,22 +4387,22 @@ impl Panel {
             format!("{title} · {:.1}s", elapsed.as_secs_f64())
         } else { title.into() };
         ui_label(items, r.x + 12.0, r.y + 16.0, 11.0, ink, &heading, Align::Left,
-            (self.loop_button(vp).x - r.x - 24.0).max(1.0));
+            (self.loop_button(viewport).x - r.x - 24.0).max(1.0));
         // How much one press renders from the playhead, and whether a
         // stretch then plays in a loop.
         let over = |b: RectPx| hit(b, self.cursor.0, self.cursor.1);
         let inset = |b: RectPx| RectPx { x: b.x + 1.0, w: b.w - 2.0, ..b };
-        let looped = self.loop_button(vp);
+        let looped = self.loop_button(viewport);
         if looped.x > r.x + 8.0 {
             ButtonBar::button(items, inset(looped), "Loop", self.loop_preview, over(looped), false);
             for (i, (label, ..)) in LENGTHS.iter().enumerate() {
-                let b = self.length_button(vp, i);
+                let b = self.length_button(viewport, i);
                 ButtonBar::button(items, inset(b), label, self.length == i, over(b), false);
             }
         }
         // The panel's primary action: a filled blue button that lifts under
         // the pointer; while rendering it turns into an amber-outlined Cancel.
-        let control = self.progress_button(vp);
+        let control = self.progress_button(viewport);
         let hover = hit(control, self.cursor.0, self.cursor.1);
         let (fill, border, control_ink) = if self.busy {
             (hex_color(if hover { 0x2a2219 } else { 0x1a1612 }), hex_color(RENDERING), hex_color(RENDERING))
@@ -4467,10 +4479,10 @@ impl Panel {
             items.push(Item::Rect(RectItem { radius: 3.0, ..RectItem::new(fill, accent) }));
         }
     }
-    fn draw_transport(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
+    fn draw_transport(&self, items: &mut Vec<Item>, viewport: PageViewport) {
         const NAMES: [&str; 5] = ["Prev rendered", "Frame back", "Play", "Frame on", "Next rendered"];
         for (i, name) in NAMES.iter().enumerate() {
-            let b = self.transport(vp, i);
+            let b = self.transport(viewport, i);
             // Bare glyphs, as the reference draws them: no box, the hover
             // lifts the ink to white and names the control beneath.
             let hover = hit(b, self.cursor.0, self.cursor.1);
@@ -4503,9 +4515,9 @@ impl Panel {
                 let name = if i == 2 && self.playback { "Pause" } else { name };
                 // Under the row from its left edge: the buttons sit too close
                 // to the time readout for a label centred on each.
-                let x = self.transport(vp, 0).x;
+                let x = self.transport(viewport, 0).x;
                 ui_label(items, x, b.y + b.h + 9.0, 10.0, WORKSPACE_DIM, name, Align::Left,
-                    (self.timeline(vp).x - x - 10.0).max(1.0));
+                    (self.timeline(viewport).x - x - 10.0).max(1.0));
             }
         }
     }
@@ -4605,8 +4617,9 @@ mod tests {
         let mut p = populated(registry());
         p.enter();
         let vp = (1280.0, 800.0);
-        let card = p.card_switch(0, vp);
-        p.click(card.x + 5.0, card.y + 5.0, vp);
+        let viewport = PageViewport::new(vp, true);
+        let card = p.card_switch(0, viewport);
+        p.click(card.x + 5.0, card.y + 5.0, viewport);
         assert!(p.enabled[0] && p.animating());
         let half = Instant::now() - Duration::from_secs_f32(SWITCH_SLIDE_S / 2.0);
         p.switch_slides[0].as_mut().unwrap().at = half;
@@ -4614,7 +4627,7 @@ mod tests {
         let before = previous.position(true, half + Duration::from_secs_f32(SWITCH_SLIDE_S / 2.0));
         assert!(before > 0.5 && before < 1.0);
         let right = Panel::settings_switch(vp);
-        p.click(right.x + 5.0, right.y + 5.0, vp);
+        p.click(right.x + 5.0, right.y + 5.0, viewport);
         assert!(!p.enabled[0]);
         let reversed = p.switch_slides[0].unwrap();
         assert_eq!(reversed.from, previous.position(true, reversed.at));
@@ -4753,18 +4766,19 @@ mod tests {
         p.time=p.take_seek().unwrap();
         assert_eq!(p.shown().unwrap().render,second,"refocusing restores cached pixels");
         let vp=(1280.,800.);
-        let row=p.render_row(0,vp);
-        p.click(row.x+8.,row.y+8.,vp);
+        let viewport = PageViewport::new(vp, true);
+        let row=p.render_row(0,viewport);
+        p.click(row.x+8.,row.y+8.,viewport);
         assert_eq!(p.current,Some(second),"clicks use filtered row indices");
         let bin=Panel::render_delete(row);
-        p.click(bin.x+2.,bin.y+2.,vp);
+        p.click(bin.x+2.,bin.y+2.,viewport);
         assert!(p.visible_renders().next().is_none());
         assert_eq!(p.renders.len(),2,"deleting a visible row preserves other sources");
         p.input_owner(30);
         p.cycle_render(1);
         assert!(p.current.is_none());
         let mut items=vec![];
-        p.draw_renders(&mut items,vp);
+        p.draw_renders(&mut items,viewport);
         assert!(items.iter().any(|i|matches!(i,Item::Text(t) if t.text.starts_with("Nothing rendered for this source"))));
         p.input_owner(10);
         p.open_render(first);
@@ -4780,13 +4794,14 @@ mod tests {
         preview.output = [3840, 2160];
         panel.frames.push(preview);
         let vp = (1280.0, 800.0);
+        let viewport = PageViewport::new(vp, true);
         for show_ui in [true, false] {
             for scale in [1.0, 2.0] {
                 for rendered in [true, false] {
                     panel.show_rendered = rendered;
-                    let zoom = panel.actual_zoom(vp, show_ui, scale).unwrap();
+                    let zoom = panel.actual_zoom(viewport, show_ui, scale).unwrap();
                     let mut items = Vec::new();
-                    panel.draw(&mut items, vp, 1, (zoom, (0.5, 0.5)), show_ui, |items, video| video.draw(items, true));
+                    panel.draw(&mut items, viewport, 1, (zoom, (0.5, 0.5)), show_ui, |items, video| video.draw(items, true));
                     let picture = items.iter().find_map(|item| match item {
                         Item::Video { r, .. } => Some(r), _ => None,
                     }).unwrap();
@@ -4797,9 +4812,9 @@ mod tests {
         }
         panel.frames.clear();
         panel.show_rendered = true;
-        let fallback = panel.actual_zoom(vp, true, 2.0);
+        let fallback = panel.actual_zoom(viewport, true, 2.0);
         panel.show_rendered = false;
-        assert_eq!(fallback, panel.actual_zoom(vp, true, 2.0));
+        assert_eq!(fallback, panel.actual_zoom(viewport, true, 2.0));
     }
 
     #[test]
@@ -4809,7 +4824,7 @@ mod tests {
         panel.source_dims = [720, 720];
         panel.source = 2;
         let mut items = Vec::new();
-        panel.draw(&mut items, (1920.0, 1080.0), 3, (1.0, (0.5, 0.5)), false, |items, video| video.draw(items, true));
+        panel.draw(&mut items, PageViewport::new((1920.0, 1080.0), true), 3, (1.0, (0.5, 0.5)), false, |items, video| video.draw(items, true));
         assert_eq!(items.len(), 4);
         assert!(matches!(&items[1], Item::Rect(r) if r.r.x == 0.0 && r.r.y == 0.0 && r.r.h == 1080.0));
         assert!(matches!(&items[2], Item::Video { a: 2, r, .. } if r.y == 0.0 && r.h == 1080.0));
@@ -4861,21 +4876,22 @@ mod tests {
         p.rate = 60.0;
         p.frames = vec![mark(5.123), mark(40.127)];
         let vp = (1280.0, 800.0);
-        let track = p.timeline(vp);
+        let viewport = PageViewport::new(vp, true);
+        let track = p.timeline(viewport);
         let x = |time: f64| track.x + track.w * (time / p.duration) as f32;
         let (gap, marker, drag) = (x(20.0), x(40.127), x(30.0));
         let y = track.y + 12.0;
-        assert!(p.click(gap, y, vp));
+        assert!(p.click(gap, y, viewport));
         let target = p.take_seek().unwrap();
         assert!((target - 20.0).abs() <= 1.0 / p.rate);
         p.time = target;
         assert!(p.shown().is_none(), "uncached positions must show the source");
         p.release();
-        assert!(p.click(marker + 1.0, y, vp));
+        assert!(p.click(marker + 1.0, y, viewport));
         assert_eq!(p.take_seek(), Some(40.127));
         p.time = 40.127;
         assert_eq!(p.shown().unwrap().pts, p.time);
-        assert!(p.pointer(drag, y, vp));
+        assert!(p.pointer(drag, y, viewport));
         let target = p.take_seek().unwrap();
         assert!((target - 30.0).abs() <= 1.0 / p.rate);
         p.time = target;
@@ -4972,8 +4988,8 @@ mod tests {
             // Match the real worker holding the registry for the whole render.
             let registry=p.registry.clone();
             let _locked=registry.lock().unwrap();
-            let row=p.render_row(1,(1280.,800.));
-            p.click(row.x+8.,row.y+8.,(1280.,800.));
+            let row=p.render_row(1,PageViewport::new((1280.,800.), true));
+            p.click(row.x+8.,row.y+8.,PageViewport::new((1280.,800.), true));
             assert_eq!(p.current,Some(saved));
             assert_eq!(p.rate,24.,"history restores its rate without waiting for the worker");
             let at=p.take_seek().unwrap();
@@ -4992,8 +5008,8 @@ mod tests {
             assert_eq!(p.shown().unwrap().after.as_ref(),&vec![17;16]);
             assert!(p.busy && token.check().is_ok());
             // The running row itself can be opened once it has output.
-            let row=p.render_row(0,(1280.,800.));
-            p.click(row.x+8.,row.y+8.,(1280.,800.));
+            let row=p.render_row(0,PageViewport::new((1280.,800.), true));
+            p.click(row.x+8.,row.y+8.,PageViewport::new((1280.,800.), true));
             let at=p.take_seek().unwrap();
             p.tick(&info,at,None,&mut uploads,1);
             assert_eq!(p.shown().unwrap().render,running);
@@ -5038,21 +5054,22 @@ mod tests {
         assert!(p.show_rendered);
         assert!(p.seek.is_none(), "A/B does not seek or switch sources");
         let vp = (1280.0, 800.0);
+        let viewport = PageViewport::new(vp, true);
         // The on-canvas switch sets the same flag as Tab.
-        let source = p.compare_half(vp, false);
-        assert!(p.click(source.x + 5.0, source.y + 5.0, vp));
+        let source = p.compare_half(viewport, false);
+        assert!(p.click(source.x + 5.0, source.y + 5.0, viewport));
         assert!(!p.show_rendered);
-        let rendered = p.compare_half(vp, true);
-        assert!(p.click(rendered.x + 5.0, rendered.y + 5.0, vp));
+        let rendered = p.compare_half(viewport, true);
+        assert!(p.click(rendered.x + 5.0, rendered.y + 5.0, viewport));
         assert!(p.show_rendered);
         assert!(p.seek.is_none() && p.dirty.is_none(), "the switch neither seeks nor renders");
-        let button = p.progress_button(vp);
-        p.click(button.x + 5.0, button.y + 5.0, vp);
+        let button = p.progress_button(viewport);
+        p.click(button.x + 5.0, button.y + 5.0, viewport);
         assert!(p.dirty.is_some(), "the panel's Render button requests a preview");
         p.busy = true;
         let token = p.cancel.clone();
         let generation = p.generation;
-        p.click(button.x + 5.0, button.y + 5.0, vp);
+        p.click(button.x + 5.0, button.y + 5.0, viewport);
         assert!(token.check().is_err());
         assert!(p.generation > generation, "late output must be rejected");
         assert!(!p.busy && p.dirty.is_none() && p.pending.is_none());
@@ -5257,17 +5274,18 @@ mod tests {
         assert_eq!(category_label(&p.categories[0]), "Upscaling · Denoising");
         assert_eq!(category_label(&p.categories[1]), "Uncategorized");
         let vp = (1280.0, 900.0);
-        let card = p.card(1, vp);
-        assert!(p.click(card.x + 60.0, card.y + 20.0, vp));
+        let viewport = PageViewport::new(vp, true);
+        let card = p.card(1, viewport);
+        assert!(p.click(card.x + 60.0, card.y + 20.0, viewport));
         assert_eq!(p.selected, 1);
         assert_eq!(p.enabled, [false, false], "a card click focuses, never enables");
-        let check = p.card_switch(0, vp);
-        p.click(check.x + 5.0, check.y + 5.0, vp);
+        let check = p.card_switch(0, viewport);
+        p.click(check.x + 5.0, check.y + 5.0, viewport);
         assert_eq!(p.enabled, [true, false]);
         assert_eq!(p.selected, 1, "the enable switch doesn't move focus");
-        let (grip, inspector) = p.detail(vp);
+        let (grip, inspector) = p.detail(viewport);
         assert!(inspector.h > 0.0);
-        p.click(grip.x + 20.0, grip.y + 5.0, vp);
+        p.click(grip.x + 20.0, grip.y + 5.0, viewport);
         assert!(!p.show_detail && p.animating());
         p.move_selected(-1);
         assert_eq!(category_label(&p.categories[0]), "Uncategorized");
@@ -5294,20 +5312,21 @@ mod tests {
         let mut p = Panel::new(r);
         p.open_picker();
         let vp = (1280.0, 800.0);
+        let viewport = PageViewport::new(vp, true);
         let chips = p.chips(vp);
         assert_eq!(chips.iter().map(|(_,_,l)|l.as_str()).collect::<Vec<_>>(), ["ALL", "INTERPOLATION", "DENOISING"]);
         p.pick_candidate(1);
         let (chip, ..) = chips[2];
-        p.click(chip.x + chip.w / 2.0, chip.y + chip.h / 2.0, vp);
+        p.click(chip.x + chip.w / 2.0, chip.y + chip.h / 2.0, viewport);
         assert_eq!(p.filter, Some(Category::Denoising));
         assert_eq!(p.catalog_visible(), [0,2]);
         assert_eq!(p.selected, 0);
         assert!(p.visible().is_empty(), "filtering the catalog never populates the chain");
         let second = p.catalog_row(1, p.picker_layout(vp).list);
-        p.click(second.x+20.0,second.y+10.0,vp);
+        p.click(second.x+20.0,second.y+10.0,viewport);
         assert_eq!(p.selected, 2);
         let (all, ..)=p.chips(vp)[0];
-        p.click(all.x+5.0,all.y+5.0,vp);
+        p.click(all.x+5.0,all.y+5.0,viewport);
         assert_eq!(p.catalog_visible(), [0,1,2]);
         p.cancel_picker();
         assert_eq!(p.selected,0);
@@ -5327,22 +5346,23 @@ mod tests {
         p.changed();
         let original = p.export_setup().1;
         let vp = (1280.0, 900.0);
-        let first = p.card(0, vp);
-        let last = p.card(1, vp);
+        let viewport = PageViewport::new(vp, true);
+        let first = p.card(0, viewport);
+        let last = p.card(1, viewport);
         let x = first.x + 20.0;
         let y = first.y + 10.0;
         // Click jitter must not reorder, and the switch is never a drag handle.
-        p.click(x, y, vp);
-        p.pointer(x + 1.0, y + 1.0, vp);
+        p.click(x, y, viewport);
+        p.pointer(x + 1.0, y + 1.0, viewport);
         p.release();
         assert_eq!(p.export_setup().1, original);
-        let switch = p.card_switch(0, vp);
-        p.click(switch.x + 2.0, switch.y + 2.0, vp);
+        let switch = p.card_switch(0, viewport);
+        p.click(switch.x + 2.0, switch.y + 2.0, viewport);
         assert!(p.card_drag.is_none());
         p.toggle_enabled(0);
         // Crossing a row previews insertion; only release changes the chain.
-        p.click(x, y, vp);
-        p.pointer(x, last.y + last.h - 1.0, vp);
+        p.click(x, y, viewport);
+        p.pointer(x, last.y + last.h - 1.0, viewport);
         assert_eq!(p.export_setup().1, original);
         assert!(matches!(p.card_drag, Some(CardDrag { active: true, target: Some(1), .. })));
         p.release();
@@ -5353,16 +5373,16 @@ mod tests {
         assert_eq!(p.scales[0][0].factor, 2);
         // Escape and dropping outside the list both cancel the proposed move.
         for escape in [false, true] {
-            let c = p.card(1, vp);
-            p.click(x, c.y + 10.0, vp);
-            p.pointer(x, first.y + 1.0, vp);
+            let c = p.card(1, viewport);
+            p.click(x, c.y + 10.0, viewport);
+            p.pointer(x, first.y + 1.0, viewport);
             if escape { assert!(p.key(Key::Escape)); }
-            else { p.pointer(vp.0 / 2.0, first.y, vp); }
+            else { p.pointer(vp.0 / 2.0, first.y, viewport); }
             p.release();
             assert_eq!(p.selected, 1);
         }
-        p.click(x, last.y + 10.0, vp);
-        p.pointer(x, first.y + 1.0, vp);
+        p.click(x, last.y + 10.0, viewport);
+        p.pointer(x, first.y + 1.0, viewport);
         p.release();
         assert_eq!(p.export_setup().1, original);
     }
@@ -5374,15 +5394,16 @@ mod tests {
         let mut p = populated(registry);
         p.enter();
         let vp = (1280.0, 900.0);
-        let first = p.card(0, vp);
-        let second = p.card(1, vp);
-        p.click(first.x + 20.0, first.y + 10.0, vp);
-        p.pointer(first.x + 35.0, second.y + second.h - 1.0, vp);
-        let lifted = p.animated_card(0, vp, Instant::now());
+        let viewport = PageViewport::new(vp, true);
+        let first = p.card(0, viewport);
+        let second = p.card(1, viewport);
+        p.click(first.x + 20.0, first.y + 10.0, viewport);
+        p.pointer(first.x + 35.0, second.y + second.h - 1.0, viewport);
+        let lifted = p.animated_card(0, viewport, Instant::now());
         assert_eq!(lifted.x, first.x + 15.0);
         assert_eq!(lifted.y, second.y + second.h - 11.0);
         let mut items = Vec::new();
-        p.draw(&mut items, vp, 0, (1.0, (0.5, 0.5)), true, |items, video| video.draw(items, true));
+        p.draw(&mut items, viewport, 0, (1.0, (0.5, 0.5)), true, |items, video| video.draw(items, true));
         let label = items.iter().rev().find_map(|item| match item {
             Item::Text(t) if t.text == p.descriptors[0].name => Some(t),
             _ => None,
@@ -5404,25 +5425,25 @@ mod tests {
         p.animate_card_gap(now);
         assert_eq!(p.card_slides[&displaced_id].from, before);
         assert_eq!(p.card_slides[&displaced_id].to, (0.0, 0.0));
-        p.pointer(first.x + 35.0, second.y + second.h - 1.0, vp);
-        let lifted = p.animated_card(0, vp, Instant::now());
+        p.pointer(first.x + 35.0, second.y + second.h - 1.0, viewport);
+        let lifted = p.animated_card(0, viewport, Instant::now());
         p.release();
         assert_eq!(p.selected, 1);
         let landing = p.card_slides[&p.descriptors[1].id];
-        let start = p.animated_card(1, vp, landing.at);
+        let start = p.animated_card(1, viewport, landing.at);
         assert_eq!((start.x, start.y), (lifted.x, lifted.y));
         assert!(p.floating_card(), "the settling row stays above the rail clip");
-        let end = p.animated_card(1, vp, landing.at + Duration::from_secs(1));
+        let end = p.animated_card(1, viewport, landing.at + Duration::from_secs(1));
         assert_eq!((end.x, end.y), (second.x, second.y));
         // Once transitions end the page can idle again.
         for slide in p.card_slides.values_mut() { slide.at -= Duration::from_secs(1); }
         assert!(!p.animating() && !p.floating_card());
-        p.click(second.x + 20.0, second.y + 10.0, vp);
-        p.pointer(first.x + 40.0, first.y + 1.0, vp);
-        let lifted = p.animated_card(1, vp, Instant::now());
+        p.click(second.x + 20.0, second.y + 10.0, viewport);
+        p.pointer(first.x + 40.0, first.y + 1.0, viewport);
+        let lifted = p.animated_card(1, viewport, Instant::now());
         p.key(Key::Escape);
         let returning = p.card_slides[&p.descriptors[1].id];
-        let start = p.animated_card(1, vp, returning.at);
+        let start = p.animated_card(1, viewport, returning.at);
         assert_eq!((start.x, start.y), (lifted.x, lifted.y));
         assert_eq!(p.selected, 1, "cancel preserves the model order");
     }
@@ -5489,15 +5510,15 @@ mod tests {
         assert!(p.editor_request.is_none());
         p.open = true;
         let row = p.row(0,(1280.,800.));
-        p.click(row.x+10.,row.y+35.,(1280.,800.));
+        p.click(row.x+10.,row.y+35.,PageViewport::new((1280.,800.), true));
         assert_eq!(p.editor_request.take(),Some(("example.buffered".into(),"mask".into(),false)));
         assert!(!p.editor_autodetect,"the tile paints");
         // The two buttons under the tile, and their keys: Paint mask (M)
         // opens the editor, Autodetect (D) opens it with its panel up.
         let [paint,detect]=mask_buttons(row);
-        p.click(paint.x+5.,paint.y+5.,(1280.,800.));
+        p.click(paint.x+5.,paint.y+5.,PageViewport::new((1280.,800.), true));
         assert!(p.editor_request.take().is_some() && !p.editor_autodetect);
-        p.click(detect.x+5.,detect.y+5.,(1280.,800.));
+        p.click(detect.x+5.,detect.y+5.,PageViewport::new((1280.,800.), true));
         assert!(p.editor_request.take().is_some() && std::mem::take(&mut p.editor_autodetect));
         assert!(p.request_mask(true));
         assert_eq!(p.editor_request.take(),Some(("example.buffered".into(),"mask".into(),false)));
@@ -5667,7 +5688,7 @@ mod tests {
         assert_eq!(panel.settings[DOWNSIZE_KEY], json!(1));
         let vp = (1280.0, 900.0);
         let r = panel.row(row, vp);
-        assert!(panel.click(r.x + r.w / 2.0, r.y + 25.0, vp));
+        assert!(panel.click(r.x + r.w / 2.0, r.y + 25.0, PageViewport::new(vp, true)));
         assert_eq!(panel.settings[DOWNSIZE_KEY], json!(2), "a click cycles to the 2x choice");
         panel.enabled[scaling] = true;
         let chain = panel.chain();
@@ -5682,6 +5703,7 @@ mod tests {
         let mut panel = populated(registry());
         panel.open = true;
         let vp = (1280.0, 900.0);
+        let viewport = PageViewport::new(vp, true);
         let i = panel
             .fields
             .iter()
@@ -5690,15 +5712,15 @@ mod tests {
         let row = panel.row(i, vp);
         let old = panel.cancel.clone();
         let (start, width) = slider_span(row);
-        assert!(panel.click(start + width * 0.75, row.y + 25.0, vp));
+        assert!(panel.click(start + width * 0.75, row.y + 25.0, viewport));
         assert_eq!(panel.settings["strength"], json!(0.75));
         assert!(old.check().is_ok(), "a setting change leaves a render in flight alone");
-        assert!(panel.pointer(row.x + row.w, row.y + 25.0, vp));
+        assert!(panel.pointer(row.x + row.w, row.y + 25.0, viewport));
         assert_eq!(panel.settings["strength"], json!(1.0));
         assert!(panel.release());
         // The compact value chip edits without starting a track drag.
         let value=slider_value(row);
-        panel.click(value.x+value.w/2.,value.y+10.,vp);
+        panel.click(value.x+value.w/2.,value.y+10.,viewport);
         assert!(panel.editing.is_some() && panel.dragging.is_none());
         panel.edit_text(crate::text_edit::Edit::SelectAll);panel.text_input("0.25");panel.key(Key::Enter);
         assert_eq!(panel.settings["strength"],json!(0.25));
@@ -5706,18 +5728,18 @@ mod tests {
         assert_eq!(panel.settings_height((1280.,800.)),132.,"all regular settings share the compact pitch");
         let i = panel.fields.iter().position(|f| f.key == "mode").unwrap();
         let row = panel.row(i, vp);
-        panel.click(row.x + 20.0, row.y + 25.0, vp);
+        panel.click(row.x + 20.0, row.y + 25.0, viewport);
         assert_eq!(panel.settings["mode"], json!("b"));
         let i = panel.fields.iter().position(|f| f.key == "path").unwrap();
         let row = panel.row(i, vp);
-        panel.click(row.x + 20.0, row.y + 25.0, vp);
+        panel.click(row.x + 20.0, row.y + 25.0, viewport);
         assert!(panel.text_input("/tmp/example"));
         panel.key(Key::Enter);
         assert_eq!(panel.settings["path"], json!("/tmp/example"));
-        panel.click(row.x + 20.0, row.y + 25.0, vp);
+        panel.click(row.x + 20.0, row.y + 25.0, viewport);
         panel.text_input("/child");panel.key(Key::Enter);
         assert_eq!(panel.settings["path"], json!("/tmp/example/child"));
-        panel.click(row.x + 20.0, row.y + 25.0, vp);
+        panel.click(row.x + 20.0, row.y + 25.0, viewport);
         panel.edit_text(crate::text_edit::Edit::SelectAll);panel.text_input("replacement");panel.key(Key::Enter);
         assert_eq!(panel.settings["path"], json!("replacement"));
         panel.close();
@@ -6262,7 +6284,7 @@ mod tests {
         transport.duration = info.duration;
         transport.rate = info.fps;
         transport.time = 0.0;
-        let track = transport.timeline((1280.0, 900.0));
+        let track = transport.timeline(PageViewport::new((1280.0, 900.0), true));
         let expected = (info.duration * 0.6 * info.fps).floor() / info.fps;
         assert_eq!(transport.pointer_time(track.x + track.w * 0.6, track), expected);
         transport.step(1);
@@ -6391,7 +6413,7 @@ mod tests {
         p.time = 0.06;
         for show_ui in [true, false] {
             let mut items = vec![];
-            p.draw(&mut items, (1280.0, 720.0), 1, (1.0, (0.5, 0.5)), show_ui, |items, video| video.draw(items, true));
+            p.draw(&mut items, PageViewport::new((1280.0, 720.0), true), 1, (1.0, (0.5, 0.5)), show_ui, |items, video| video.draw(items, true));
             assert!(items.iter().any(|i| matches!(i, Item::Video { a: 2, .. })));
         }
         p.key(Key::Tab);
@@ -6585,7 +6607,7 @@ mod tests {
         assert!(panel.key(Key::Char('r')));
         assert!(!panel.render_segment);
         let button = Panel::segment_button((720., 480.));
-        assert!(panel.click(button.x + 1., button.y + 1., (720., 480.)));
+        assert!(panel.click(button.x + 1., button.y + 1., PageViewport::new((720., 480.), true)));
         assert!(panel.render_segment);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -6711,23 +6733,24 @@ mod tests {
     fn process_canvas_meets_columns_and_header() {
         let p = Panel::default();
         for vp in [(720.0, 480.0), (1280.0, 900.0), (1920.0, 1080.0)] {
-            let canvas = p.viewer(vp);
-            assert_eq!(canvas.x, p.left(vp));
+        let viewport = PageViewport::new(vp, true);
+            let canvas = p.viewer(viewport);
+            assert_eq!(canvas.x, viewport.sidebar_width);
             assert_eq!(canvas.x + canvas.w, vp.0 - 10.);
             assert_eq!(canvas.y, HEADER_H);
-            let bar=p.canvas_layout(vp).button_bar.unwrap();
+            let bar=p.canvas_layout(viewport).button_bar.unwrap();
             assert_eq!(bar.r.y, canvas.y + canvas.h);
             for rendered in [false,true] {
-                let button=p.compare_half(vp,rendered);
+                let button=p.compare_half(viewport,rendered);
                 assert_eq!(button.y,bar.content().y);
                 assert_eq!(button.h,bar.content().h);
                 assert!(button.x>=bar.content().x && button.x+button.w<=bar.content().x+bar.content().w);
             }
-            assert!(canvas.y + canvas.h < p.transport_y(vp));
-            let first = p.transport(vp, 0);
-            let last = p.transport(vp, 4);
-            let track = p.timeline(vp);
-            let info = p.progress_panel(vp);
+            assert!(canvas.y + canvas.h < p.transport_y(viewport));
+            let first = p.transport(viewport, 0);
+            let last = p.transport(viewport, 4);
+            let track = p.timeline(viewport);
+            let info = p.progress_panel(viewport);
             assert!(first.x >= canvas.x);
             assert!(last.x + last.w < track.x);
             assert!((track.y - first.y).abs() <= 1.0);
@@ -6742,7 +6765,7 @@ mod tests {
         let root=std::env::temp_dir().join(format!("abner-preset-panel-{}",std::process::id()));
         let _=std::fs::remove_dir_all(&root);
         let vp=(1280.,900.);
-        let click=|panel:&mut Panel,index:usize|{let r=panel.preset_buttons(vp)[index];assert!(panel.click(r.x+r.w/2.,r.y+r.h/2.,vp));};
+        let click=|panel:&mut Panel,index:usize|{let r=panel.preset_buttons(vp)[index];assert!(panel.click(r.x+r.w/2.,r.y+r.h/2.,PageViewport::new(vp, true)));};
         let mut panel=Panel::with_presets(registry(),Some(root.clone()));panel.open=true;panel.added.fill(true);
         panel.settings["strength"]=json!(0.75);
         click(&mut panel,3);assert_eq!(panel.preset_name.as_deref(),Some("Custom 1"));

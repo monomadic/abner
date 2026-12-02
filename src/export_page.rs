@@ -1,4 +1,5 @@
 //! Minimal export workspace. Workers publish a bounded latest-frame mailbox; no GUI waits for rendering.
+use crate::app::PageViewport;
 use crate::canvas::{BarAction, BarPosition, CanvasVideo, Canvas, ButtonBar, TimelineAttachment};
 use crate::{
     app::{Key, hex_color},
@@ -167,7 +168,6 @@ pub(crate) struct Page {
     /// timeline owns this clip, `None` to carry the source file's own.
     pub(crate) chapters: Option<Vec<crate::cut::Chapter>>,
     pub open: bool,
-    pub(crate) sidebar_hidden: bool,
     pub crop: Option<(u32, u32, u32, u32)>,
     pub prores: bool,
     pub lossless: bool,
@@ -210,7 +210,6 @@ impl Default for Page {
             inputs:Default::default(),
             chapters: None,
             open: false,
-            sidebar_hidden: false,
             crop: None,
             prores: false,
             lossless: false,
@@ -264,16 +263,16 @@ pub(crate) struct Layout {
     pub seek: RectPx,
 }
 impl Layout {
-    pub fn new(vp: (f32, f32), sidebar_hidden: bool) -> Self {
-        let side = crate::app::rail_full_width(vp.0);
-        let edge = if sidebar_hidden { 0. } else { side };
+    pub fn new(viewport: PageViewport) -> Self {
+        let vp = viewport.size;
+        let edge = viewport.sidebar_width;
         let footer = RectPx {
             x: 0., y: vp.1 - crate::app::CUT_STATUS_H,
             w: vp.0, h: crate::app::CUT_STATUS_H,
         };
         let sidebar = RectPx {
             x: 20., y: crate::app::HEADER_H,
-            w: side - 20., h: footer.y - crate::app::HEADER_H,
+            w: (edge - 20.).max(0.), h: footer.y - crate::app::HEADER_H,
         };
         let bounds = RectPx {
             x: edge + 20., y: sidebar.y,
@@ -413,14 +412,13 @@ impl Page {
         self.queue_scroll = 0;
     }
     pub fn has_jobs(&self) -> bool { self.busy() || self.history.iter().any(Self::busy) }
-    fn queue_rect(&self, vp: (f32,f32)) -> RectPx {
-        let l = Layout::new(vp, self.sidebar_hidden);
+    fn queue_rect(&self, l: Layout) -> RectPx {
         let panel = self.settings(l).panel;
         let y = panel.y + panel.h + 10.;
         RectPx { y, h: (l.footer.y - y - 6.).max(0.), ..l.sidebar }
     }
-    pub fn scroll(&mut self, dy: f32, cursor: (f32,f32), vp:(f32,f32)) -> bool {
-        if self.sidebar_hidden || !hit(self.queue_rect(vp),cursor.0,cursor.1) { return false; }
+    pub fn scroll(&mut self, dy: f32, cursor: (f32,f32), viewport: PageViewport) -> bool {
+        if viewport.sidebar_width == 0. || !hit(self.queue_rect(Layout::new(viewport)),cursor.0,cursor.1) { return false; }
         let total = self.history.len() + usize::from(self.record.is_some());
         if dy < 0. { self.queue_scroll = (self.queue_scroll+1).min(total.saturating_sub(1)); }
         else if dy > 0. { self.queue_scroll = self.queue_scroll.saturating_sub(1); }
@@ -942,7 +940,7 @@ impl Page {
             _ => false,
         }
     }
-    fn sidebar_actions(&self, vp: (f32, f32), l: Layout) -> Vec<(RectPx, &'static str, bool, Action)> {
+    fn sidebar_actions(&self, l: Layout) -> Vec<(RectPx, &'static str, bool, Action)> {
         let settings = self.settings(l);
         let third = (settings.width - 4.) / 3.;
         let r = |col: f32, y| RectPx { x: settings.x + col*(third+2.), y, w: third, h: 21. };
@@ -966,7 +964,7 @@ impl Page {
             (RectPx { x: settings.directory.x + 38., w: settings.directory.w - 38., ..settings.directory }, "", false, Action::RevealDirectory),
             (settings.export, "Export", false, Action::Export),
         ]);
-        let queue = self.queue_rect(vp);
+        let queue = self.queue_rect(l);
         for (row, index) in (0..self.history.len() + usize::from(self.record.is_some())).rev().skip(self.queue_scroll).enumerate() {
             let rect = RectPx { x: queue.x + 8., y: queue.y + 28. + row as f32 * 38., w: queue.w - 16., h: 34. };
             if rect.y + rect.h > queue.y + queue.h { break; }
@@ -975,9 +973,9 @@ impl Page {
         actions
     }
 
-    pub fn actions(&self, vp: (f32, f32)) -> Vec<(RectPx, &'static str, bool, Action)> {
-        let l = Layout::new(vp, self.sidebar_hidden);
-        let mut actions = if self.sidebar_hidden { Vec::new() } else { self.sidebar_actions(vp, l) };
+    pub fn actions(&self, viewport: PageViewport) -> Vec<(RectPx, &'static str, bool, Action)> {
+        let l = Layout::new(viewport);
+        let mut actions = if viewport.sidebar_width == 0. { Vec::new() } else { self.sidebar_actions(l) };
         let bar = l.canvas.button_bar.unwrap();
         actions.push((bar.trailing(148.), "Export", false, Action::Export));
         actions.push((l.footer_export(), "Run Export", false, Action::Export));
@@ -1011,8 +1009,8 @@ impl Page {
         actions
     }
 
-    pub fn click(&self, vp: (f32, f32), x: f32, y: f32) -> Option<Action> {
-        let l = Layout::new(vp, self.sidebar_hidden);
+    pub fn click(&self, viewport: PageViewport, x: f32, y: f32) -> Option<Action> {
+        let l = Layout::new(viewport);
         if hit(
             RectPx {
                 y: l.seek.y - 12.,
@@ -1026,7 +1024,7 @@ impl Page {
                 ((x - l.seek.x) / l.seek.w).clamp(0., 1.) as f64
             ));
         }
-        self.actions(vp)
+        self.actions(viewport)
             .into_iter()
             .find(|(r, ..)| hit(*r, x, y))
             .map(|(.., a)| a)
@@ -1113,14 +1111,16 @@ impl Page {
         }
         None
     }
-    pub(crate) fn canvas(&self,vp:(f32,f32),show_ui:bool) -> Canvas {
-        if show_ui { Layout::new(vp, self.sidebar_hidden).canvas } else { Canvas::new(RectPx{x:0.,y:0.,w:vp.0,h:vp.1}) }
+    pub(crate) fn canvas(&self,viewport: PageViewport,show_ui:bool) -> Canvas {
+        let vp = viewport.size;
+        if show_ui { Layout::new(viewport).canvas } else { Canvas::new(RectPx{x:0.,y:0.,w:vp.0,h:vp.1}) }
     }
     pub(crate) fn display_dims(&self, info:&VideoInfo)->(u32,u32) {
         self.current().filter(|_| !self.original).map_or((info.width,info.height),|f|(f.dims[0],f.dims[1]))
     }
-    pub(crate) fn base_rect(&self,vp:(f32,f32),show_ui:bool,info:&VideoInfo)->RectPx {
-        self.canvas(vp,show_ui).fit_inset(self.display_dims(info),if !show_ui {0.}else if vp.0<900. {16.}else{24.})
+    pub(crate) fn base_rect(&self,viewport: PageViewport,show_ui:bool,info:&VideoInfo)->RectPx {
+        let vp = viewport.size;
+        self.canvas(viewport,show_ui).fit_inset(self.display_dims(info),if !show_ui {0.}else if vp.0<900. {16.}else{24.})
     }
     fn draw_source_summary(items: &mut Vec<Item>, sidebar: RectPx, source: usize, info: &VideoInfo) {
         let card = RectPx { y: sidebar.y + 2., h: 62., ..sidebar };
@@ -1166,7 +1166,7 @@ impl Page {
         }
     }
 
-    fn draw_sidebar(&self, items: &mut Vec<Item>, vp: (f32, f32), l: Layout, source: usize, info: &VideoInfo) {
+    fn draw_sidebar(&self, items: &mut Vec<Item>, l: Layout, source: usize, info: &VideoInfo) {
         let settings = self.settings(l);
         let dim = hex_color(0xc6c8c0);
         let ink = hex_color(0xf4f3ed);
@@ -1198,7 +1198,7 @@ impl Page {
         field(items,settings.directory);
         export_label(items,RectPx{x:settings.directory.x+50.,w:settings.directory.w-60.,..settings.directory},
             &self.directory().map(|p|p.display().to_string()).unwrap_or_default(),11.,field_ink,true,Align::Left);
-        let queue = self.queue_rect(vp);
+        let queue = self.queue_rect(l);
         let jobs = self.history.len() + usize::from(self.record.is_some());
         surface(items, queue, 0x101010, 8.);
         crate::app::sidebar_heading(items, queue.x + 10., queue.y + 13., queue.w - 20., "Export Queue", Some(jobs));
@@ -1209,7 +1209,7 @@ impl Page {
     pub fn draw(
         &self,
         items: &mut Vec<Item>,
-        vp: (f32, f32),
+        viewport: PageViewport,
         source: usize,
         slot: usize,
         info: &VideoInfo,
@@ -1218,6 +1218,7 @@ impl Page {
         show_ui: bool,
         view: (f32,(f32,f32)),
     ) {
+        let vp = viewport.size;
         if !show_ui {
             let f = self.current();
             let dims = f
@@ -1251,14 +1252,14 @@ impl Page {
             return;
         }
         use crate::render::{TextItem, VAlign};
-        let l = Layout::new(vp, self.sidebar_hidden);
+        let l = Layout::new(viewport);
         let field_ink = hex_color(0x324738);
         let ink = hex_color(0xf4f3ed);
         let dim = hex_color(0xc6c8c0);
         surface(items,l.transport,0x000000,0.);
         let current = self.current();
         let idx = if current.is_some() && !self.original { slot } else { source };
-        let picture = crate::canvas::zoomed(self.base_rect(vp,show_ui,info),view.0,view.1);
+        let picture = crate::canvas::zoomed(self.base_rect(viewport,show_ui,info),view.0,view.1);
         l.canvas.draw(items, true, |items| {
             if self.original && current.is_some_and(|f| (f.source_pts-shown_pts).abs()>0.51/info.fps.max(1.)) {
                 export_label(items,l.video,"Seeking matching original…",12.,dim,false,Align::Center);
@@ -1266,7 +1267,7 @@ impl Page {
                 CanvasVideo::source(idx, picture).draw(items, true);
             }
         });
-        if !self.sidebar_hidden { self.draw_sidebar(items, vp, l, source, info); }
+        if viewport.sidebar_width > 0. { self.draw_sidebar(items, l, source, info); }
         let card=l.job_card();
         items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(card.x,card.y,card.w,card.h)).radius(8.)
             .fill(hex_color(0x171717)).stroke(3.,hex_color(0x323232),figleaf::StrokeAlign::Inside)));
@@ -1319,7 +1320,7 @@ impl Page {
         crate::app::footer_bar(items, vp, "EXPORT", crate::app::ACCENT);
         let status=if paused { "Export paused".into() } else if self.busy() {render_line(done,self.count,self.frames.back().map(|f|f.frame_duration),self.duration,elapsed,self.job.as_ref().and_then(|j|j.stage.lock().ok().and_then(|s|s.clone())).as_ref(),self.frame_report().as_ref())}else{self.status.clone()};
         export_label(items,RectPx{x:252.,y:l.footer.y,w:vp.0-268.,h:l.footer.h},&status,10.,hex_color(0x8b8b8b),false,Align::Left);
-        for (r,t,selected,a) in self.actions(vp) {
+        for (r,t,selected,a) in self.actions(viewport) {
             let hovered=hit(r,cursor.0,cursor.1);
             let disabled=match a {
                 Action::Play|Action::Step(_)|Action::Keyframe(_)=>self.frames.is_empty(),
@@ -1554,7 +1555,7 @@ mod tests {
         p.poll(&mut vec![], 3);
         assert!(!p.has_jobs());
         assert_eq!(p.history[0].path.as_deref(), Some(std::path::Path::new("output.mp4")));
-        assert!(p.actions((720.,480.)).iter().any(|(_,_,_,a)| *a == Action::OpenExport(0)));
+        assert!(p.actions(PageViewport::new((720.,480.), true)).iter().any(|(_,_,_,a)| *a == Action::OpenExport(0)));
         assert_eq!(p.source.as_deref(), Some(std::path::Path::new("new.mp4")));
         p.apply(Action::OpenExport(0));
         assert!(p.history.is_empty(), "selecting history must not create an empty queue row");
@@ -1680,13 +1681,13 @@ mod tests {
             active: Arc::default(),
             copy_cancel: Arc::default(),
         });
-        let actions = p.actions((720., 480.));
+        let actions = p.actions(PageViewport::new((720., 480.), true));
         let pause = actions.iter().find(|(.., a)| *a == Action::Pause).unwrap();
-        assert!(pause.0.y < Layout::new((720., 480.), false).footer.y);
+        assert!(pause.0.y < Layout::new(PageViewport::new((720., 480.), true)).footer.y);
         assert!(!actions.iter().any(|(.., a)| *a == Action::Reveal));
         p.apply(Action::Pause);
         let paused = p.active_elapsed();
-        let resume = p.actions((720., 480.)).into_iter().find(|(.., a)| *a == Action::Resume).unwrap();
+        let resume = p.actions(PageViewport::new((720., 480.), true)).into_iter().find(|(.., a)| *a == Action::Resume).unwrap();
         assert_eq!([pause.0.x, pause.0.y], [resume.0.x, resume.0.y]);
         assert_eq!(p.active_elapsed(), paused);
         p.apply(Action::Resume);
@@ -1744,13 +1745,14 @@ mod tests {
         let mut p = Page::default();
         p.record = Some(PathBuf::from("export.mp4"));
         for vp in [(720.,480.),(900.,600.),(1280.,800.),(1440.,900.)] {
-            let l=Layout::new(vp, false);
+        let viewport = PageViewport::new(vp, true);
+            let l=Layout::new(viewport);
             assert_eq!(l.video.y,crate::app::HEADER_H);
             let bar = l.canvas.button_bar.unwrap();
             assert_eq!(bar.r.y, l.video.y + l.video.h);
             assert_eq!(bar.r.y + bar.r.h, l.transport.y);
-            assert_eq!(p.actions(vp).iter().filter(|(..,a)|*a==Action::Export).count(),3);
-            let actions=p.actions(vp);
+            assert_eq!(p.actions(viewport).iter().filter(|(..,a)|*a==Action::Export).count(),3);
+            let actions=p.actions(viewport);
             assert!(actions.iter().any(|(.., action)| *action == Action::OpenExport(0)));
             let play=actions.iter().find(|(..,a)|*a==Action::Play).unwrap().0;
             let card=l.job_card();
@@ -1760,12 +1762,12 @@ mod tests {
                 assert!(r.x>=0. && r.x+r.w<=vp.0+0.1,"{a:?} at {vp:?}");
                 assert!(r.y>=crate::app::HEADER_H && r.y+r.h<=vp.1,"{a:?} at {vp:?}");
                 assert!(!hit(l.video,r.x,r.y));
-                assert_eq!(p.click(vp,r.x+r.w/2.,r.y+r.h/2.),Some(*a));
+                assert_eq!(p.click(viewport,r.x+r.w/2.,r.y+r.h/2.),Some(*a));
                 for (other,_,_,_) in &actions[i+1..] {
                     assert!(!(r.x<other.x+other.w && r.x+r.w>other.x && r.y<other.y+other.h && r.y+r.h>other.y),"overlapping control {a:?}");
                 }
             }
-            assert_eq!(p.click(vp,l.seek.x+l.seek.w/2.,l.seek.y),Some(Action::Seek(0.5)));
+            assert_eq!(p.click(viewport,l.seek.x+l.seek.w/2.,l.seek.y),Some(Action::Seek(0.5)));
         }
     }
     #[test]
@@ -1775,19 +1777,20 @@ mod tests {
         p.destination=Some(PathBuf::from("/exports/output.mp4"));p.path=p.destination.clone();
         assert_eq!(p.apply(Action::RevealDirectory),Some(PathBuf::from("/exports")));
         for vp in [(720.,480.),(1280.,800.)] {
-            let actions=p.actions(vp);
+        let viewport = PageViewport::new(vp, true);
+            let actions=p.actions(viewport);
             let play=actions.iter().find(|(..,a)|*a==Action::Play).unwrap().0;
-            let l=Layout::new(vp, false);
+            let l=Layout::new(viewport);
             assert!(play.y+play.h <= l.job_card().y, "card sits under the transport");
             let reveal=actions.iter().find(|(..,a)|*a==Action::Reveal).unwrap();
             assert!(hit(l.job_card(),reveal.0.x,reveal.0.y));
             let card=l.job_card();
             assert!(reveal.0.y + reveal.0.h <= l.job_progress().y);
-            assert_eq!(p.click(vp,reveal.0.x+1.,reveal.0.y+1.),Some(Action::Reveal));
+            assert_eq!(p.click(viewport,reveal.0.x+1.,reveal.0.y+1.),Some(Action::Reveal));
             let open = actions.iter().find(|(.., a)| *a == Action::OpenAsSource).unwrap().0;
             assert!(hit(card, open.x, open.y));
             assert!(open.x + open.w <= reveal.0.x);
-            assert_eq!(p.click(vp, open.x + 1., open.y + 1.), Some(Action::OpenAsSource));
+            assert_eq!(p.click(viewport, open.x + 1., open.y + 1.), Some(Action::OpenAsSource));
             assert_eq!(actions.iter().filter(|(..,a)|*a==Action::Export).count(),3);
         }
         assert_eq!(p.apply(Action::Reveal),p.destination);
@@ -1826,7 +1829,7 @@ mod tests {
         p.text_input("final");
         p.key(Key::Tab);
         assert_eq!(p.destination_name(), "final.mp4");
-        let actions = p.actions((720., 480.));
+        let actions = p.actions(PageViewport::new((720., 480.), true));
         let field = actions.iter().find(|(.., a)| *a == Action::EditFilename).unwrap().0;
         let chooser = actions.iter().find(|(.., a)| *a == Action::ChooseDirectory).unwrap().0;
         assert!(chooser.y + chooser.h <= field.y);

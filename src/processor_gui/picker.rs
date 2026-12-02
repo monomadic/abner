@@ -557,14 +557,15 @@ impl Panel {
         }
     }
 
-    pub(super) fn add_button(&self, vp: (f32, f32)) -> RectPx {
+    pub(super) fn add_button(&self, viewport: PageViewport) -> RectPx {
+        let vp = viewport.size;
         let empty = !self.added.iter().any(|v| *v);
         RectPx {
-            x: (self.left(vp) - 174.0) / 2.0,
+            x: (viewport.sidebar_width - 174.0) / 2.0,
             y: if empty {
-                self.group_top(vp) + (self.detail(vp).0.y - 16.0 - self.group_top(vp)) * 0.328
+                self.group_top(vp) + (self.detail(viewport).0.y - 16.0 - self.group_top(vp)) * 0.328
             } else {
-                let list = self.list(vp);
+                let list = self.list(viewport);
                 let rows = self.visible().len() as f32 * CARD_PITCH - 3.0;
                 list.y + rows.min(list.h) + 12.0
             },
@@ -572,8 +573,8 @@ impl Panel {
             h: 32.0,
         }
     }
-    pub(super) fn draw_add_button(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
-        let r = self.add_button(vp);
+    pub(super) fn draw_add_button(&self, items: &mut Vec<Item>, viewport: PageViewport) {
+        let r = self.add_button(viewport);
         items.push(Item::Rect(RectItem {
             radius: 7.0,
             border_w: 1.0,
@@ -589,8 +590,9 @@ impl Panel {
         }));
         text_center(items, r, "+ Add Processor", 11.0, 0xa3a3a3);
     }
-    pub(super) fn draw_empty_chain(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
-        let w = self.left(vp);
+    pub(super) fn draw_empty_chain(&self, items: &mut Vec<Item>, viewport: PageViewport) {
+        let vp = viewport.size;
+        let w = viewport.sidebar_width;
         items.push(Item::Rect(RectItem::new(
             RectPx {
                 x: 0.0,
@@ -605,14 +607,14 @@ impl Panel {
             x: 15.0,
             y: self.group_top(vp),
             w: w - 30.0,
-            h: (self.detail(vp).0.y - 16.0 - self.group_top(vp)).max(1.0),
+            h: (self.detail(viewport).0.y - 16.0 - self.group_top(vp)).max(1.0),
         };
         items.push(Item::Rect(RectItem {
             radius: 10.0,
             ..RectItem::new(box_r, hex_color(0x0f0f0f))
         }));
-        self.draw_add_button(items, vp);
-        let b = self.add_button(vp);
+        self.draw_add_button(items, viewport);
+        let b = self.add_button(viewport);
         for (i, line) in [
             "Build a chain for this clip.",
             "Choose a processor and",
@@ -635,9 +637,10 @@ impl Panel {
                 0xd6d6d6,
             );
         }
-        self.draw_renders(items, vp);
+        self.draw_renders(items, viewport);
     }
-    pub(crate) fn draw_picker(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
+    pub(crate) fn draw_picker(&self, items: &mut Vec<Item>, viewport: PageViewport) {
+        let vp = viewport.size;
         let Some(p) = self.picker.as_ref().filter(|_| self.open) else {
             return;
         };
@@ -971,7 +974,7 @@ impl Panel {
                 ));
             }
             items.push(Item::Clip(None));
-            self.draw_fields(items, vp, l.fields);
+            self.draw_fields(items, viewport, l.fields);
         }
         let footer = RectPx {
             x: r.x + 1.0,
@@ -1216,7 +1219,7 @@ mod tests {
             let i = p.descriptors.iter().position(|d| d.id == id).unwrap();
             p.pick_candidate(i);
             let mut items = Vec::new();
-            p.draw_picker(&mut items, vp);
+            p.draw_picker(&mut items, PageViewport::new(vp, true));
             assert_eq!(
                 items
                     .iter()
@@ -1238,8 +1241,9 @@ mod tests {
             p.added.fill(false);
             p.added[..count].fill(true);
             for vp in [(720.0, 480.0), (1280.0, 800.0)] {
+            let viewport = PageViewport::new(vp, true);
                 let mut items = Vec::new();
-                p.draw_rail(&mut items, vp);
+                p.draw_rail(&mut items, viewport);
                 let (box_at, group) = items
                     .iter()
                     .enumerate()
@@ -1248,7 +1252,7 @@ mod tests {
                         _ => None,
                     })
                     .unwrap();
-                let button = p.add_button(vp);
+                let button = p.add_button(viewport);
                 let button_at = items.iter().position(|item| matches!(item, Item::Rect(r)
                     if r.r.x == button.x && r.r.y == button.y && r.r.w == button.w && r.r.h == button.h)).unwrap();
                 assert!(
@@ -1256,9 +1260,9 @@ mod tests {
                     "the box must be painted behind Add Processor"
                 );
                 assert!(button.y >= group.y && button.y + button.h <= group.y + group.h);
-                let list = p.list(vp);
+                let list = p.list(viewport);
                 for i in p.visible() {
-                    let row = p.card(i, vp);
+                    let row = p.card(i, viewport);
                     assert!((row.y + row.h).min(list.y + list.h) <= button.y - 12.0);
                     assert!(row.y.max(list.y) >= group.y);
                     assert!((row.y + row.h).min(list.y + list.h) <= group.y + group.h);
@@ -1273,9 +1277,9 @@ mod tests {
         assert!(p.visible().is_empty());
         assert!(p.chain().is_empty());
         assert!(!p.modifies_video());
-        assert_eq!(p.viewer((1280.0, 800.0)).w, 990.0);
-        let b = p.add_button((1280.0, 800.0));
-        assert!(p.click(b.x + 10.0, b.y + 10.0, (1280.0, 800.0)));
+        assert_eq!(p.viewer(PageViewport::new((1280.0, 800.0), true)).w, 990.0);
+        let b = p.add_button(PageViewport::new((1280.0, 800.0), true));
+        assert!(p.click(b.x + 10.0, b.y + 10.0, PageViewport::new((1280.0, 800.0), true)));
         assert!(p.modal_open());
         assert_eq!(p.catalog_visible().len(), 3);
         let key = p.chain_key();
@@ -1348,7 +1352,7 @@ mod tests {
         p.text_input("example");
         p.key(Key::Down);
         assert_eq!(p.selected, 2);
-        p.click(20.0, 20.0, (1280.0, 800.0));
+        p.click(20.0, 20.0, PageViewport::new((1280.0, 800.0), true));
         assert!(p.modal_open());
         p.key(Key::Escape);
         assert!(!p.modal_open());
@@ -1390,6 +1394,7 @@ mod tests {
         let mut p = catalog();
         p.open_picker();
         for vp in [(720.0, 480.0), (1280.0, 800.0), (1920.0, 1080.0)] {
+        let viewport = PageViewport::new(vp, true);
             let l = p.picker_layout(vp);
             for r in [
                 l.panel, l.search, l.list, l.fields, l.about, l.add, l.cancel, l.close,
@@ -1400,10 +1405,10 @@ mod tests {
                 );
             }
             assert!(l.fields.y + l.fields.h < l.add.y);
-            p.scroll(10000.0, (l.fields.x + 2.0, l.fields.y + 2.0), vp);
+            p.scroll(10000.0, (l.fields.x + 2.0, l.fields.y + 2.0), viewport);
             assert_eq!(p.scroll, 0.0);
             let mut items = vec![];
-            p.draw_picker(&mut items, vp);
+            p.draw_picker(&mut items, viewport);
             assert!(
                 items
                     .iter()
@@ -1431,7 +1436,7 @@ mod tests {
         assert!(r.y + r.h <= layout.body.y);
         assert!(layout.fields.y + layout.fields.h <= layout.body.y + layout.body.h);
         assert!(layout.fields.h >= 20.0);
-        p.click(r.x + r.w / 2.0, r.y + r.h / 2.0, vp);
+        p.click(r.x + r.w / 2.0, r.y + r.h / 2.0, PageViewport::new(vp, true));
         assert_eq!(&p.filter, category);
         assert_eq!(p.catalog_visible().len(), 1);
     }
@@ -1444,7 +1449,7 @@ mod tests {
         p.key(Key::Down);
         assert!(p.modal_open());
         let mut items = vec![];
-        p.draw_picker(&mut items, (720.0, 480.0));
+        p.draw_picker(&mut items, PageViewport::new((720.0, 480.0), true));
         assert!(
             items
                 .iter()
