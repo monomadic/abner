@@ -33,6 +33,8 @@ struct In {
     @location(5) p0: f32,
     @location(6) p1: f32,
     @location(7) pad: f32,
+    @location(8) clip_bounds: vec4<f32>,
+    @location(9) clip_radii: vec4<f32>,
 };
 
 struct Out {
@@ -50,6 +52,8 @@ struct Out {
     @location(8) @interpolate(flat) pad: f32,
     // Window position, logical px — mode 11 finds the plate under itself.
     @location(9) screen: vec2<f32>,
+    @location(10) @interpolate(flat) clip_bounds: vec4<f32>,
+    @location(11) @interpolate(flat) clip_radii: vec4<f32>,
 };
 
 @vertex
@@ -73,6 +77,8 @@ fn vs_main(@builtin(vertex_index) vi: u32, in: In) -> Out {
     out.border = in.uv;
     out.pad = in.pad;
     out.screen = p;
+    out.clip_bounds = in.clip_bounds;
+    out.clip_radii = in.clip_radii;
     return out;
 }
 
@@ -137,8 +143,7 @@ fn straight_video(c: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(c.rgb / max(c.a, 1e-5), c.a);
 }
 
-@fragment
-fn fs_main(in: Out) -> @location(0) vec4<f32> {
+fn shade(in: Out) -> vec4<f32> {
     // Sample unconditionally (uniform control flow), select after.
     let a = textureSample(tex_a, samp, in.uv);
     let b = textureSample(tex_b, samp, in.uv);
@@ -438,4 +443,17 @@ fn fs_main(in: Out) -> @location(0) vec4<f32> {
             return in.color;
         }
     }
+}
+
+@fragment
+fn fs_main(in: Out) -> @location(0) vec4<f32> {
+    let color = shade(in);
+    if in.clip_bounds.z <= 0.0 { return color; }
+    let half_size = in.clip_bounds.zw * 0.5;
+    let p = in.screen - in.clip_bounds.xy - half_size;
+    let top = select(in.clip_radii.x, in.clip_radii.y, p.x > 0.0);
+    let bottom = select(in.clip_radii.w, in.clip_radii.z, p.x > 0.0);
+    let radius = min(select(top, bottom, p.y > 0.0), min(half_size.x, half_size.y));
+    let coverage = cov(sd_round_box(p, half_size, radius));
+    return vec4<f32>(color.rgb, color.a * coverage);
 }

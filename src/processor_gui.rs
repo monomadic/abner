@@ -2,7 +2,7 @@
 //! No processor identity or implementation belongs in this module.
 mod picker;
 use picker::Picker;
-use crate::canvas::{Canvas, ButtonBar, TimelineAttachment};
+use crate::canvas::{BarAction, BarPosition, CanvasVideo, Canvas, ButtonBar, TimelineAttachment};
 use abner_processor_api::{VideoFrame, FramePixels, PixelFormat};
 use crate::{
     app::{
@@ -2702,8 +2702,8 @@ impl Panel {
     fn canvas_layout(&self, vp:(f32,f32)) -> Canvas {
         let x=self.left(vp);
         let width = Canvas::column_width(vp.0, x, self.right(vp));
-        Canvas::layout(RectPx{x,y:HEADER_H,w:width,h:(Self::bottom(vp)-HEADER_H).max(0.)},true,
-            Some(TimelineAttachment{x,width,transport_height:165.,lanes_height:0.})).bar_below()
+        Canvas::layout(RectPx{x,y:HEADER_H,w:width,h:(Self::bottom(vp)-HEADER_H).max(0.)}, Some(BarPosition::Below),
+            Some(TimelineAttachment{x,width,transport_height:165.,lanes_height:0.}))
     }
     pub(crate) fn viewer(&self, vp: (f32, f32)) -> RectPx { self.canvas_layout(vp).r }
     /// The part of the viewer the picture fits into: all of it, or below the
@@ -2731,8 +2731,8 @@ impl Panel {
         let available = self.shown().is_some();
         for (rendered, label) in [(false, "Source"), (true, "Rendered")] {
             let button = self.compare_half(vp, rendered);
-            ButtonBar::button(items, button, label,
-                self.show_rendered == rendered, hit(button, self.cursor.0, self.cursor.1), !available);
+            let style = if self.show_rendered == rendered { BarAction::Selected } else { BarAction::Neutral };
+            ButtonBar::action(items, button, style, label, hit(button, self.cursor.0, self.cursor.1), !available);
         }
     }
     fn progress_panel(&self, vp: (f32, f32)) -> RectPx {
@@ -4055,7 +4055,8 @@ impl Panel {
 
     /// `view` is the app's shared zoom/center, which the viewer's canvas
     /// applies exactly as the timeline's does.
-    pub fn draw(&self, items: &mut Vec<Item>, vp: (f32, f32), slot: usize, view: (f32, (f32, f32)), show_ui: bool) {
+    pub fn draw(&self, items: &mut Vec<Item>, vp: (f32, f32), slot: usize, view: (f32, (f32, f32)), show_ui: bool,
+        draw_video: impl FnOnce(&mut Vec<Item>, CanvasVideo)) {
         if !self.open {
             return;
         }
@@ -4096,24 +4097,10 @@ impl Panel {
             self.source
         };
         let board = self.canvas_layout(vp);
-        let top = Canvas::TOP_CORNERS;
-        board.ground_radii(items, top);
-        board.clip(items);
         let picture = Canvas::new(self.picture_area(vp)).picture((dims[0], dims[1]), view);
-        Canvas::lift(items, picture);
-        items.push(Item::Video {
-            a: source,
-            b: source,
-            r: picture,
-            uv: [0.0, 0.0, 1.0, 1.0],
-            mode: VideoMode::Tex,
-            p0: 0.0,
-            p1: 0.0,
-        });
-        board.recess_radii(items, top);
+        board.draw(items, true, |items| draw_video(items, CanvasVideo::source(source, picture)));
         items.push(Item::Clip(Some(r)));
         let header = board.button_bar.unwrap().r;
-        board.button_bar.unwrap().draw_below_canvas(items);
         let resolution = |dims: [u32; 2]| match dims {
             [3840, 2160] | [4096, 2160] => "4k".to_owned(),
             [7680, 4320] => "8k".to_owned(),
@@ -4799,7 +4786,7 @@ mod tests {
                     panel.show_rendered = rendered;
                     let zoom = panel.actual_zoom(vp, show_ui, scale).unwrap();
                     let mut items = Vec::new();
-                    panel.draw(&mut items, vp, 1, (zoom, (0.5, 0.5)), show_ui);
+                    panel.draw(&mut items, vp, 1, (zoom, (0.5, 0.5)), show_ui, |items, video| video.draw(items, true));
                     let picture = items.iter().find_map(|item| match item {
                         Item::Video { r, .. } => Some(r), _ => None,
                     }).unwrap();
@@ -4822,7 +4809,7 @@ mod tests {
         panel.source_dims = [720, 720];
         panel.source = 2;
         let mut items = Vec::new();
-        panel.draw(&mut items, (1920.0, 1080.0), 3, (1.0, (0.5, 0.5)), false);
+        panel.draw(&mut items, (1920.0, 1080.0), 3, (1.0, (0.5, 0.5)), false, |items, video| video.draw(items, true));
         assert_eq!(items.len(), 4);
         assert!(matches!(&items[1], Item::Rect(r) if r.r.x == 0.0 && r.r.y == 0.0 && r.r.h == 1080.0));
         assert!(matches!(&items[2], Item::Video { a: 2, r, .. } if r.y == 0.0 && r.h == 1080.0));
@@ -5395,7 +5382,7 @@ mod tests {
         assert_eq!(lifted.x, first.x + 15.0);
         assert_eq!(lifted.y, second.y + second.h - 11.0);
         let mut items = Vec::new();
-        p.draw(&mut items, vp, 0, (1.0, (0.5, 0.5)), true);
+        p.draw(&mut items, vp, 0, (1.0, (0.5, 0.5)), true, |items, video| video.draw(items, true));
         let label = items.iter().rev().find_map(|item| match item {
             Item::Text(t) if t.text == p.descriptors[0].name => Some(t),
             _ => None,
@@ -6404,7 +6391,7 @@ mod tests {
         p.time = 0.06;
         for show_ui in [true, false] {
             let mut items = vec![];
-            p.draw(&mut items, (1280.0, 720.0), 1, (1.0, (0.5, 0.5)), show_ui);
+            p.draw(&mut items, (1280.0, 720.0), 1, (1.0, (0.5, 0.5)), show_ui, |items, video| video.draw(items, true));
             assert!(items.iter().any(|i| matches!(i, Item::Video { a: 2, .. })));
         }
         p.key(Key::Tab);

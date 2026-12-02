@@ -8,7 +8,7 @@
 //! jump in time — the other stream was already decoding the same moment.
 
 use std::time::Instant;
-use crate::canvas::{Button, Canvas, ButtonBar, SourceBarAction, TimelineAttachment};
+use crate::canvas::{BarPosition, CanvasVideo, Button, Canvas, ButtonBar, BarAction, TimelineAttachment};
 
 use crate::cut::{Cut, Snap};
 use crate::player::Player;
@@ -3573,41 +3573,16 @@ impl App {
             crate::spatial::Owner::Plugin {id,key} => Some((id.clone(),key.clone(),self.crop.is_some())),
             _ => None,
         });
-        self.processors.draw(&mut items, vp, n, self.view(), self.show_ui);
+        self.processors.draw(&mut items, vp, n, self.view(), self.show_ui, |items, preview| {
+            if self.mask_mode { self.draw_processor_editor_video(items); }
+            else { preview.draw(items, true); }
+        });
         if self.processors.open && self.mask_mode && self.show_ui {
             let canvas = self.canvas();
-            let board = Canvas::new(canvas);
-            board.clip(&mut items);
-            board.ground(&mut items);
-            let picture = self.content_rect(self.active);
-            Canvas::lift(&mut items, picture);
-            items.push(Item::Video { a:self.active, b:self.active, r:picture, uv:[0.,0.,1.,1.], mode:VideoMode::Tex, p0:0., p1:0. });
-            self.build_mask_layer(&mut items);
-            if self.crop.is_none()
-                && let Some(region) = self.editor_processing_region() {
-                    let v = &self.videos[self.active];
-                    crate::processor_gui::draw_region_preview(&mut items,picture,[v.info.width as usize,v.info.height as usize],region);
-                }
             let inplace = self.inplace_mask();
-            if inplace {
-                // A ring and a line name what is being edited, where the
-                // picture is: nothing else about the page has changed.
-                items.push(Item::Rect(RectItem { radius: Canvas::RADIUS, border_w: 2., border_color: ACCENT, ..RectItem::new(canvas, [0.; 4]) }));
-                items.push(Item::Rect(RectItem { radius: 3., ..RectItem::new(RectPx { x: canvas.x + 14., y: canvas.y + 15., w: 6., h: 6. }, ACCENT) }));
-                ui_label(&mut items, canvas.x + 28., canvas.y + 18., 10., hex_color(0x9fd0ff),
-                    format!("EDITING MASK · {}", self.mask_owner_name().to_uppercase()), Align::Left, canvas.w - 40.);
-            } else {
-            let mode_label = if self.crop.is_some() { "Processing region mode" } else { "Mask mode" };
-            let label_y = (picture.y - 18.).max(canvas.y + 18.).min(canvas.y + canvas.h - 18.);
-            ui_label(&mut items,canvas.x+canvas.w/2.,label_y,13.,WORKSPACE_TEXT,mode_label,Align::Center,canvas.w-24.);
-            }
-            if !self.mask_status.is_empty() {
-                ui_label(&mut items,canvas.x+canvas.w/2.,canvas.y+canvas.h-if self.detection_range.is_some()||self.crop.is_some(){42.}else{16.},10.,WORKSPACE_TEXT,&self.mask_status,Align::Center,canvas.w-24.);
-            }
-            board.recess(&mut items);
             let bar = if inplace { self.processors.tool_bar(vp) } else { ButtonBar::at(canvas.x,HEADER_H,canvas.w) };
             items.push(Item::Clip(Some(bar.r)));
-            if inplace { bar.draw_below_canvas(&mut items); } else { bar.draw(&mut items); }
+            bar.draw(&mut items);
             let controls = self.embedded_editor_controls();
             for c in &controls {
                 if !contains(bar.r, c.r.x, c.r.y) { continue; }
@@ -4355,6 +4330,15 @@ impl App {
 
     }
 
+    fn view_buttons(&self, canvas: Canvas) -> impl Iterator<Item = Control> {
+        let modes = [(Mode::Overlay, "Single"), (Mode::SideBySide, "Side by side"),
+                (Mode::Delta, "Difference"), (Mode::Split, "Wipe"), (Mode::Checker, "Checker"),
+                (Mode::Blend, "Blend")];
+        modes.into_iter().enumerate().map(move |(i, (mode, label))| {
+            Control::new(canvas.view_button(i, modes.len()), label, self.mode == mode, Action::View(mode))
+        })
+    }
+
     fn header_controls(&self) -> Vec<Control> {
         let mut controls = self.mode_selector().controls();
         controls.push(Control::new(self.sidebar_toggle(), "", self.show_sources, Action::ToggleSources));
@@ -4386,19 +4370,12 @@ impl App {
             return out;
         }
         if !self.mask_mode {
-            let action = |x, w| RectPx { x, y: bar.r.y + 4., w, h: 22. };
+            let action = |x, w| bar.control(x, w);
             let x = bar.r.x + 12.;
             out.push(Control::new(action(x, 67.), "Crop", false, Action::LaunchEditor(true)));
             out.push(Control::new(action(x + 71., 69.), "Mask", false, Action::LaunchEditor(false)));
             out.push(Control::new(action(bar.r.x + bar.r.w - 111., 99.), "Save Copy", false, Action::CopySource));
-            let width = ((l.canvas.w - 24. - 5.) / 6.).clamp(1., 103.);
-            let left = l.canvas.x + (l.transport.w - (width * 6. + 5.)) / 2.;
-            for (i, (mode, label)) in [(Mode::Overlay, "Single"), (Mode::SideBySide, "Side by side"),
-                (Mode::Delta, "Difference"), (Mode::Split, "Wipe"), (Mode::Checker, "Checker"),
-                (Mode::Blend, "Blend")].into_iter().enumerate() {
-                let r = RectPx { x: left + i as f32 * (width + 1.), y: HEADER_H + 12., w: width, h: 21. };
-                out.push(Control::new(r, label, self.mode == mode, Action::View(mode)));
-            }
+            out.extend(self.view_buttons(l.surface));
             if matches!(self.mode, Mode::Delta | Mode::Checker | Mode::Blend) {
                 for (i, (label, up)) in [("−", false), ("+", true)].into_iter().enumerate() {
                     out.push(Control::new(action(x + 152. + 28. * i as f32, 24.), label, false, Action::Param(up)));
@@ -4760,52 +4737,56 @@ impl App {
         ("STREAM COPY", CUT_LAMP)
     }
 
+    fn draw_processor_editor_video(&self, items: &mut Vec<Item>) {
+        let canvas = self.canvas();
+        let picture = self.content_rect(self.active);
+        CanvasVideo::source(self.active, picture).draw(items, true);
+        self.build_mask_layer(items);
+        if self.crop.is_none()
+            && let Some(region) = self.editor_processing_region() {
+                let v = &self.videos[self.active];
+                crate::processor_gui::draw_region_preview(items,picture,[v.info.width as usize,v.info.height as usize],region);
+            }
+        if self.inplace_mask() {
+            // A ring and a line name what is being edited, where the
+            // picture is: nothing else about the page has changed.
+            items.push(Item::Rect(RectItem { radius: Canvas::RADIUS, border_w: 2., border_color: ACCENT, ..RectItem::new(canvas, [0.; 4]) }));
+            items.push(Item::Rect(RectItem { radius: 3., ..RectItem::new(RectPx { x: canvas.x + 14., y: canvas.y + 15., w: 6., h: 6. }, ACCENT) }));
+            ui_label(items, canvas.x + 28., canvas.y + 18., 10., hex_color(0x9fd0ff),
+                format!("EDITING MASK · {}", self.mask_owner_name().to_uppercase()), Align::Left, canvas.w - 40.);
+        } else {
+            let mode_label = if self.crop.is_some() { "Processing region mode" } else { "Mask mode" };
+            let label_y = (picture.y - 18.).max(canvas.y + 18.).min(canvas.y + canvas.h - 18.);
+            ui_label(items,canvas.x+canvas.w/2.,label_y,13.,WORKSPACE_TEXT,mode_label,Align::Center,canvas.w-24.);
+        }
+        if !self.mask_status.is_empty() {
+            ui_label(items,canvas.x+canvas.w/2.,canvas.y+canvas.h-if self.detection_range.is_some()||self.crop.is_some(){42.}else{16.},10.,WORKSPACE_TEXT,&self.mask_status,Align::Center,canvas.w-24.);
+        }
+    }
+
     fn draw_source_workspace(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
+        let board = self.workspace().surface;
+        board.draw(items, self.show_ui, |items| self.draw_workspace_video(items, board));
+        if self.show_ui {
+            if self.cut_mode { self.build_cut_hud(items, vp); }
+            else { self.build_hud(items, vp); }
+        }
+    }
+
+    fn draw_workspace_video(&self, items: &mut Vec<Item>, board: Canvas) {
         let n = self.videos.len();
         let a = self.active;
         let b = (a + 1) % n;
         let mode = if self.single() { Mode::Overlay } else { self.shown_mode() };
-        let canvas = self.workspace().canvas;
-        let board = Canvas::new(canvas);
-        // Timeline's picture meets the header on a rounded canvas, its bar below.
-        let corners = if self.cut_mode || self.workspace_mode() == 0 { Canvas::TOP_CORNERS } else { [0.0; 4] };
-        if self.show_ui {
-            board.ground_radii(items, corners);
-        }
-        board.clip(items);
-        // Keep the lifted picture attached to its zoomed bounds, while the
-        // recessed document edge stays attached to the canvas itself.
-        if self.show_ui {
-            if mode == Mode::SideBySide {
-                for i in 0..n { Canvas::lift(items, self.content_rect(i)); }
-            } else {
-                Canvas::lift(items, self.content_rect(a));
-            }
-        }
         match mode {
-            Mode::Overlay => items.push(Item::Video {
-                a,
-                b: a,
-                r: self.content_rect(a),
-                uv: self.image_uv(a),
-                mode: VideoMode::Tex,
-                p0: 0.0,
-                p1: 0.0,
-            }),
+            Mode::Overlay => CanvasVideo { uv: self.image_uv(a), ..CanvasVideo::source(a, self.content_rect(a)) }
+                .draw(items, self.show_ui),
             Mode::SideBySide => {
                 for i in 0..n {
                     let cell = self.video_cell(i);
                     items.push(Item::Clip(Some(cell)));
-                    let base = self.base_rect(i);
-                    items.push(Item::Video {
-                        a: i,
-                        b: i,
-                        r: Self::zoomed(base, self.zoom, self.center),
-                        uv: self.image_uv(i),
-                        mode: VideoMode::Tex,
-                        p0: 0.0,
-                        p1: 0.0,
-                    });
+                    CanvasVideo { uv: self.image_uv(i), ..CanvasVideo::source(i, self.content_rect(i)) }
+                        .draw(items, self.show_ui);
                 }
                 // The focused clip wears the rail's ring, on the part of
                 // its picture the cell shows. Shell hidden = picture only.
@@ -4831,7 +4812,7 @@ impl App {
                     Mode::Checker => (VideoMode::Checker, self.checker_px),
                     _ => (VideoMode::Blend, self.blend),
                 };
-                items.push(Item::Video {
+                CanvasVideo {
                     a,
                     b,
                     r,
@@ -4839,7 +4820,7 @@ impl App {
                     mode,
                     p0,
                     p1: self.gain,
-                });
+                }.draw(items, self.show_ui);
             }
         }
 
@@ -4848,18 +4829,30 @@ impl App {
             self.build_mask_layer(items);
         }
         if self.cut_mode && self.show_ui {
-            self.build_cut_chips(items);
+            self.build_cut_chips(items, board);
+        } else if self.show_ui && !self.mask_mode {
+            self.draw_view_buttons(items, board);
         }
-        if self.show_ui { board.recess_radii(items, corners); }
-        items.push(Item::Clip(None));
-        if self.show_ui {
-            if self.cut_mode {
-                self.build_cut_hud(items, vp);
-            } else {
-                self.build_hud(items, vp);
-            }
-        }
+    }
 
+    fn draw_view_buttons(&self, items: &mut Vec<Item>, canvas: Canvas) {
+        for control in self.view_buttons(canvas) {
+            let r = control.r;
+            let hovered = self.cursor_inside && contains(r, self.cursor.0, self.cursor.1);
+            let Action::View(mode) = control.action else { continue };
+            let first = mode == Mode::Overlay;
+            let last = mode == Mode::Blend;
+            let left = if first { 6. } else { 0. };
+            let right = if last { 6. } else { 0. };
+            if first {
+                let outer = RectPx { x: r.x - 1., y: r.y - 1., w: r.w * 6. + 7., h: r.h + 2. };
+                items.push(Item::Rect(RectItem { radius: 6., ..RectItem::new(outer, hex_color(0x363636)) }));
+            }
+            let rgb = if control.selected { 0x3c3c3c } else if hovered { 0x202020 } else { 0 };
+            items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(r.x,r.y,r.w,r.h))
+                .radii([left,right,right,left]).fill(hex_color(rgb))));
+            inspector_label(items, r.x+r.w/2., r.y+r.h/2., 12., hex_color(if control.selected { 0xf4f3ed } else { 0xaaaaaa }), control.label, Align::Center, r.w-4.);
+        }
     }
 
     fn build_hud(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
@@ -4871,9 +4864,6 @@ impl App {
             items.push(Item::Rect(RectItem::new(r, panel)));
         }
         let sources = self.workspace_mode() == 0;
-        if let Some(bar) = l.surface.button_bar {
-            if sources { bar.draw_below_canvas(items); } else { bar.draw(items); }
-        }
         for control in self.controls() {
             let hovered = contains(control.r, self.cursor.0, self.cursor.1) && self.cursor_inside;
             if matches!(control.action, Action::Tool(_) | Action::ToggleSources | Action::ToggleInspector | Action::ToggleDetail)
@@ -4885,29 +4875,15 @@ impl App {
                 || matches!(control.action, Action::Export) && self.crop_export.is_some();
             if sources {
                 let r = control.r;
-                if let Action::View(mode) = control.action {
-                    let first = mode == Mode::Overlay;
-                    let last = mode == Mode::Blend;
-                    let left = if first { 6. } else { 0. };
-                    let right = if last { 6. } else { 0. };
-                    if first {
-                        let outer = RectPx { x: r.x - 1., y: r.y - 1., w: r.w * 6. + 7., h: r.h + 2. };
-                        items.push(Item::Rect(RectItem { radius: 6., ..RectItem::new(outer, hex_color(0x363636)) }));
-                    }
-                    let rgb = if control.selected { 0x3c3c3c } else if hovered { 0x202020 } else { 0 };
-                    items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(r.x,r.y,r.w,r.h))
-                        .radii([left,right,right,left]).fill(hex_color(rgb))));
-                    inspector_label(items, r.x+r.w/2., r.y+r.h/2., 12., hex_color(if control.selected { 0xf4f3ed } else { 0xaaaaaa }), control.label, Align::Center, r.w-4.);
-                    continue;
-                }
+                if matches!(control.action, Action::View(_)) { continue; }
                 let action = match control.action {
-                    Action::LaunchEditor(true) => Some(SourceBarAction::Crop),
-                    Action::LaunchEditor(false) => Some(SourceBarAction::Mask),
-                    Action::CopySource => Some(SourceBarAction::SaveCopy),
+                    Action::LaunchEditor(true) => Some(BarAction::Crop),
+                    Action::LaunchEditor(false) => Some(BarAction::Mask),
+                    Action::CopySource => Some(BarAction::SaveCopy),
                     _ => None,
                 };
                 if let Some(action) = action {
-                    ButtonBar::source_action(items, r, action, &control.label, hovered, disabled);
+                    ButtonBar::action(items, r, action, &control.label, hovered, disabled);
                     continue;
                 }
                 if matches!(control.action, Action::Param(_)) { control.draw(items,hovered,disabled); continue; }
@@ -7026,26 +7002,17 @@ impl App {
 
     /// What the frame under the playhead is, on the footage: keyframe or
     /// not, its number, and the keyframes either side.
-    fn build_cut_chips(&self, items: &mut Vec<Item>) {
+    fn build_cut_chips(&self, items: &mut Vec<Item>, canvas: Canvas) {
         let Some(cut) = &self.cut else { return };
         let shown_time = self.split_preview.as_ref().filter(|p| p.shown).map_or(self.t, |p| p.shown_pts);
-        let canvas = self.workspace().canvas;
         let image = self.content_rect(self.active);
-        let x = (image.x - 9.0).max(canvas.x + 8.0);
-        let y = image.y.max(canvas.y) + 44.0;
-        if image.h < 100.0 { return; }
         if !cut.keys.is_empty() {
             let on = cut.on_key(shown_time, 1.0 / self.fps);
-            items.push(Item::Text(TextItem { valign: VAlign::Middle,
-                bg: Some(TextBg { radius: 4.0, pad_x: 11.0, pad_y: 3.0,
-                    ..TextBg::new(if on { hex_color(FRAME_KEY) } else { hex_color(CUT_BG) }) }),
-                ..TextItem::new(x + 11.0, y, 10.5, if on { hex_color(CUT_AMBER_INK) } else { hex_color(CUT_INK) },
-                    if on { "I · KEY" } else { "between keys" }) }));
+            canvas.ribbon(items, image, 0, if on { "I · KEY" } else { "between keys" },
+                hex_color(if on { FRAME_KEY } else { CUT_BG }), hex_color(if on { CUT_AMBER_INK } else { CUT_INK }));
         }
         if let Some((i, chapter)) = cut.chapters.iter().enumerate().rfind(|(_, c)| c.start <= shown_time + 1e-6) {
-            items.push(Item::Text(TextItem { valign: VAlign::Middle, max_width: Some((image.w - 30.0).max(0.0)),
-                bg: Some(TextBg { radius: 3.0, pad_x: 11.0, pad_y: 3.0, ..TextBg::new(hex_color(CUT_CHAPTER_TAG)) }),
-                ..TextItem::new(x + 11.0, y + 30.0, 10.5, hex_color(0xffffff), format!("{:02} {}", i+1, chapter.title)) }));
+            canvas.ribbon(items, image, 1, format!("{:02} {}", i+1, chapter.title), hex_color(CUT_CHAPTER_TAG), hex_color(0xffffff));
         }
     }
 
@@ -7105,11 +7072,11 @@ impl App {
         items.push(Item::Rect(RectItem::new(l.timeline, hex_color(CUT_TL))));
         items.push(Item::Rect(RectItem::new(RectPx { h: 1.0, ..l.timeline }, rule)));
 
-        if let Some(bar) = l.surface.button_bar { bar.draw_below_canvas(items); }
         // ---- Figma timeline header ----
         let controls = self.controls();
         for control in controls.iter().filter(|c|matches!(c.action,Action::LaunchEditor(_) | Action::CopySource)) {
-            ButtonBar::button(items, control.r, &control.label, control.selected,
+            let style = if matches!(control.action, Action::CopySource) { BarAction::SaveCopy } else { BarAction::Crop };
+            ButtonBar::action(items, control.r, style, &control.label,
                 self.cursor_inside && contains(control.r,self.cursor.0,self.cursor.1), self.control_dead(&control.action));
         }
 
@@ -8295,7 +8262,7 @@ impl Workspace {
             let side_in = (side_w * ease(side_slide)).round();
             let side = if side_in > 0.0 { side_w } else { 0.0 };
             let surface = Canvas::layout(RectPx { x:rail, y:HEADER_H, w:Canvas::column_width(w, rail, side_in), h:(h-CUT_STATUS_H-HEADER_H).max(0.) },
-                true, Some(TimelineAttachment { x:0.,width:w,transport_height:CUT_TOOLBAR_H,lanes_height:lanes })).bar_below();
+                Some(BarPosition::Below), Some(TimelineAttachment { x:0.,width:w,transport_height:CUT_TOOLBAR_H,lanes_height:lanes }));
             let attached = surface.timeline.unwrap();
             let transport_y = attached.transport.y;
             let top = (transport_y - CUT_HEADER_H).max(1.0);
@@ -8309,15 +8276,11 @@ impl Workspace {
                 timeline: attached.lanes,
             };
         }
-        let mut surface = Canvas::layout(RectPx { x:rail,y:if visible {HEADER_H}else{0.},w:(w-rail).max(1.),h:if visible {(h-HEADER_H-STATUS_H).max(0.)}else{h} },
-            visible, visible.then_some(TimelineAttachment { x:rail,width:w-rail,transport_height:TRANSPORT_H,lanes_height:0. }));
-        if visible && sources {
-            surface = surface.bar_below();
-            let bar = surface.button_bar.as_mut().unwrap();
-            surface.r.w = Canvas::column_width(w, rail, 0.);
-            surface.r.h += bar.r.h - 30.;
-            bar.r = RectPx { y: surface.r.y + surface.r.h, w: surface.r.w, h: 30., ..bar.r };
-        }
+        let width = if visible && sources { Canvas::column_width(w, rail, 0.) } else { (w - rail).max(1.) };
+        let bounds = RectPx { x: rail, y: if visible { HEADER_H } else { 0. }, w: width,
+            h: if visible { (h - HEADER_H - STATUS_H).max(0.) } else { h } };
+        let surface = Canvas::layout(bounds, visible.then_some(if sources { BarPosition::Below } else { BarPosition::Above }),
+            visible.then_some(TimelineAttachment { x:rail,width:w-rail,transport_height:TRANSPORT_H,lanes_height:0. }));
         let canvas = surface.r;
         // The shorter Sources inspector extends down to the workspace footer.
         let (grip, inspector) = Self::detail(ox, panel, h, list_y, h - STATUS_H - if sources { 0. } else { RAIL_ACTIONS_H }, detail_slide, sources);
@@ -10404,29 +10367,21 @@ mod tests {
     #[test]
     fn canvas_bar_metrics_match_across_all_pages() {
         for vp in [(720.,480.),(1280.,800.),(1920.,1080.)] {
-            let sources=Workspace::new(vp,true,false,false,0.,1.,1.,1.,None);
-            let timeline=Workspace::new(vp,true,true,false,0.,1.,1.,1.,None);
-            let export=crate::export_page::Layout::new(vp, false);
-            let process=crate::processor_gui::Panel::default().viewer(vp);
-            assert_eq!(sources.canvas.y,HEADER_H+ButtonBar::HEIGHT);
-            assert_eq!(export.video.y,HEADER_H);
-            let export_bar = export.canvas.button_bar.unwrap().r;
-            assert_eq!((export_bar.y, export_bar.h), (export.video.y + export.video.h, ButtonBar::HEIGHT));
-            assert_eq!(export_bar.y + export_bar.h, export.transport.y);
-            // Process and Timeline keep the same bar under the picture, which meets the header.
-            assert_eq!(process.y,HEADER_H);
-            assert_eq!(timeline.canvas.y,HEADER_H);
-            let under=timeline.surface.button_bar.unwrap().r;
-            assert_eq!((under.y,under.h),(timeline.canvas.y+timeline.canvas.h,ButtonBar::HEIGHT));
-            assert_eq!(under.y+under.h,timeline.transport.y);
-            {
-                let bar = sources.surface.button_bar.unwrap();
-                assert_eq!(bar.r.h,ButtonBar::HEIGHT);
-                let control=bar.control(bar.content().x,60.);
-                assert_eq!(control.y,HEADER_H+ButtonBar::PADDING_Y);
-                assert_eq!(control.h,ButtonBar::HEIGHT-2.*ButtonBar::PADDING_Y);
-                assert_eq!(bar.row(3,100.)[0].y,control.y);
-                assert_eq!(bar.row(3,100.)[0].h,control.h);
+            let sources = Workspace::new(vp, true, false, true, 0., 1., 1., 1., None);
+            let timeline = Workspace::new(vp, true, true, false, 0., 1., 1., 1., None);
+            let export = crate::export_page::Layout::new(vp, false);
+            let process = crate::processor_gui::Panel::default();
+            for (picture, bar) in [
+                (sources.canvas, sources.surface.button_bar.unwrap()),
+                (timeline.canvas, timeline.surface.button_bar.unwrap()),
+                (export.video, export.canvas.button_bar.unwrap()),
+                (process.viewer(vp), process.tool_bar(vp)),
+            ] {
+                assert_eq!(picture.y, HEADER_H);
+                assert_eq!((bar.r.x, bar.r.y, bar.r.w, bar.r.h),
+                    (picture.x, picture.y + picture.h, picture.w, 30.));
+                let button = bar.trailing(60.);
+                assert_eq!((button.y, button.h), (bar.r.y + 4., 22.));
             }
         }
     }
