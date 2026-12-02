@@ -2842,6 +2842,13 @@ impl App {
             }
             return;
         }
+        if self.show_ui && (self.processors.open || self.export_page.open) {
+            let viewport = self.page_viewport();
+            if !viewport.panel_visible() && contains(viewport.compact_button(), x, y) {
+                self.sidebar_visible = true;
+                return;
+            }
+        }
         if self.source_resize_hit(x, y) {
             let panel = self.workspace().panel;
             self.source_resize = Some((panel - x, panel));
@@ -3668,6 +3675,16 @@ impl App {
         }
         if self.show_ui {
             items.push(Item::Clip(None));
+            if self.processors.open || self.export_page.open {
+                let viewport = self.page_viewport();
+                if !viewport.panel_visible() {
+                    items.push(Item::Rect(RectItem::new(RectPx { x: 0., y: HEADER_H, w: viewport.sidebar_width,
+                        h: vp.1 - HEADER_H - STATUS_H }, WORKSPACE_PANEL)));
+                    let button = viewport.compact_button();
+                    draw_sidebar_toggle(&mut items, button, false, false,
+                        self.cursor_inside && contains(button, self.cursor.0, self.cursor.1));
+                }
+            }
             self.build_header(&mut items);
             if !self.export_page.open {
                 if !self.processors.open { self.build_status_line(&mut items, vp); }
@@ -3709,7 +3726,7 @@ impl App {
     /// Shared layout for drawing and hit testing; the image transform is always
     /// relative to this canvas, including in mask/crop and side-by-side modes.
     fn page_viewport(&self) -> PageViewport {
-        PageViewport::new(self.vp, self.sidebar_visible)
+        PageViewport::sliding(self.vp, self.source_width.unwrap_or(SOURCES_DEFAULT_W).max(SOURCES_DEFAULT_W), self.rail_slide)
     }
 
     fn workspace(&self) -> Workspace {
@@ -8110,10 +8127,9 @@ impl Workspace {
         // a half-open rail is the right-hand part of a whole one.
         let full = source_width.unwrap_or(SOURCES_DEFAULT_W).clamp(RAIL_MIN_W, (w * 0.45).clamp(180.0, 480.0));
         let panel = if !visible || slide <= 0.0 { 0.0 } else { full };
-        let ease = |t: f32| { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
         // Hidden, the rail is still the mini strip: the toggle and one
         // keycap per clip, so the sources stay one click away.
-        let rail = if !visible { 0.0 } else { (RAIL_MINI_W + (full - RAIL_MINI_W) * ease(slide)).round() };
+        let rail = if !visible { 0.0 } else { sliding_rail_width(full, slide) };
         let mini = visible && panel <= 0.0;
         let ox = rail - panel;
         let list_y = HEADER_H + RAIL_HEAD_H + 10.0;
@@ -8130,7 +8146,7 @@ impl Workspace {
             // The inspector keeps its width and slides past the right edge;
             // `side_in` is the part still inside, which the canvas reclaims.
             let side_w = if w >= CUT_COLUMNS_MIN_W { CUT_SIDE_W } else { 0.0 };
-            let side_in = (side_w * ease(side_slide)).round();
+            let side_in = (side_w * slide_ease(side_slide)).round();
             let side = if side_in > 0.0 { side_w } else { 0.0 };
             let surface = Canvas::layout(RectPx { x:rail, y:HEADER_H, w:Canvas::column_width(w, rail, side_in), h:(h-CUT_STATUS_H-HEADER_H).max(0.) },
                 Some(BarPosition::Below), Some(TimelineAttachment { x:0.,width:w,transport_height:CUT_TOOLBAR_H,lanes_height:lanes }));
@@ -8174,8 +8190,7 @@ impl Workspace {
         let (height, grip_height) = if sources { (146., 10.) } else { (RAIL_INSPECTOR_H, RAIL_GRIP_H) };
         let needed = SOURCE_H + RAIL_FOOTER_H + grip_height + height;
         if panel < SOURCE_COMPACT_W || h < 800.0 || bottom - list_y < needed { return (none, none); }
-        let ease = |t: f32| { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
-        let shown = (height * ease(detail_slide)).round();
+        let shown = (height * slide_ease(detail_slide)).round();
         let inspector = RectPx { x: ox, y: bottom - shown, w: panel, h: shown };
         let grip = RectPx { x: ox, y: inspector.y - grip_height, w: panel, h: grip_height };
         (grip, inspector)
@@ -8290,6 +8305,12 @@ pub(crate) fn footer_bar(items: &mut Vec<Item>, vp: (f32, f32), title: &str, col
     ui_label(items, 16., r.y + r.h / 2., 10., color, title, Align::Left, 70.);
 }
 
+pub(crate) const SECTION_HEAD_H: f32 = 32.;
+
+pub(crate) fn sidebar_section_body(section: RectPx) -> RectPx {
+    RectPx { y: section.y + SECTION_HEAD_H, h: (section.h - SECTION_HEAD_H).max(0.), ..section }
+}
+
 pub(crate) fn sidebar_heading(items: &mut Vec<Item>, x: f32, cy: f32, width: f32, title: &str, count: Option<usize>) {
     let mut title_width = width;
     if let Some(count) = count {
@@ -8308,18 +8329,43 @@ pub(crate) fn sidebar_heading(items: &mut Vec<Item>, x: f32, cy: f32, width: f32
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PageViewport {
     pub size: (f32, f32),
+    /// Canvas inset, including the compact strip exposed during the slide.
     pub sidebar_width: f32,
+    pub panel_width: f32,
+    pub panel_x: f32,
 }
 
 impl PageViewport {
+    #[cfg(test)]
     pub fn new(size: (f32, f32), sidebar_visible: bool) -> Self {
-        Self { size, sidebar_width: if sidebar_visible { rail_full_width(size.0) } else { 0. } }
+        Self::sliding(size, SOURCES_DEFAULT_W, if sidebar_visible { 1. } else { 0. })
+    }
+
+    fn sliding(size: (f32, f32), width: f32, slide: f32) -> Self {
+        let panel_width = width.min((size.0 * 0.45).clamp(SOURCES_DEFAULT_W, 480.));
+        let sidebar_width = sliding_rail_width(panel_width, slide);
+        Self {
+            size, panel_width, sidebar_width,
+            panel_x: if slide > 0. { sidebar_width - panel_width } else { -panel_width },
+        }
+    }
+
+    pub fn panel_visible(self) -> bool { self.panel_x + self.panel_width > 0. }
+
+    fn compact_button(self) -> RectPx {
+        RectPx { x: 7., y: HEADER_H + 7., w: 30., h: 30. }
     }
 }
 
-pub(crate) fn rail_full_width(w: f32) -> f32 {
-    if w < 900.0 { 210.0_f32.min(w * 0.3) } else { 280.0 }
+fn sliding_rail_width(panel: f32, slide: f32) -> f32 {
+    (RAIL_MINI_W + (panel - RAIL_MINI_W) * slide_ease(slide)).round()
 }
+
+fn slide_ease(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
 /// The rail's white keycap: a 24px disc with the slot number in black.
 pub(crate) fn draw_keycap(items: &mut Vec<Item>, cap: RectPx, n: usize, fill: [f32; 4]) {
     items.push(Item::Rect(RectItem { radius: cap.h / 2.0, ..RectItem::new(cap, fill) }));
@@ -9764,12 +9810,19 @@ mod tests {
             app.mouse_down(tab.r.x + 10., tab.r.y + 10.);
             app.mouse_up();
             assert_eq!(app.workspace_mode(), page);
-            let toggle = app.sidebar_toggle();
             let open = app.canvas();
+            assert_eq!(app.page_viewport().sidebar_width, SOURCES_DEFAULT_W);
             for shown in [false, true] {
+                let toggle = if shown { app.page_viewport().compact_button() } else { app.sidebar_toggle() };
                 app.mouse_down(toggle.x + 8., toggle.y + 8.);
                 app.mouse_up();
+                app.tick(RAIL_SLIDE_S / 2., vp, 1.);
+                let moving = app.page_viewport();
+                assert!(moving.sidebar_width > RAIL_MINI_W && moving.sidebar_width < SOURCES_DEFAULT_W);
+                assert!(moving.panel_x < 0. && moving.panel_visible());
+                assert_eq!(moving.panel_width, SOURCES_DEFAULT_W);
                 let frame = app.tick(0.25, vp, 1.);
+                assert_eq!(app.page_viewport().sidebar_width, if shown { SOURCES_DEFAULT_W } else { RAIL_MINI_W });
                 let canvas = app.canvas();
                 assert_eq!(canvas.w > open.w, !shown);
                 if page == WorkspacePage::Export { continue; } // Export also draws a source thumbnail.

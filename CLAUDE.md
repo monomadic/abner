@@ -196,7 +196,7 @@ from one to the other, keeping its number.
   ends in an **Export** button (`footer_export`, `Action::Export` → `App::export`, the
   File > Export path; dead when `can_export()` is false), drawn like cut mode's
   Split / Join / Delete / Save / Render footer buttons (`draw_cut_footer_button`); the Process
-  page paints it after its own footer (`draw_footer_end`). The rail opens at 180px (`SOURCES_DEFAULT_W`, the narrowest Overlay-stage width; it was 280 until 2026-11-18, and the Process and Export side columns still use `rail_full_width`, 280 / 210 below 900px wide), the minimum window is 720×480, and
+  page paints it after its own footer (`draw_footer_end`). The rail opens at 180px (`SOURCES_DEFAULT_W`, the narrowest Overlay-stage width), the minimum window is 720×480, and
   the rail's focused inspector exists only when the rail has room for one source
   card + footer + grip + inspector above its end (`Workspace::detail`) — the list
   never shrinks below a card, and cut mode's rail ends at the transport, so a
@@ -223,7 +223,7 @@ from one to the other, keeping its number.
   restored for the next open), and a click on the mini strip's FOCUSED keycap reopens it. The shared header keeps the left sidebar toggle at
   x=78 (14 in fullscreen), with the tabs immediately after it. Sources and Timeline
   share source cards, a count badge, the focused inspector, and the collapsed 44px
-  keycap strip. Process and Export collapse their own left columns completely.
+  keycap strip. Process and Export use the same slide timing and default width. Their compact strip reopens the panel.
   The visibility choice follows the user across tabs. In Timeline a click on a card
   selects the clip for editing. In the mini strip (40px pitch),
   `SourceRailLayout` supplies visible rows and card rectangles for both drawing and input, so
