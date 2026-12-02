@@ -1,6 +1,6 @@
 //! Minimal export workspace. Workers publish a bounded latest-frame mailbox; no GUI waits for rendering.
 use crate::app::PageViewport;
-use crate::canvas::{BarAction, BarPosition, CanvasVideo, Canvas, ButtonBar, TimelineAttachment};
+use crate::canvas::{BarAction, BarPosition, CanvasVideo, Canvas, ButtonBar, PreviewButton, PreviewTransport, TimelineAttachment};
 use crate::{
     app::{Key, hex_color},
     player::Rgba,
@@ -1001,10 +1001,16 @@ impl Page {
         actions.push(self.control(l.footer_export(), "Run Export", false, Action::Export));
         let cy = l.seek.y - 48.;
         let center = l.transport.x + (l.transport.w / 2.).min(l.transport.w - 270.);
-        for (offset, width, label, action) in [(-93.,34.,"Previous keyframe",Action::Keyframe(false)),
-            (-55.,34.,"Previous frame",Action::Step(false)),(-17.,34.,"Play / pause",Action::Play),
-            (21.,34.,"Next frame",Action::Step(true)),(59.,34.,"Next keyframe",Action::Keyframe(true))] {
-            actions.push(self.control(RectPx{x:center+offset,y:cy,w:width,h:34.},label,false,action));
+        let transport = PreviewTransport { x: center - PreviewTransport::WIDTH / 2., y: cy, width: PreviewTransport::WIDTH };
+        for (button, rect) in transport.buttons() {
+            let (label, action) = match button {
+                PreviewButton::Previous => ("Previous keyframe", Action::Keyframe(false)),
+                PreviewButton::StepBack => ("Previous frame", Action::Step(false)),
+                PreviewButton::PlayPause => ("Play / pause", Action::Play),
+                PreviewButton::StepForward => ("Next frame", Action::Step(true)),
+                PreviewButton::Next => ("Next keyframe", Action::Keyframe(true)),
+            };
+            actions.push(self.control(rect, label, false, action));
         }
         actions.push(self.control(RectPx{x:l.transport.x+l.transport.w-176.,y:cy,w:154.,h:34.},"Follow latest frame",self.following,Action::Follow));
         let card = l.job_card();

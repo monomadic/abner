@@ -3,7 +3,7 @@
 mod picker;
 use crate::app::PageViewport;
 use picker::Picker;
-use crate::canvas::{BarAction, BarPosition, CanvasVideo, Canvas, ButtonBar, TimelineAttachment};
+use crate::canvas::{BarAction, BarPosition, CanvasVideo, Canvas, ButtonBar, PreviewButton, PreviewTransport, TimelineAttachment};
 use abner_processor_api::{VideoFrame, FramePixels, PixelFormat};
 use crate::{
     app::{
@@ -2784,19 +2784,16 @@ impl Panel {
     }
     pub(crate) fn timeline(&self, viewport: PageViewport) -> RectPx {
         let vp = viewport.size;
-        let last = self.transport(viewport, 4);
-        let x = last.x + last.w + 16.0;
-        RectPx { x, y: self.transport_y(viewport) + 1.0,
+        let transport = self.transport(viewport);
+        let x = transport.x + transport.width + 16.;
+        RectPx { x, y: transport.y + 3.,
             w: (vp.0 - self.right(vp) - 16.0 - x).max(1.0), h: 28.0 }
     }
-    fn transport_y(&self, viewport: PageViewport) -> f32 {
-        self.canvas_layout(viewport).timeline.unwrap().transport.y + 20.0
-    }
-    /// The Timeline's transport spacing: 24px glyph buttons on a 31px
-    /// pitch, 36px either side of the 34px play disc.
-    fn transport(&self, viewport: PageViewport, i: usize) -> RectPx {
-        let (x, w) = [(0.0, 24.0), (31.0, 24.0), (62.0, 34.0), (103.0, 24.0), (134.0, 24.0)][i];
-        RectPx { x: viewport.sidebar_width + 16.0 + x, y: self.transport_y(viewport), w, h: 30.0 }
+    fn transport(&self, viewport: PageViewport) -> PreviewTransport {
+        let attachment = self.canvas_layout(viewport).timeline.unwrap().transport;
+        // Reserve the three 16-point margins and a usable seek track between open sidebars.
+        let width = (attachment.w - 48. - 40.).min(PreviewTransport::WIDTH);
+        PreviewTransport { x: attachment.x + 16., y: attachment.y + 18., width }
     }
     fn settings_switch(vp: (f32, f32)) -> RectPx {
         RectPx { x: vp.0 - 78.0, y: HEADER_H + 20.0, w: 61.0, h: 27.0 }
@@ -3465,14 +3462,14 @@ impl Panel {
             }
             return true;
         }
-        for i in 0..5 {
-            if hit(self.transport(viewport, i), x, y) {
-                match i {
-                    0 => self.jump(false),
-                    1 => self.step(-1),
-                    2 => self.toggle_play = true,
-                    3 => self.step(1),
-                    _ => self.jump(true),
+        for (button, rect) in self.transport(viewport).buttons() {
+            if hit(rect, x, y) {
+                match button {
+                    PreviewButton::Previous => self.jump(false),
+                    PreviewButton::StepBack => self.step(-1),
+                    PreviewButton::PlayPause => self.toggle_play = true,
+                    PreviewButton::StepForward => self.step(1),
+                    PreviewButton::Next => self.jump(true),
                 }
                 return true;
             }
@@ -4486,42 +4483,48 @@ impl Panel {
         }
     }
     fn draw_transport(&self, items: &mut Vec<Item>, viewport: PageViewport) {
-        const NAMES: [&str; 5] = ["Prev rendered", "Frame back", "Play", "Frame on", "Next rendered"];
-        for (i, name) in NAMES.iter().enumerate() {
-            let b = self.transport(viewport, i);
+        let transport = self.transport(viewport);
+        for (button, b) in transport.buttons() {
             // Bare glyphs, as the reference draws them: no box, the hover
             // lifts the ink to white and names the control beneath.
             let hover = hit(b, self.cursor.0, self.cursor.1);
-            let ink = if i == 2 { FRAME_INK } else if hover { hex_color(0xffffff) } else { WORKSPACE_DIM };
-            if i == 2 {
+            let ink = if button == PreviewButton::PlayPause { FRAME_INK } else if hover { hex_color(0xffffff) } else { WORKSPACE_DIM };
+            if button == PreviewButton::PlayPause {
                 let d = b.w.min(32.0);
                 let circle = RectPx { x: b.x + (b.w - d) / 2.0, y: b.y + (b.h - d) / 2.0, w: d, h: d };
                 items.push(Item::Rect(RectItem { radius: 16.0, ..RectItem::new(circle, ACCENT) }));
             }
             let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
-            match i {
-                0 => draw_icon(items, Icon::KeyBack, cx, cy, ink),
-                1 => draw_icon(items, Icon::StepBack, cx, cy, ink),
-                2 if self.playback => {
+            match button {
+                PreviewButton::Previous => draw_icon(items, Icon::KeyBack, cx, cy, ink),
+                PreviewButton::StepBack => draw_icon(items, Icon::StepBack, cx, cy, ink),
+                PreviewButton::PlayPause if self.playback => {
                     for x in [-5.0, 1.5] {
                         items.push(Item::Rect(RectItem { radius: 0.75,
                             ..RectItem::new(RectPx { x: cx + x, y: cy - 6.0, w: 3.5, h: 12.0 }, ink) }));
                     }
                 }
-                2 => items.push(Item::Triangle {
+                PreviewButton::PlayPause => items.push(Item::Triangle {
                     r: RectPx { x: cx - 4.0, y: cy - 6.5, w: 10.0, h: 13.0 },
                     color: ink,
                     left: false,
                     radius: 0.75,
                 }),
-                3 => draw_icon(items, Icon::StepFwd, cx, cy, ink),
-                _ => draw_icon(items, Icon::KeyFwd, cx, cy, ink),
+                PreviewButton::StepForward => draw_icon(items, Icon::StepFwd, cx, cy, ink),
+                PreviewButton::Next => draw_icon(items, Icon::KeyFwd, cx, cy, ink),
             }
             if hover {
-                let name = if i == 2 && self.playback { "Pause" } else { name };
+                let name = match button {
+                    PreviewButton::Previous => "Prev rendered",
+                    PreviewButton::StepBack => "Frame back",
+                    PreviewButton::PlayPause if self.playback => "Pause",
+                    PreviewButton::PlayPause => "Play",
+                    PreviewButton::StepForward => "Frame on",
+                    PreviewButton::Next => "Next rendered",
+                };
                 // Under the row from its left edge: the buttons sit too close
                 // to the time readout for a label centred on each.
-                let x = self.transport(viewport, 0).x;
+                let x = transport.x;
                 ui_label(items, x, b.y + b.h + 9.0, 10.0, WORKSPACE_DIM, name, Align::Left,
                     (self.timeline(viewport).x - x - 10.0).max(1.0));
             }
@@ -6773,20 +6776,35 @@ mod tests {
                 assert_eq!(button.h,bar.content().h);
                 assert!(button.x>=bar.content().x && button.x+button.w<=bar.content().x+bar.content().w);
             }
-            assert!(canvas.y + canvas.h < p.transport_y(viewport));
-            let first = p.transport(viewport, 0);
-            let last = p.transport(viewport, 4);
+            assert!(canvas.y + canvas.h < p.transport(viewport).y);
+            let row = p.transport(viewport);
+            let first = row.buttons().next().unwrap().1;
+            let last = row.buttons().last().unwrap().1;
             let track = p.timeline(viewport);
             let info = p.progress_panel(viewport);
             assert!(first.x >= canvas.x);
             assert!(last.x + last.w < track.x);
-            assert!((track.y - first.y).abs() <= 1.0);
+            assert_eq!(track.y + track.h / 2., first.y + first.h / 2.);
             assert!(track.w >= 100.0);
             assert!(track.x + track.w <= canvas.x + canvas.w);
             assert!(track.y + 37.0 < info.y);
             assert!(info.y + info.h < Panel::bottom(vp));
         }
     }
+    #[test]
+    fn preview_buttons_leave_room_to_seek_between_wide_sidebars() {
+        let p = populated(registry());
+        let viewport = PageViewport {
+            sidebar_width: 324., panel_width: 324., ..PageViewport::new((720., 480.), true)
+        };
+        let row = p.transport(viewport);
+        let track = p.timeline(viewport);
+        for (_, rect) in row.buttons() {
+            assert!(rect.w >= 16. && rect.x + rect.w < track.x);
+        }
+        assert!(track.w >= 40.);
+    }
+
     #[test]
     fn custom_presets_save_reload_update_delete_and_keep_builtins() {
         let root=std::env::temp_dir().join(format!("abner-preset-panel-{}",std::process::id()));
