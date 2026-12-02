@@ -439,6 +439,8 @@ impl TextItem {
 pub enum Item {
     /// Scissor subsequent items to this logical rectangle; None restores the surface.
     Clip(Option<RectPx>),
+    /// Outer canvas clip, independent of rectangular cell and overlay scissors.
+    RoundedClip(Option<(RectPx, [f32; 4])>),
     Rect(RectItem),
     /// A shape drawn by figleaf with Figma's meaning for strokes, shadows
     /// and clips. Logical px like everything else, painted in list order.
@@ -558,6 +560,14 @@ struct Instance {
     p0: f32,
     p1: f32,
     pad: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct ClippedInstance {
+    quad: Instance,
+    bounds: [f32; 4],
+    radii: [f32; 4],
 }
 
 struct VideoTex {
@@ -754,7 +764,7 @@ impl Gpu {
             immediate_size: 0,
         });
         let instance_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Instance>() as u64,
+            array_stride: std::mem::size_of::<ClippedInstance>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![
                 0 => Float32x2,
@@ -765,6 +775,8 @@ impl Gpu {
                 5 => Float32,
                 6 => Float32,
                 7 => Float32,
+                8 => Float32x4,
+                9 => Float32x4,
             ],
         };
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1077,7 +1089,7 @@ impl Gpu {
     fn make_instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("instances"),
-            size: (std::mem::size_of::<Instance>() * capacity) as u64,
+            size: (std::mem::size_of::<ClippedInstance>() * capacity) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
@@ -1320,25 +1332,8 @@ impl Gpu {
         }
 
         // Build instances + draw batches (bind-group key per range).
-        let mut data: Vec<Instance> = Vec::new();
+        let mut data: Vec<ClippedInstance> = Vec::new();
         let mut batches: Vec<DrawBatch> = Vec::new();
-        let push = |data: &mut Vec<Instance>,
-                        batches: &mut Vec<DrawBatch>,
-                        clip: Option<[u32; 4]>,
-                        key: Option<(usize, usize)>,
-                        inst: Instance| {
-            let idx = data.len() as u32;
-            data.push(inst);
-            // A figleaf marker (see `FIGLEAF`) has no bind group to inherit.
-            let key = key.unwrap_or_else(|| {
-                batches.iter().rev().find(|b| b.0.0 != FIGLEAF).map(|b| b.0).unwrap_or((0, 0))
-            });
-            match batches.last_mut() {
-                Some((k, c, range)) if *k == key && *c == clip => range.end = idx + 1,
-                _ => batches.push((key, clip, idx..idx + 1)),
-            }
-        };
-
         let scale = self.scale;
         // Mode 0 carries the border colour in the uv slot (see shader.wgsl).
         let rect_inst = |ri: &RectItem| Instance {
@@ -1363,11 +1358,30 @@ impl Gpu {
         let mut shapes = std::mem::take(&mut self.shapes);
         shapes.clear();
         let mut plate_rect = [0.0, 0.0, 1.0, 1.0];
+        let mut rounded_clip: Option<(RectPx, [f32; 4])> = None;
         for item in paint_order(&desc.items) {
+            let (bounds, radii) = rounded_clip.map_or(([0.; 4], [0.; 4]), |(r, radii)| ([r.x, r.y, r.w, r.h], radii));
+            let push = |data: &mut Vec<ClippedInstance>,
+                            batches: &mut Vec<DrawBatch>,
+                            clip: Option<[u32; 4]>,
+                            key: Option<(usize, usize)>,
+                            inst: Instance| {
+                let idx = data.len() as u32;
+                data.push(ClippedInstance { quad: inst, bounds, radii });
+                // A figleaf marker (see `FIGLEAF`) has no bind group to inherit.
+                let key = key.unwrap_or_else(|| {
+                    batches.iter().rev().find(|b| b.0.0 != FIGLEAF).map(|b| b.0).unwrap_or((0, 0))
+                });
+                match batches.last_mut() {
+                    Some((k, c, range)) if *k == key && *c == clip => range.end = idx + 1,
+                    _ => batches.push((key, clip, idx..idx + 1)),
+                }
+            };
             if let Item::Plate { r, .. } = item {
                 plate_rect = [r.x, r.y, r.w, r.h];
             }
             match item {
+                Item::RoundedClip(region) => rounded_clip = *region,
                 Item::Clip(rect) => {
                     clip = rect.map(|r| scissor(r, scale, self.config.width, self.config.height));
                 }
@@ -1375,11 +1389,28 @@ impl Gpu {
                 // Combine adjacent Figleaf items without crossing native items or clips.
                 Item::Shape(shape) => {
                     push_figleaf_batch(&mut batches, clip, shapes.items().len());
-                    shapes.shape(shape.clone());
+                    let mut value = shape.clone();
+                    if let Some((r, radii)) = rounded_clip {
+                        let rect = figleaf::Rect::new(r.x, r.y, r.w, r.h);
+                        if value.clip.is_none() {
+                            // Figleaf's frame outline clips even a full-window shadow analytically.
+                            value.clip_transform = figleaf::Transform::IDENTITY;
+                            value.clip = Some(figleaf::paint::Outline { rect, radii, radii_y: radii });
+                        } else {
+                            value.clips.push(figleaf::Clip::rounded_rect(rect, radii));
+                        }
+                    }
+                    shapes.shape(value);
                 }
                 Item::Label(text) => {
                     push_figleaf_batch(&mut batches, clip, shapes.items().len());
-                    shapes.text(text.clone());
+                    let mut value = text.clone();
+                    if let Some((r, radii)) = rounded_clip {
+                        // Limit coverage work to the label's box.
+                        value.clips.push(figleaf::Clip::rect(value.transform.bounds(value.rect)));
+                        value.clips.push(figleaf::Clip::rounded_rect(figleaf::Rect::new(r.x, r.y, r.w, r.h), radii));
+                    }
+                    shapes.text(value);
                 }
                 Item::Shadow { r, inner, blur, alpha } => {
                     let spread = if *inner { 0.0 } else { blur * 1.5 };

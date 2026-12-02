@@ -1,14 +1,15 @@
 //! Shared video surface and its optional top and bottom attachments.
 //! Pages own media/actions; this module owns geometry and figleaf painting.
-use crate::render::{Item, RectPx};
+use crate::render::{Item, RectPx, TextBg, TextItem, VAlign, VideoMode};
 use figleaf::{Rect, Shadow, Shape, hex as hex_color};
 
 #[derive(Clone, Copy)]
 pub(crate) struct ButtonBar {
+    position: BarPosition,
     pub r: RectPx,
 }
 
-pub(crate) enum SourceBarAction { Crop, Mask, SaveCopy }
+pub(crate) enum BarAction { Crop, Mask, SaveCopy, Neutral, Selected, Primary }
 
 enum ButtonStyle {
     Standard,
@@ -30,6 +31,35 @@ pub(crate) struct TimelineLayout {
     pub lanes: RectPx,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum BarPosition { Above, Below }
+
+/// A video quad on the canvas, including its comparison shader inputs.
+pub(crate) struct CanvasVideo {
+    pub r: RectPx,
+    pub a: usize,
+    pub b: usize,
+    pub uv: [f32; 4],
+    pub mode: VideoMode,
+    pub p0: f32,
+    pub p1: f32,
+}
+
+impl CanvasVideo {
+    pub fn source(slot: usize, r: RectPx) -> Self {
+        Self { r, a: slot, b: slot, uv: [0., 0., 1., 1.], mode: VideoMode::Tex, p0: 0., p1: 0. }
+    }
+
+    pub fn draw(self, items: &mut Vec<Item>, shadow: bool) {
+        let Self { r, a, b, uv, mode, p0, p1 } = self;
+        if shadow {
+            items.push(Item::Shape(Shape::rect(rect(r))
+                .shadow(Shadow::drop([0., 0., 0., 0.42], [0., 0.], 18.))));
+        }
+        items.push(Item::Video { r, a, b, uv, mode, p0, p1 });
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Canvas {
     pub r: RectPx,
@@ -38,7 +68,9 @@ pub(crate) struct Canvas {
 }
 impl Canvas {
     pub const RADIUS: f32 = 10.;
-    pub const TOP_CORNERS: [f32; 4] = [Self::RADIUS, Self::RADIUS, 0., 0.];
+    const TOP_CORNERS: [f32; 4] = [Self::RADIUS, Self::RADIUS, 0., 0.];
+
+    const BOTTOM_CORNERS: [f32; 4] = [0., 0., Self::RADIUS, Self::RADIUS];
 
     /// Keep an exposed window edge inset. A right inspector occupies that space
     /// itself, including while it slides into view.
@@ -54,8 +86,8 @@ impl Canvas {
         }
     }
     /// Solve once; drawing and pointer handlers consume these same rectangles.
-    pub fn layout(bounds: RectPx, show_bar: bool, bottom: Option<TimelineAttachment>) -> Self {
-        let bar_h = if show_bar {
+    pub fn layout(bounds: RectPx, bar: Option<BarPosition>, bottom: Option<TimelineAttachment>) -> Self {
+        let bar_h = if bar.is_some() {
             ButtonBar::HEIGHT.min(bounds.h.max(0.))
         } else {
             0.
@@ -81,28 +113,21 @@ impl Canvas {
             }
         });
         let end = timeline.map_or(bounds.y + bounds.h, |t| t.transport.y);
+        let above = bar == Some(BarPosition::Above);
+        let r = RectPx {
+            y: if above { bounds.y + bar_h } else { bounds.y },
+            h: (end - bounds.y - bar_h).max(0.),
+            ..bounds
+        };
         Self {
-            r: RectPx {
-                x: bounds.x,
-                y: bounds.y + bar_h,
-                w: bounds.w,
-                h: (end - bounds.y - bar_h).max(0.),
-            },
-            button_bar: show_bar.then_some(ButtonBar {
-                r: RectPx { h: bar_h, ..bounds },
-            }),
+            r,
+            button_bar: bar.map(|position| ButtonBar { position, r: RectPx {
+                y: if above { bounds.y } else { r.y + r.h }, h: bar_h, ..bounds
+            } }),
             timeline,
         }
     }
-    /// The same solve with the bar attached under the video instead of over
-    /// it (Process: the picture meets the header, its controls sit below).
-    pub fn bar_below(mut self) -> Self {
-        if let Some(bar) = &mut self.button_bar {
-            self.r.y = bar.r.y;
-            bar.r.y = self.r.y + self.r.h;
-        }
-        self
-    }
+
     /// Fit to the available canvas with a small, viewport-independent margin.
     pub fn fit(&self, dims: (u32, u32)) -> RectPx {
         self.fit_inset(dims, 24.0)
@@ -123,33 +148,54 @@ impl Canvas {
     pub fn picture(&self, dims: (u32, u32), view: (f32, (f32, f32))) -> RectPx {
         zoomed(self.fit(dims), view.0, view.1)
     }
-    pub fn ground(&self, items: &mut Vec<Item>) {
-        self.ground_radii(items, [0.; 4]);
+    /// The page supplies video and overlays in paint order. The canvas owns
+    /// the surrounding surface, clip, inset shadow and attached bar.
+    pub fn draw(&self, items: &mut Vec<Item>, decorated: bool, content: impl FnOnce(&mut Vec<Item>)) {
+        let corners = match self.button_bar {
+            Some(bar) if bar.position == BarPosition::Above => Self::BOTTOM_CORNERS,
+            Some(_) => Self::TOP_CORNERS,
+            None => [Self::RADIUS; 4],
+        };
+        let frame = Shape::rect(rect(self.r)).radii(corners);
+        if decorated {
+            items.push(Item::Shape(frame.clone().fill(hex_color(0x1d1b1b))));
+            items.push(Item::RoundedClip(Some((self.r, corners))));
+        }
+        self.clip(items);
+        content(items);
+        if decorated {
+            items.push(Item::RoundedClip(None));
+            self.clip(items);
+            items.push(Item::Shape(frame.shadow(Shadow::inner([0., 0., 0., 0.28], [0., 0.], 16.))));
+        }
+        items.push(Item::Clip(None));
+        if decorated && let Some(bar) = self.button_bar {
+            bar.draw(items);
+        }
     }
-    /// Corner radii clockwise from the top left.
-    pub fn ground_radii(&self, items: &mut Vec<Item>, radii: [f32; 4]) {
-        items.push(Item::Shape(
-            Shape::rect(rect(self.r)).radii(radii).fill(hex_color(0x1d1b1b)),
-        ));
-    }
+
     pub fn clip(&self, items: &mut Vec<Item>) {
         items.push(Item::Clip(Some(self.r)));
     }
-    pub fn lift(items: &mut Vec<Item>, picture: RectPx) {
-        items.push(Item::Shape(
-            Shape::rect(rect(picture)).shadow(Shadow::drop([0., 0., 0., 0.42], [0., 0.], 18.)),
-        ));
+
+    /// Anchor frame and chapter ribbons to the part of the picture the viewer can see.
+    pub fn ribbon(&self, items: &mut Vec<Item>, picture: RectPx, row: usize, label: impl Into<String>, fill: [f32; 4], ink: [f32; 4]) {
+        if picture.h < 100. { return; }
+        let x = (picture.x - 9.).max(self.r.x + 8.) + 11.;
+        let y = picture.y.max(self.r.y) + 44. + row as f32 * 30.;
+        items.push(Item::Text(TextItem { valign: VAlign::Middle, max_width: Some((picture.w - 30.).max(0.)),
+            bg: Some(TextBg { radius: 4., pad_x: 11., pad_y: 3., ..TextBg::new(fill) }),
+            ..TextItem::new(x, y, 10.5, ink, label) }));
     }
-    pub fn recess(&self, items: &mut Vec<Item>) {
-        self.recess_radii(items, [0.; 4]);
+
+    pub fn view_button(&self, index: usize, count: usize) -> RectPx {
+        let n = count as f32;
+        let width = ((self.r.w - 24. - (n - 1.)) / n).clamp(1., 103.);
+        let row = n * width + n - 1.;
+        RectPx { x: self.r.x + (self.r.w - row) / 2. + index as f32 * (width + 1.),
+            y: self.r.y + 12., w: width, h: 21. }
     }
-    pub fn recess_radii(&self, items: &mut Vec<Item>, radii: [f32; 4]) {
-        items.push(Item::Shape(
-            Shape::rect(rect(self.r))
-                .radii(radii)
-                .shadow(Shadow::inner([0., 0., 0., 0.28], [0., 0.], 16.)),
-        ));
-    }
+
 }
 fn rect(r: RectPx) -> Rect {
     Rect::new(r.x, r.y, r.w, r.h)
@@ -175,14 +221,15 @@ pub(crate) fn zoomed(base: RectPx, zoom: f32, center: (f32, f32)) -> RectPx {
     }
 }
 impl ButtonBar {
-    pub const HEIGHT: f32 = 40.0;
+    pub const HEIGHT: f32 = 30.0;
     pub const PADDING_X: f32 = 12.0;
-    pub const PADDING_Y: f32 = 6.0;
+    pub const PADDING_Y: f32 = 4.0;
     pub const GAP: f32 = 4.0;
     pub const GROUP_GAP: f32 = 8.0;
 
     pub fn at(x: f32, y: f32, width: f32) -> Self {
         Self {
+            position: BarPosition::Above,
             r: RectPx {
                 x,
                 y,
@@ -214,14 +261,10 @@ impl ButtonBar {
         self.control(content.x + content.w - width, width)
     }
     pub fn draw(&self, items: &mut Vec<Item>) {
-        self.draw_radii(items, [4.0, 4.0, 0.0, 0.0]);
-    }
-    /// Paint the bar to its rounded bounds, without a rule across the canvas edge.
-    pub fn draw_below_canvas(&self, items: &mut Vec<Item>) {
-        self.draw_radii(items, [0., 0., Canvas::RADIUS, Canvas::RADIUS]);
-    }
-
-    pub fn draw_radii(&self, items: &mut Vec<Item>, radii: [f32; 4]) {
+        let radii = match self.position {
+            BarPosition::Above => Canvas::TOP_CORNERS,
+            BarPosition::Below => Canvas::BOTTOM_CORNERS,
+        };
         let r = self.r;
         use figleaf::{Rect, Shadow, Shape};
         let frame = Shape::rect(Rect::new(r.x, r.y, r.w, r.h)).radii(radii);
@@ -248,7 +291,7 @@ impl ButtonBar {
         Self::paint_button(items, r, label, false, hovered, disabled, ButtonStyle::Primary);
     }
     /// The Sources bar uses a 14×13 Figma icon and an SF Pro Medium label.
-    pub fn source_action(items: &mut Vec<Item>, r: RectPx, action: SourceBarAction, label: &str,
+    pub fn action(items: &mut Vec<Item>, r: RectPx, action: BarAction, label: &str,
                          hovered: bool, disabled: bool) {
         use figleaf::{ImagePaint, Paint, Text, paint::Align};
         use std::sync::LazyLock;
@@ -258,18 +301,25 @@ impl ButtonBar {
         static MASK: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/sources-icons/mask.svg")));
         static COPY: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/sources-icons/save-copy.svg")));
         let (image, normal, hover) = match action {
-            SourceBarAction::Crop => (&*CROP, 0x535151, 0x636363),
-            SourceBarAction::Mask => (&*MASK, 0x535151, 0x636363),
-            SourceBarAction::SaveCopy => (&*COPY, 0x005cff, 0x2878ff),
+            BarAction::Crop => (Some(&*CROP), 0x535151, 0x636363),
+            BarAction::Mask => (Some(&*MASK), 0x535151, 0x636363),
+            BarAction::SaveCopy => (Some(&*COPY), 0x005cff, 0x2878ff),
+            BarAction::Primary => (None, 0x005cff, 0x2878ff),
+            BarAction::Selected => (None, 0x302d2b, 0x403d3b),
+            BarAction::Neutral => (None, 0x535151, 0x636363),
         };
         let fill = if disabled { 0x393939 } else if hovered { hover } else { normal };
         items.push(Item::Shape(Shape::rect(rect(r)).radius(4.).fill(hex_color(fill))));
-        let glyph = Rect::new(r.x + 10., r.y + (r.h - 13.) / 2., 14., 13.);
-        items.push(Item::Shape(Shape::rect(glyph).paint(Paint::Image(ImagePaint::new(image.clone())))));
-        let bounds = Rect::new(r.x + 28., r.y, (r.w - 30.).max(1.), r.h);
+        let (bounds, align) = if let Some(icon) = image {
+            let glyph = Rect::new(r.x + 10., r.y + (r.h - 13.) / 2., 14., 13.);
+            items.push(Item::Shape(Shape::rect(glyph).paint(Paint::Image(ImagePaint::new(icon.clone())))));
+            (Rect::new(r.x + 28., r.y, (r.w - 30.).max(1.), r.h), Align::Start)
+        } else {
+            (rect(r), Align::Center)
+        };
         items.push(Item::Label(Text::new(label, bounds).font(1).size(12., 16.)
             .color(hex_color(if disabled { 0x858587 } else { 0xe6e6e6 }))
-            .align(Align::Start, Align::Center).clip(bounds)));
+            .align(align, Align::Center).clip(bounds)));
     }
 
     /// Center labels in controls that share a narrow bar.
@@ -435,7 +485,7 @@ mod tests {
         };
         let canvas = Canvas::layout(
             bounds,
-            true,
+            Some(BarPosition::Above),
             Some(TimelineAttachment {
                 x: 0.,
                 width: 1280.,
@@ -450,7 +500,7 @@ mod tests {
         assert_eq!(bottom.transport.y + bottom.transport.h, bottom.lanes.y);
         assert_eq!(bottom.lanes.y + bottom.lanes.h, bounds.y + bounds.h);
         assert_eq!(bottom.lanes.w, 1280.);
-        let fullscreen = Canvas::layout(bounds, false, None);
+        let fullscreen = Canvas::layout(bounds, None, None);
         assert_eq!(fullscreen.r.h, bounds.h);
         assert!(fullscreen.button_bar.is_none() && fullscreen.timeline.is_none());
     }
@@ -464,7 +514,7 @@ mod tests {
                     w: 720.,
                     h: height,
                 },
-                true,
+                Some(BarPosition::Above),
                 Some(TimelineAttachment {
                     x: 0.,
                     width: 720.,
@@ -481,6 +531,7 @@ mod tests {
     #[test]
     fn button_row_draw_and_hit_share_figleaf_geometry() {
         let bar = ButtonBar {
+            position: BarPosition::Below,
             r: RectPx {
                 x: 280.,
                 y: 44.,

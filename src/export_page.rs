@@ -1,5 +1,5 @@
 //! Minimal export workspace. Workers publish a bounded latest-frame mailbox; no GUI waits for rendering.
-use crate::canvas::{Canvas, ButtonBar, TimelineAttachment};
+use crate::canvas::{BarAction, BarPosition, CanvasVideo, Canvas, ButtonBar, TimelineAttachment};
 use crate::{
     app::{Key, hex_color},
     player::Rgba,
@@ -280,9 +280,9 @@ impl Layout {
             w: Canvas::column_width(vp.0, edge + 20., 0.), h: sidebar.h,
         };
         let attachment_h = (vp.1 * 0.325).clamp(176., 263.);
-        let canvas = Canvas::layout(bounds, true, Some(TimelineAttachment {
+        let canvas = Canvas::layout(bounds, Some(BarPosition::Below), Some(TimelineAttachment {
             x: bounds.x, width: bounds.w, transport_height: attachment_h, lanes_height: 0.,
-        })).bar_below();
+        }));
         let transport = canvas.timeline.unwrap().transport;
         let seek = RectPx {
             x: transport.x + 22., y: transport.y + 66.,
@@ -1256,19 +1256,16 @@ impl Page {
         let ink = hex_color(0xf4f3ed);
         let dim = hex_color(0xc6c8c0);
         surface(items,l.transport,0x000000,0.);
-        let corners=Canvas::TOP_CORNERS;
-        l.canvas.ground_radii(items, corners);
         let current = self.current();
         let idx = if current.is_some() && !self.original { slot } else { source };
         let picture = crate::canvas::zoomed(self.base_rect(vp,show_ui,info),view.0,view.1);
-        l.canvas.clip(items);
-        Canvas::lift(items,picture);
-        if self.original && current.is_some_and(|f| (f.source_pts-shown_pts).abs()>0.51/info.fps.max(1.)) {
-            export_label(items,l.video,"Seeking matching original…",12.,dim,false,Align::Center);
-        } else { items.push(Item::Video{a:idx,b:idx,r:picture,uv:[0.,0.,1.,1.],mode:VideoMode::Tex,p0:0.,p1:0.}); }
-        l.canvas.recess_radii(items,corners);
-        items.push(Item::Clip(None));
-        l.canvas.button_bar.unwrap().draw_below_canvas(items);
+        l.canvas.draw(items, true, |items| {
+            if self.original && current.is_some_and(|f| (f.source_pts-shown_pts).abs()>0.51/info.fps.max(1.)) {
+                export_label(items,l.video,"Seeking matching original…",12.,dim,false,Align::Center);
+            } else {
+                CanvasVideo::source(idx, picture).draw(items, true);
+            }
+        });
         if !self.sidebar_hidden { self.draw_sidebar(items, vp, l, source, info); }
         let card=l.job_card();
         items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(card.x,card.y,card.w,card.h)).radius(8.)
@@ -1345,7 +1342,8 @@ impl Page {
                         .stroke(1., hex_color(0x656565), figleaf::StrokeAlign::Inside)));
                     export_label(items, r, t, 11., if hovered { ink } else { hex_color(0x919191) }, true, Align::Center);
                 }
-                Action::Export|Action::Pause|Action::Resume|Action::Reveal|Action::OpenAsSource=>{
+                Action::Export => ButtonBar::action(items, r, BarAction::Primary, t, hovered, disabled),
+                Action::Pause|Action::Resume|Action::Reveal|Action::OpenAsSource=>{
                     ButtonBar::primary(items,r,t,hovered,false);
                 }
                 Action::Follow=>{

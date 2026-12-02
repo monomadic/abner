@@ -1,5 +1,13 @@
 # abner — history
 
+## 2026-12-02 — Shared video canvas
+
+Sources, Timeline, Process and Export use the same canvas for the inset
+background, shadowed video, rounded clipping and optional attached button bar.
+The bar uses the Sources dimensions (30 points high with 22-point controls).
+Comparison buttons and keyframe or chapter ribbons draw inside the canvas.
+The Process editor supplies its preview to the same drawing pass.
+
 ## 2026-12-02 — Canvas edges across workspaces
 
 Export uses the shared canvas background and meets its button bar along a
