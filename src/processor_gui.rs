@@ -2660,8 +2660,7 @@ impl Panel {
         self.declarations.get(&self.descriptors[i].id)
             .is_some_and(|ds| ds.iter().any(|d| d.required && matches!(d.kind, K::Mask | K::MaskedImage)))
     }
-    fn mask_warning(&self, i: usize, viewport: PageViewport) -> RectPx {
-        let c = self.card(i, viewport);
+    fn mask_warning(c: RectPx) -> RectPx {
         RectPx { x: c.x + c.w - 70., y: c.y + (c.h - 16.) / 2., w: 16., h: 16. }
     }
     fn draw_processor_card(&self, items: &mut Vec<Item>, i: usize, c: RectPx, floating: bool) {
@@ -2675,19 +2674,21 @@ impl Panel {
         items.push(Item::Rect(RectItem { radius: 8.0, border_w: if active { 2.0 } else { 0.0 },
             border_color: hex_color(SOURCE_RING),
             ..RectItem::new(c, hex_color(if floating { 0x232323 } else if hover && !active { 0x0c0c0c } else { 0x030303 })) }));
-        let switch = RectPx { x: c.x + c.w - 46.0, y: c.y + (c.h - 18.0) / 2.0, w: 34.0, h: 18.0 };
+        let switch = Self::card_switch(c);
         let tx = c.x + 13.0;
         let badge = self.requires_mask(i);
-        if badge { items.push(Item::FrameIcon { x:c.x+c.w-70., y:c.y+(c.h-16.)/2.,
-            index: if self.missing_mask(i).is_some() { 14 } else { 15 } }); }
+        if badge {
+            let warning = Self::mask_warning(c);
+            items.push(Item::FrameIcon { x: warning.x, y: warning.y,
+                index: if self.missing_mask(i).is_some() { 14 } else { 15 } });
+        }
         items.push(Item::Text(TextItem { header: true, valign: VAlign::Middle, max_width: Some(switch.x - tx - if badge { 32.0 } else { 10.0 }),
             ..TextItem::new(tx, c.y + c.h / 2.0, 12.0,
                 hex_color(if self.enabled[i] || active { 0xe6e6e6 } else { 0x8c8c8c }), self.descriptors[i].name.as_str()) }));
         draw_rail_switch(items, switch, self.switch_position(i, Instant::now()));
     }
     /// The row's pill switch: shared by painting and hit testing.
-    fn card_switch(&self, i: usize, viewport: PageViewport) -> RectPx {
-        let r = self.card(i, viewport);
+    fn card_switch(r: RectPx) -> RectPx {
         RectPx { x: r.x + r.w - 46.0, y: r.y + (r.h - 18.0) / 2.0, w: 34.0, h: 18.0 }
     }
     fn move_button(&self, viewport: PageViewport, down: bool) -> RectPx {
@@ -3439,18 +3440,24 @@ impl Panel {
                 self.move_selected(1);
 
             } else if hit(self.list(viewport), x, y) {
-                let row = ((y - self.list_top(vp) + self.list_scroll) / CARD_PITCH) as usize;
-                if let Some(&index) = self.visible().get(row) && hit(self.card(index, viewport), x, y) {
-                    if hit(self.mask_warning(index, viewport), x, y) && self.missing_mask(index).is_some() {
+                let now = Instant::now();
+                // Later cards paint on top while rows slide past each other.
+                let picked = self.visible().into_iter().rev().find_map(|index| {
+                    let card = self.animated_card(index, viewport, now);
+                    hit(card, x, y).then_some((index, card))
+                });
+                if let Some((index, card)) = picked {
+                    if hit(Self::mask_warning(card), x, y) && let Some(key) = self.missing_mask(index) {
+                        let key = key.to_owned();
                         self.select(index);
-                        self.editor_request = Some((self.descriptors[index].id.clone(), self.missing_mask(index).unwrap().into(), false));
-                    } else if hit(self.card_switch(index, viewport), x, y) {
+                        self.editor_request = Some((self.descriptors[index].id.clone(), key, false));
+                    } else if hit(Self::card_switch(card), x, y) {
                         self.toggle_enabled(index);
                     } else {
                         if index != self.selected { self.select(index); }
                         self.cursor = (x, y);
                         self.card_drag = Some(CardDrag {
-                            origin: (x, y), rect: self.animated_card(index, viewport, Instant::now()),
+                            origin: (x, y), rect: card,
                             viewport, active: false, target: None,
                         });
                     }
@@ -4617,7 +4624,7 @@ mod tests {
         p.enter();
         let vp = (1280.0, 800.0);
         let viewport = PageViewport::new(vp, true);
-        let card = p.card_switch(0, viewport);
+        let card = Panel::card_switch(p.card(0, viewport));
         p.click(card.x + 5.0, card.y + 5.0, viewport);
         assert!(p.enabled[0] && p.animating());
         let half = Instant::now() - Duration::from_secs_f32(SWITCH_SLIDE_S / 2.0);
@@ -5278,7 +5285,7 @@ mod tests {
         assert!(p.click(card.x + 60.0, card.y + 20.0, viewport));
         assert_eq!(p.selected, 1);
         assert_eq!(p.enabled, [false, false], "a card click focuses, never enables");
-        let check = p.card_switch(0, viewport);
+        let check = Panel::card_switch(p.card(0, viewport));
         p.click(check.x + 5.0, check.y + 5.0, viewport);
         assert_eq!(p.enabled, [true, false]);
         assert_eq!(p.selected, 1, "the enable switch doesn't move focus");
@@ -5355,7 +5362,7 @@ mod tests {
         p.pointer(x + 1.0, y + 1.0, viewport);
         p.release();
         assert_eq!(p.export_setup().1, original);
-        let switch = p.card_switch(0, viewport);
+        let switch = Panel::card_switch(p.card(0, viewport));
         p.click(switch.x + 2.0, switch.y + 2.0, viewport);
         assert!(p.card_drag.is_none());
         p.toggle_enabled(0);
@@ -5372,6 +5379,7 @@ mod tests {
         assert_eq!(p.scales[0][0].factor, 2);
         // Escape and dropping outside the list both cancel the proposed move.
         for escape in [false, true] {
+            p.card_slides.clear(); // This gesture starts after the preceding drop has settled.
             let c = p.card(1, viewport);
             p.click(x, c.y + 10.0, viewport);
             p.pointer(x, first.y + 1.0, viewport);
@@ -5380,11 +5388,31 @@ mod tests {
             p.release();
             assert_eq!(p.selected, 1);
         }
+        p.card_slides.clear();
         p.click(x, last.y + 10.0, viewport);
         p.pointer(x, first.y + 1.0, viewport);
         p.release();
         assert_eq!(p.export_setup().1, original);
     }
+    #[test]
+    fn switch_click_targets_the_card_drawn_on_top_during_a_slide() {
+        let mut registry = Registry::default();
+        registry.register(Box::new(BufferedFactory)).unwrap();
+        registry.register(Box::new(ScalingFactory)).unwrap();
+        let mut p = populated(registry);
+        p.enter();
+        let viewport = PageViewport::new((1280., 900.), true);
+        let offset = (0., -CARD_PITCH);
+        p.card_slides.insert(p.descriptors[1].id.clone(), CardSlide {
+            from: offset, to: offset, at: Instant::now(),
+        });
+        let switch = Panel::card_switch(p.card(0, viewport));
+        let before = p.enabled.clone();
+        p.click(switch.x + 4., switch.y + 4., viewport);
+        assert_eq!(p.enabled[0], before[0]);
+        assert_ne!(p.enabled[1], before[1]);
+    }
+
     #[test]
     fn processor_drag_rows_animate_and_settle_without_jumps() {
         let mut registry = Registry::default();
