@@ -406,11 +406,13 @@ impl Panel {
         if self.picker.is_some() {
             return self.picker_layout(vp).fields;
         }
+        let preset = self.preset_panel(vp);
+        let y = preset.y + preset.h + 24.;
         RectPx {
             x: vp.0 - self.right(vp),
-            y: HEADER_H + 158.0,
+            y,
             w: self.right(vp),
-            h: (self.info(vp).y - HEADER_H - 158.0).max(1.0),
+            h: (self.inspector_actions(vp)[0].y - y - 10.).max(1.),
         }
     }
     pub(super) fn finish_field_edit(&mut self) -> bool {
@@ -603,7 +605,7 @@ impl Panel {
             },
             hex_color(0x050505),
         )));
-        crate::app::sidebar_heading(items, viewport.panel_x + 15., HEADER_H + 24., w - 30., "Processors", Some(0));
+        self.draw_chain_heading(items, viewport);
         let box_r = RectPx {
             x: viewport.panel_x + 15.,
             y: self.group_top(vp),
@@ -616,26 +618,28 @@ impl Panel {
         }));
         self.draw_add_button(items, viewport);
         let b = self.add_button(viewport);
-        for (i, line) in [
-            "Choose a processor",
-            "and adjust its settings",
-            "to start the chain.",
-        ]
-        .iter()
-        .enumerate()
-        {
-            interface_center(
-                items,
-                RectPx {
-                    x: viewport.panel_x + 15.,
-                    y: b.y + 49.0 + i as f32 * 17.0,
-                    w: w - 30.,
-                    h: 17.0,
-                },
-                line,
-                12.0,
-                0xd6d6d6,
-            );
+        if b.y + 100. <= box_r.y + box_r.h {
+            for (i, line) in [
+                "Choose a processor",
+                "and adjust its settings",
+                "to start the chain.",
+            ]
+            .iter()
+            .enumerate()
+            {
+                interface_center(
+                    items,
+                    RectPx {
+                        x: viewport.panel_x + 15.,
+                        y: b.y + 49.0 + i as f32 * 17.0,
+                        w: w - 30.,
+                        h: 17.0,
+                    },
+                    line,
+                    12.0,
+                    0xd6d6d6,
+                );
+            }
         }
         self.draw_renders(items, viewport);
     }

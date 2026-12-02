@@ -2886,7 +2886,8 @@ impl App {
             }
             return;
         }
-        if self.show_ui && self.ready() && self.processors.open && contains(self.footer_export(), x, y) {
+        if self.show_ui && self.ready() && self.processors.open && (contains(self.footer_export(), x, y)
+            || (!self.mask_mode && contains(self.processors.inspector_actions(self.vp)[1], x, y))) {
             self.export();
             return;
         }
@@ -3759,7 +3760,10 @@ impl App {
     /// Shared layout for drawing and hit testing; the image transform is always
     /// relative to this canvas, including in mask/crop and side-by-side modes.
     fn page_viewport(&self) -> PageViewport {
-        PageViewport::sliding(self.vp, self.source_width.unwrap_or(SOURCES_DEFAULT_W).max(SOURCES_DEFAULT_W), self.rail_slide)
+        let default_width = if self.processors.open {
+            (self.vp.0 - 840.).clamp(SOURCES_DEFAULT_W, 280.)
+        } else { SOURCES_DEFAULT_W };
+        PageViewport::sliding(self.vp, self.source_width.unwrap_or(default_width).max(SOURCES_DEFAULT_W), self.rail_slide)
     }
 
     fn workspace(&self) -> Workspace {
@@ -9828,26 +9832,29 @@ mod tests {
             app.mouse_up();
             assert_eq!(app.workspace_mode(), page);
             let open = app.canvas();
-            assert_eq!(app.page_viewport().sidebar_width, SOURCES_DEFAULT_W);
+            let width = if page == WorkspacePage::Process { 280. } else { SOURCES_DEFAULT_W };
+            assert_eq!(app.page_viewport().sidebar_width, width);
             for shown in [false, true] {
                 let toggle = if shown { app.page_viewport().compact_button() } else { app.sidebar_toggle() };
                 app.mouse_down(toggle.x + 8., toggle.y + 8.);
                 app.mouse_up();
                 app.tick(RAIL_SLIDE_S / 2., vp, 1.);
                 let moving = app.page_viewport();
-                assert!(moving.sidebar_width > RAIL_MINI_W && moving.sidebar_width < SOURCES_DEFAULT_W);
+                assert!(moving.sidebar_width > RAIL_MINI_W && moving.sidebar_width < width);
                 assert!(moving.panel_x < 0. && moving.panel_visible());
-                assert_eq!(moving.panel_width, SOURCES_DEFAULT_W);
+                assert_eq!(moving.panel_width, width);
                 let frame = app.tick(0.25, vp, 1.);
-                assert_eq!(app.page_viewport().sidebar_width, if shown { SOURCES_DEFAULT_W } else { RAIL_MINI_W });
+                assert_eq!(app.page_viewport().sidebar_width, if shown { width } else { RAIL_MINI_W });
                 let canvas = app.canvas();
                 assert_eq!(canvas.w > open.w, !shown);
                 if page == WorkspacePage::Export { continue; } // Export also draws a source thumbnail.
                 let mut clip = None;
                 let mut previews = 0;
+                let mut thumbnails = 0;
                 for item in frame.items {
                     match item {
                         Item::Clip(r) => clip = r,
+                        Item::Video { r, .. } if r.w == 44. && r.h == 25. => thumbnails += 1,
                         Item::Video { a, .. } => {
                             assert_eq!(a, app.active);
                             let r = clip.expect("preview clipped to this page's canvas");
@@ -9858,6 +9865,7 @@ mod tests {
                     }
                 }
                 assert_eq!(previews, 1);
+                assert_eq!(thumbnails, usize::from(shown));
             }
         }
     }

@@ -7,8 +7,8 @@ use crate::canvas::{BarAction, BarPosition, CanvasVideo, Canvas, ButtonBar, Prev
 use abner_processor_api::{VideoFrame, FramePixels, PixelFormat};
 use crate::{
     app::{
-        ACCENT, CUT_HEADER_BLUE, CUT_STATUS_H, DETAIL_SLIDE_S, HEADER_H, INSPECTOR_BG,
-        INSPECTOR_PATH, Icon, Key, RAIL_FOOTER_H, RAIL_GRIP_H, RAIL_HEAD_H,
+        ACCENT, CUT_HEADER_BLUE, CUT_STATUS_H, DETAIL_SLIDE_S, HEADER_H,
+        INSPECTOR_PATH, Icon, Key, RAIL_FOOTER_H, RAIL_GRIP_H,
         RAIL_INSPECTOR_H, SECTION_HEAD_H, SOURCE_BORDER, SOURCE_INK, SOURCE_RING,
         SOURCE_SUBTLE, SOURCE_SURFACE, WORKSPACE_DIM, WORKSPACE_MUTED,
         WORKSPACE_TEXT, draw_cut_footer_button,
@@ -39,12 +39,11 @@ pub const DEFAULT_PREVIEW_BYTES: usize = 1024 * 1024 * 1024;
 const FRAMES: usize = 24;
 const BLUE: [f32; 4] = [0.04, 0.33, 0.7, 1.0];
 /// Compact processor rows (Figma rail): 30px rows on a 3px gap, inside a
-/// rounded group box with 10px padding, under the category chips.
+/// rounded group box with 7px padding.
 const CARD_PITCH: f32 = 33.0;
 const ROW_H: f32 = 30.0;
-const GROUP_PAD: f32 = 10.0;
-/// Category chips: 18px pills, wrapping on a 24px pitch from the rail's
-/// 13px gutter; mono 10px labels, never narrower than ALL's 62px pill.
+const GROUP_PAD: f32 = 7.0;
+const SOURCE_SUMMARY_H: f32 = 53.0;
 /// The rail's auto-layout padding in the Process frame: every section is
 /// inset this far from the rail's edges.
 const RAIL_PAD_X: f32 = 10.0;
@@ -171,10 +170,8 @@ const LENGTHS: [(&str, &str, u32, u32); 4] = [
     ("1s", "1 second", 0, 1),
     ("5s", "5 seconds", 0, 5),
 ];
-/// The renders pane: a heading strip, then 44px rows on a 48px pitch.
-/// The info pane under the settings: icon, name and categories, four rows
-/// and the registry ID. A description adds a blank line and three of text.
-const INFO_H: f32 = 220.0;
+/// Processor identity above the presets. Taller windows also show its description.
+const INFO_H: f32 = 90.0;
 const INFO_DESCRIPTION_H: f32 = 56.0;
 /// The default processor icon's index among the renderer's bundled SVGs.
 const PROCESSOR_ICON: usize = 12;
@@ -1361,6 +1358,7 @@ pub struct Panel {
     filter: Option<Category>,
     scrubbing: bool,
     filename: String,
+    source_codec: String,
     fields: Vec<Field>,
     settings: Value,
     worker: Option<Worker>,
@@ -1476,6 +1474,7 @@ impl Default for Panel {
             filter: None,
             scrubbing: false,
             filename: String::new(),
+            source_codec: String::new(),
             fields: vec![],
             settings: json!({}),
             worker: None,
@@ -2567,10 +2566,10 @@ impl Panel {
     pub(crate) fn segment_button(vp: (f32, f32)) -> RectPx {
         RectPx { x: 230.0, y: Self::bottom(vp) + 6.0, w: 166.0, h: 26.0 }
     }
-    /// The rounded box the rows sit in starts 14px under the last chip row.
+    /// Top of the processor list below the source summary and chain heading.
     fn group_top(&self, vp: (f32, f32)) -> f32 {
         let _ = vp;
-        HEADER_H + 46.0
+        HEADER_H + SOURCE_SUMMARY_H + 44.0
     }
     fn list_top(&self, vp: (f32, f32)) -> f32 {
         self.group_top(vp) + GROUP_PAD
@@ -2599,7 +2598,10 @@ impl Panel {
             return (none, none);
         }
         let t = self.detail_slide();
-        let shown = (RAIL_INSPECTOR_H * t * t * (3.0 - 2.0 * t)).round();
+        let rows = self.visible().len() as f32 * CARD_PITCH;
+        let group_end = self.list_top(vp) + rows + 12. + 32. + GROUP_PAD;
+        let available = (bottom - group_end - RAIL_GRIP_H).max(RAIL_INSPECTOR_H);
+        let shown = (available * t * t * (3.0 - 2.0 * t)).round();
         let inspector = RectPx { x, y: bottom - shown, w, h: shown };
         let grip = RectPx { x, y: inspector.y - RAIL_GRIP_H, w, h: RAIL_GRIP_H };
         (grip, inspector)
@@ -2609,7 +2611,7 @@ impl Panel {
         let (grip, _) = self.detail(viewport);
         let y = self.list_top(vp);
         let end = if grip.h > 0.0 { grip.y } else { Self::actions_top(vp) };
-        RectPx { x: viewport.panel_x, y, w: viewport.panel_width, h: (end - RAIL_FOOTER_H - GROUP_PAD - y - if self.added.iter().any(|v| *v) { 44.0 } else { 0.0 }).max(CARD_PITCH) }
+        RectPx { x: viewport.panel_x, y, w: viewport.panel_width, h: (end - GROUP_PAD - y - if self.added.iter().any(|v| *v) { 44.0 } else { 0.0 }).max(CARD_PITCH) }
     }
     /// Processor `i`'s row; a row the filter hides has no area.
     fn card(&self, i: usize, viewport: PageViewport) -> RectPx {
@@ -2702,19 +2704,21 @@ impl Panel {
                 ..RectItem::new(RectPx { x: c.x - 3.0, y: c.y + 4.0, w: c.w + 6.0, h: c.h + 4.0 },
                     [0.0, 0.0, 0.0, 0.45]) }));
         }
-        items.push(Item::Rect(RectItem { radius: 8.0, border_w: if active { 2.0 } else { 0.0 },
+        items.push(Item::Rect(RectItem { radius: 8.0, border_w: if active { 1.0 } else { 0.0 },
             border_color: hex_color(SOURCE_RING),
-            ..RectItem::new(c, hex_color(if floating { 0x232323 } else if hover && !active { 0x0c0c0c } else { 0x030303 })) }));
+            ..RectItem::new(c, hex_color(if floating { 0x232323 } else if hover && !active { 0x0c0c0c } else { 0x121212 })) }));
         let switch = Self::card_switch(c);
-        let tx = c.x + 13.0;
+        let icon_x = c.x + 7.;
+        items.push(Item::FrameIcon { x: icon_x, y: c.y + (c.h - 17.) / 2., index: 17 });
+        let tx = icon_x + 24.;
         let badge = self.requires_mask(i);
         if badge {
             let warning = Self::mask_warning(c);
             items.push(Item::FrameIcon { x: warning.x, y: warning.y,
                 index: if self.missing_mask(i).is_some() { 14 } else { 15 } });
         }
-        items.push(Item::Text(TextItem { header: true, valign: VAlign::Middle, max_width: Some(switch.x - tx - if badge { 32.0 } else { 10.0 }),
-            ..TextItem::new(tx, c.y + c.h / 2.0, 12.0,
+        items.push(Item::Text(TextItem { regular: true, valign: VAlign::Middle, max_width: Some((switch.x - tx - if badge { 32.0 } else { 6.0 }).max(1.)),
+            ..TextItem::new(tx, c.y + c.h / 2.0, 11.0,
                 hex_color(if self.enabled[i] || active { 0xe6e6e6 } else { 0x8c8c8c }), self.descriptors[i].name.as_str()) }));
         draw_rail_switch(items, switch, self.switch_position(i, Instant::now()));
     }
@@ -2729,7 +2733,7 @@ impl Panel {
         RectPx { x: viewport.panel_x + if down { x + w + 9.0 } else { x }, y: Self::actions_top(vp) + 6.0, w, h: 27.0 }
     }
     fn right(&self, vp: (f32, f32)) -> f32 {
-        if self.added.iter().any(|v| *v) { (vp.0 * 0.25).clamp(200.0, 310.0) } else { 0.0 }
+        if self.added.iter().any(|v| *v) { (vp.0 * 0.23).clamp(200.0, 290.0) } else { 0.0 }
     }
     fn canvas_layout(&self, viewport: PageViewport) -> Canvas {
         let vp = viewport.size;
@@ -2786,8 +2790,6 @@ impl Panel {
         let first = self.length_button(viewport, 0);
         RectPx { x: first.x - 58.0, w: 50.0, ..first }
     }
-    /// The focused processor's facts, pinned under its settings; dropped
-    /// when the column is too short to keep a few settings above it.
     fn info_description(&self) -> Option<&str> {
         let descriptor = self.descriptors.get(self.selected)?;
         self.descriptions.get(&descriptor.id).map(String::as_str)
@@ -2795,10 +2797,14 @@ impl Panel {
 
     fn info(&self, vp: (f32, f32)) -> RectPx {
         let w = self.right(vp);
-        let bottom = Self::bottom(vp);
-        let height = INFO_H + self.info_description().map_or(0.0, |_| INFO_DESCRIPTION_H);
-        let h = if bottom - HEADER_H - 158.0 - height < 96.0 { 0.0 } else { height };
-        RectPx { x: vp.0 - w, y: bottom - h, w, h }
+        let description = vp.1 >= 600.;
+        let h = INFO_H + if description { INFO_DESCRIPTION_H } else { 0. };
+        RectPx { x: vp.0 - w, y: HEADER_H, w, h }
+    }
+
+    fn preset_panel(&self, vp: (f32, f32)) -> RectPx {
+        let info = self.info(vp);
+        RectPx { x: info.x + 16., y: info.y + info.h + 20., w: info.w - 32., h: 60. }
     }
     /// The renders pane's rows, under its heading strip.
     fn renders_list(&self, viewport: PageViewport) -> RectPx {
@@ -2827,7 +2833,7 @@ impl Panel {
         PreviewTransport { x: attachment.x + 16., y: attachment.y + 18., width }
     }
     fn settings_switch(vp: (f32, f32)) -> RectPx {
-        RectPx { x: vp.0 - 78.0, y: HEADER_H + 20.0, w: 61.0, h: 27.0 }
+        RectPx { x: vp.0 - 78.0, y: HEADER_H + 4.0, w: 61.0, h: 27.0 }
     }
     /// Preset controls use the same bounds for drawing and pointer input.
     fn preset_buttons(&self, vp: (f32, f32)) -> [RectPx; 5] {
@@ -2835,8 +2841,8 @@ impl Panel {
             let settings = self.picker_layout(vp).settings;
             return picker::preset_rects(settings.x, settings.y + 23.0, settings.w);
         }
-        let right = self.right(vp);
-        picker::preset_rects(vp.0 - right + 16.0, HEADER_H + 100.0, right - 32.0)
+        let panel = self.preset_panel(vp);
+        picker::preset_rects(panel.x + 10., panel.y + 25., panel.w - 20.)
     }
     fn begin_save_preset(&mut self) {
         if let Some((i, value)) = &self.editing {
@@ -2952,27 +2958,26 @@ impl Panel {
         self.preset_name = None;
         self.changed();
     }
+    pub(crate) fn inspector_actions(&self, vp: (f32, f32)) -> [RectPx; 2] {
+        let pane = self.side_rect(vp);
+        let width = (pane.w - 30.) / 2.;
+        let preview = RectPx { x: pane.x + 10., y: Self::bottom(vp) - 42., w: width, h: 32. };
+        [preview, RectPx { x: preview.x + width + 10., ..preview }]
+    }
+
     fn draw_settings(&self, items: &mut Vec<Item>, viewport: PageViewport) {
         let vp = viewport.size;
-        let x = vp.0 - self.right(vp) + 16.0;
-        let w = self.right(vp) - 32.0;
-        let top = HEADER_H;
-        let ink = hex_color(0xe6e6e6);
-        let muted = hex_color(0xa3a5a8);
-        let dim = hex_color(0x777b82);
-        crate::app::sidebar_heading(items, x, top + 24., w - 70., "Processor settings", None);
-        let Some(d) = self.descriptors.get(self.selected) else { return; };
-        text(items, x, top + 40.0, 15.0, &d.name, ink, w);
-        text(items, x, top + 67.0, 10.0,
-            &format!("{} · {}", category_label(&self.categories[self.selected]), input_label(self.capabilities[self.selected])), muted, w);
-        let switch = Self::settings_switch(vp);
-        draw_processor_switch(items, switch, self.enabled[self.selected], self.switch_position(self.selected, Instant::now()));
-        text(items, x, top + 88.0, 9.0, "PRESET", dim, w);
-        self.draw_preset_controls(items, self.preset_buttons(vp));
-        items.push(Item::Rect(RectItem::new(RectPx { x, y: top + 136.0, w, h: 1.0 }, hex_color(0x303234))));
-        let clip = RectPx { x: x - 16.0, y: top + 158.0, w: self.right(vp), h: (self.info(vp).y - top - 158.0).max(1.0) };
-        self.draw_fields(items, viewport, clip);
         self.draw_info(items, vp);
+        let preset = self.preset_panel(vp);
+        items.push(Item::Rect(RectItem { radius: 14., border_w: 2., border_color: hex_color(0x787878),
+            ..RectItem::new(preset, hex_color(0x000000)) }));
+        text(items, preset.x + 10., preset.y + 9., 8., "PRESETS", WORKSPACE_DIM, preset.w - 20.);
+        self.draw_preset_controls(items, self.preset_buttons(vp));
+        self.draw_fields(items, viewport, self.fields_clip(vp));
+        let [preview, export] = self.inspector_actions(vp);
+        for (r, label, disabled) in [(preview, "Preview Frame", !self.modifies_video()), (export, "Export Render", false)] {
+            draw_cut_footer_button(items, r, label, "", false, hit(r, self.cursor.0, self.cursor.1), disabled);
+        }
     }
     fn slider_fraction(&self, row: RectPx, x: f32) -> f64 {
         let (start, width) = slider_span(row);
@@ -3359,7 +3364,6 @@ impl Panel {
     }
     fn row(&self, i: usize, vp: (f32, f32)) -> RectPx {
         if self.picker.is_some() { return self.picker_row(i, vp); }
-        let r = Self::bounds(vp);
         let spatial=self.spatial_count();let masks=self.mask_count();
         let width=self.right(vp)-32.;
         let paired=i>=masks&&i<spatial;
@@ -3370,7 +3374,7 @@ impl Panel {
         let w=if paired {(width-12.)/2.}else{width};
         RectPx {
             x: vp.0 - self.right(vp) + 16.0 + column as f32*(w+12.),
-            y: r.y + 164.0 + offset - self.scroll,
+            y: self.fields_clip(vp).y + offset - self.scroll,
             w,
             h: if i<masks {mask_pitch(width)-8.} else if paired {96.} else {36.},
         }
@@ -3404,7 +3408,7 @@ impl Panel {
             }
             self.scroll = (self.scroll - dy).clamp(
                 0.0,
-                (self.settings_height(vp) - (self.info(vp).y - 210.0)).max(0.0),
+                (self.settings_height(vp) - self.fields_clip(vp).h).max(0.0),
             );
             return true;
         }
@@ -3417,7 +3421,7 @@ impl Panel {
         }
         self.card_drag = None;
         if self.modal_open() { return self.picker_click(x, y, vp); }
-        if viewport.panel_visible() && hit(self.add_button(viewport), x, y) { self.open_picker(); return true; }
+        if viewport.panel_visible() && (hit(self.add_button(viewport), x, y) || hit(Self::heading_add(viewport), x, y)) { self.open_picker(); return true; }
         let r = Self::bounds(vp);
         if !hit(r, x, y) {
             return false;
@@ -3511,7 +3515,11 @@ impl Panel {
             self.seek = Some(self.timeline_time(x, timeline));
             return true;
         }
-        if !self.descriptors.is_empty() && hit(Self::settings_switch(vp), x, y) {
+        if self.right(vp) > 0. && hit(self.inspector_actions(vp)[0], x, y) {
+            if self.modifies_video() { self.request_preview(); }
+            return true;
+        }
+        if self.right(vp) > 0. && hit(Self::settings_switch(vp), x, y) {
             self.toggle_enabled(self.selected);
             return true;
         }
@@ -3780,6 +3788,7 @@ impl Panel {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
+        self.source_codec.clone_from(&info.codec);
         self.duration = info.duration;
         self.fps = info.fps.max(1.0);
         let context = (
@@ -3856,6 +3865,50 @@ impl Panel {
             });
         }
     }
+    fn heading_add(viewport: PageViewport) -> RectPx {
+        RectPx { x: viewport.panel_x + viewport.panel_width - RAIL_PAD_X - 24.,
+            y: HEADER_H + SOURCE_SUMMARY_H + RAIL_PAD_Y, w: 24., h: 24. }
+    }
+
+    fn draw_chain_heading(&self, items: &mut Vec<Item>, viewport: PageViewport) {
+        let x = viewport.panel_x + RAIL_PAD_X;
+        let w = viewport.panel_width - 2. * RAIL_PAD_X;
+        let card = RectPx { x, y: HEADER_H + 10., w, h: 33. };
+        items.push(Item::Shape(picker::ui_shape(card, hex_color(0x92ab9a)).radius(5.)
+            .shadow(figleaf::Shadow::inner([0., 0., 0., 0.52], [1., 2.], 1.9))));
+        let thumb = RectPx { x: x + 11., y: card.y + 4., w: 44., h: 25. };
+        let aspect = self.source_dims[0].max(1) as f32 / self.source_dims[1].max(1) as f32;
+        let u = (thumb.w / thumb.h / aspect).min(1.);
+        let v = (aspect * thumb.h / thumb.w).min(1.);
+        items.push(Item::Clip(Some(card)));
+        items.push(Item::Video { a: self.source, b: self.source, r: thumb,
+            uv: [(1.-u)/2., (1.-v)/2., (1.+u)/2., (1.+v)/2.], mode: VideoMode::Tex, p0: 3., p1: 0. });
+        let ink = hex_color(0x414936);
+        let mut tx = thumb.x + thumb.w + 6.;
+        ui_label(items, tx, card.y + 10., 10., ink, self.filename.to_uppercase(), Align::Left, x + w - tx - 6.);
+        let ext = std::path::Path::new(&self.filename).extension().unwrap_or_default().to_string_lossy();
+        for label in [format!("{}P", self.source_dims[1]), format!("{}FPS", fps_label(self.fps)),
+            self.source_codec.to_uppercase(), ext.to_uppercase()] {
+            let width = 7. + 5.8 * label.chars().count() as f32;
+            if tx + width > x + w - 4. { break; }
+            if label.is_empty() { continue; }
+            let badge = RectPx { x: tx, y: card.y + 17., w: width, h: 12. };
+            items.push(Item::Rect(RectItem { radius: 3., border_w: 1., border_color: ink,
+                ..RectItem::new(badge, hex_color(0x92ab9a)) }));
+            ui_label(items, tx + width / 2., badge.y + 6., 9., ink, label, Align::Center, width - 2.);
+            tx += width + 3.;
+        }
+        items.push(Item::Clip(None));
+        items.push(Item::Rect(RectItem::new(RectPx { x: viewport.panel_x, y: HEADER_H + SOURCE_SUMMARY_H - 1.,
+            w: viewport.panel_width, h: 1. }, hex_color(0x373737))));
+        let add = Self::heading_add(viewport);
+        crate::app::sidebar_heading(items, x, add.y + 12., (add.x - x - 4.).min(115.),
+            "Processors", Some(self.added.iter().filter(|v| **v).count()));
+        items.push(Item::Rect(RectItem { radius: 7., border_w: 1., border_color: hex_color(0x656565),
+            ..RectItem::new(add, hex_color(if hit(add, self.cursor.0, self.cursor.1) { 0x242424 } else { 0x050506 })) }));
+        ui_label(items, add.x + 12., add.y + 12., 16., WORKSPACE_DIM, "+", Align::Center, add.w);
+    }
+
     /// The left column as the Sources rail draws it (278:584): a heading
     /// strip, compact processor rows (name, categories, OFF/ON switch) ringed
     /// orange on the focused one, then the folding focused inspector and the
@@ -3870,13 +3923,7 @@ impl Panel {
             RectPx { x: viewport.panel_x, y: HEADER_H, w: l, h: Self::bottom(vp) - HEADER_H },
             hex_color(0x050505),
         )));
-        let (hx, hy) = (viewport.panel_x + 15., HEADER_H + RAIL_PAD_Y + RAIL_HEAD_H / 2.0);
-        crate::app::sidebar_heading(items, hx, hy, l - 30. - if l >= 250. { 66. } else { 0. }, "Processors", Some(self.added.iter().filter(|v| **v).count()));
-        let on = self.enabled.iter().filter(|e| **e).count();
-        if !self.descriptors.is_empty() && l >= 250. {
-            items.push(Item::Text(TextItem { regular: true, align: Align::Right, valign: VAlign::Middle, max_width: Some(70.0),
-                ..TextItem::new(viewport.panel_x + l - RAIL_PAD_X - 14.0, hy, 11.0, if on > 0 { hex_color(CUT_HEADER_BLUE) } else { subtle }, format!("{on} ACTIVE")) }));
-        }
+        self.draw_chain_heading(items, viewport);
         let list = self.list(viewport);
         let visible = self.visible();
         if !visible.is_empty() {
@@ -3926,15 +3973,13 @@ impl Panel {
             // Full layout anchored at the top, clipped while it folds.
             items.push(Item::Clip(Some(pane)));
             let list = self.renders_list(viewport);
-            items.push(Item::Rect(RectItem { radius: 8., ..RectItem::new(list, hex_color(INSPECTOR_BG)) }));
+            items.push(Item::Rect(RectItem { radius: 14., border_w: 1., border_color: hex_color(0x2e2e2e), ..RectItem::new(list, hex_color(0x121212)) }));
             let hy = pane.y + SECTION_HEAD_H / 2.0 + 2.0;
-            crate::app::sidebar_heading(items, pane.x, hy, pane.w - if pane.w >= 220. { 74. } else { 0. }, "Renders", Some(self.visible_renders().count()));
-            if pane.w >= 220. { items.push(Item::Text(TextItem { regular: true, align: Align::Right, valign: VAlign::Middle, max_width: Some(70.0),
-                ..TextItem::new(pane.x + pane.w - 16.0, hy, 10.0, WORKSPACE_DIM, "` cycles") })); }
+            crate::app::sidebar_heading(items, pane.x, hy, pane.w, "Renders", Some(self.visible_renders().count()));
             items.push(Item::Clip(Some(list)));
             if self.visible_renders().next().is_none() {
                 items.push(Item::Text(TextItem { regular: true, wrap: Some(pane.w - 32.0),
-                    ..TextItem::new(pane.x + 16.0, list.y + 6.0, 11.0, WORKSPACE_DIM,
+                    ..TextItem::new(pane.x + 16.0, list.y + 20.0, 11.0, WORKSPACE_DIM,
                         "Nothing rendered for this source yet. Click a render to return to its frame, chain and settings.") }));
             }
             for (n, r) in self.visible_renders().rev().enumerate() {
@@ -4016,10 +4061,7 @@ impl Panel {
         }
         draw_rail_grip(items, grip, grip.w, hit(grip, self.cursor.0, self.cursor.1));
     }
-    /// Focused inspector (278:609), for the focused processor, under its
-    /// settings in the right column: the name as the title row, five mono
-    /// rows between solid hairlines (categories first) and the registry ID
-    /// where Sources puts the path.
+    /// Identity block above the presets in the Process inspector.
     fn draw_info(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
         let pane = self.info(vp);
         if pane.h <= 0.0 || self.descriptors.is_empty() {
@@ -4027,58 +4069,29 @@ impl Panel {
         }
         let i = self.selected;
         let d = &self.descriptors[i];
-        let c = self.capabilities[i];
-        let (y, x0, x1) = (pane.y, pane.x + 16.0, pane.x + pane.w - 16.0);
+        let x = pane.x + 10.;
+        let tx = x + 32.;
+        let width = pane.x + pane.w - tx - 10.;
         items.push(Item::Clip(Some(pane)));
-        items.push(Item::Rect(RectItem::new(pane, hex_color(INSPECTOR_BG))));
-        items.push(Item::Rect(RectItem::new(RectPx { h: 1.0, ..pane }, hex_color(0x303234))));
-        // The default processor icon where the chain-position badge was: no
-        // processor supplies its own yet. The SVG carries the tile's outline.
-        let tile = RectPx { x: x0, y: y + 17.0, w: 24.0, h: 24.0 };
-        items.push(Item::Rect(RectItem { radius: 6.0, ..RectItem::new(tile, hex_color(0x1c1d1c)) }));
-        items.push(Item::FrameIcon { x: tile.x, y: tile.y, index: PROCESSOR_ICON });
-        let text_x = x0 + 32.0;
-        items.push(Item::Text(TextItem { header: true, valign: VAlign::Middle, max_width: Some(x1 - text_x),
-            ..TextItem::new(text_x, y + 28.0, 13.0, hex_color(SOURCE_INK), d.name.as_str()) }));
-        // The categories lead the description, in the focus colour.
-        let category = category_label(&self.categories[i]);
-        items.push(Item::Text(TextItem { regular: true, valign: VAlign::Middle, max_width: Some(x1 - text_x),
-            ..TextItem::new(text_x, y + 46.0, 11.0, hex_color(0xff8d28), category.as_str()) }));
-        let description_height = if let Some(description) = self.info_description() {
-            let area = RectPx { x: text_x, y: y + 67.0, w: (x1 - text_x).max(1.0), h: 42.0 };
+        let tag = RectPx { x, y: pane.y + 10., w: 107., h: 12. };
+        items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(tag, hex_color(0xffcf00)) }));
+        ui_label(items, x + 3., tag.y + 6., 9., hex_color(0x141414), "PROCESSOR SETTINGS", Align::Left, tag.w - 6.);
+        let switch = Self::settings_switch(vp);
+        draw_processor_switch(items, switch, self.enabled[i], self.switch_position(i, Instant::now()));
+        items.push(Item::FrameIcon { x, y: pane.y + 28., index: PROCESSOR_ICON });
+        text(items, tx, pane.y + 33., 13., &d.name, hex_color(SOURCE_INK), width);
+        text(items, tx, pane.y + 52., 11., &category_label(&self.categories[i]), hex_color(0xff9d00), width);
+        if pane.h > INFO_H {
+            let description = self.info_description().map(str::to_owned)
+                .unwrap_or_else(|| input_label(self.capabilities[i]));
+            let area = RectPx { x: tx, y: pane.y + 75., w: width, h: 44. };
             items.push(Item::Clip(Some(area)));
-            items.push(Item::Text(TextItem {
-                inspector: 1,
-                wrap: Some(area.w),
-                ..TextItem::new(area.x, area.y, 11.0, hex_color(0xa3a5a8), description)
-            }));
+            items.push(Item::Text(TextItem { regular: true, wrap: Some(width),
+                ..TextItem::new(tx, area.y, 11., WORKSPACE_DIM, description) }));
             items.push(Item::Clip(Some(pane)));
-            INFO_DESCRIPTION_H
-        } else {
-            0.0
-        };
-        let y = y + description_height;
-        for ry in [y + 67.0, y + 182.0] {
-            items.push(Item::Rect(RectItem::new(
-                RectPx { x: x0, y: ry, w: x1 - x0, h: 1.0 }, hex_color(0x303234))));
         }
-        let settings = format!("{} fields · {} presets", self.fields.len(), d.presets.len());
-        // Rows sit under the name, past the icon; the input shape is already
-        // in the settings header's summary line.
-        for (k, (key, value)) in [
-            ("Category", category),
-            ("Role", role_label(c).to_string()),
-            ("Preview", if self.supported[i] { "Frame preview".into() } else { "Not supported".into() }),
-            ("Settings", settings),
-        ].into_iter().enumerate() {
-            let ry = y + 92.5 + k as f32 * 24.0;
-            items.push(Item::Text(TextItem { regular: true, valign: VAlign::Middle, max_width: Some(78.0),
-                ..TextItem::new(x0 + 31.0, ry, 11.0, WORKSPACE_DIM, key) }));
-            items.push(Item::Text(TextItem { regular: true, align: Align::Right, valign: VAlign::Middle, max_width: Some(pane.w - 141.0),
-                ..TextItem::new(x1, ry, 10.0, hex_color(0xc8c8c8), value) }));
-        }
-        items.push(Item::Text(TextItem { regular: true, valign: VAlign::Middle, max_width: Some(pane.w - 32.0),
-            ..TextItem::new(x0, y + 200.0, 10.0, hex_color(INSPECTOR_PATH), d.id.as_str()) }));
+        text(items, tx, pane.y + pane.h - 19., 10., &d.id, hex_color(INSPECTOR_PATH), width);
+        items.push(Item::Rect(RectItem::new(RectPx { y: pane.y + pane.h - 1., h: 1., ..pane }, hex_color(0x303030))));
         items.push(Item::Clip(None));
     }
     /// Use the dimensions and fit of the image actually displayed, including
@@ -4130,7 +4143,7 @@ impl Panel {
                 w: vp.0 - right,
                 h: r.h,
             },
-            hex_color(0x0f0f0f),
+            hex_color(0x000000),
         )));
         if viewport.panel_visible() { self.draw_rail(items, viewport); }
         let v = self.viewer(viewport);
@@ -4847,7 +4860,7 @@ mod tests {
                     let mut items = Vec::new();
                     panel.draw(&mut items, viewport, 1, (zoom, (0.5, 0.5)), show_ui, |items, video| video.draw(items, true));
                     let picture = items.iter().find_map(|item| match item {
-                        Item::Video { r, .. } => Some(r), _ => None,
+                        Item::Video { r, p0: 0.0, .. } => Some(r), _ => None,
                     }).unwrap();
                     let expected = if rendered { 3840.0 } else { 1920.0 };
                     assert!((picture.w * scale - expected).abs() < 0.01);
@@ -5498,7 +5511,7 @@ mod tests {
             Item::Text(t) if t.text == p.descriptors[0].name => Some(t),
             _ => None,
         }).unwrap();
-        assert_eq!((label.x, label.y), (lifted.x + 13.0, lifted.y + lifted.h / 2.0));
+        assert_eq!((label.x, label.y), (lifted.x + 31.0, lifted.y + lifted.h / 2.0));
         assert!(matches!(items.iter().rev().find(|item| matches!(item, Item::Clip(_))),
             Some(Item::Clip(None))), "the floating card is painted above the clipped panels");
         let displaced_id = p.descriptors[1].id.clone();
