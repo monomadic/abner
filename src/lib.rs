@@ -332,7 +332,7 @@ pub fn run(registry: abner_processor_api::Registry) -> anyhow::Result<()> {
     }
     app.set_processors(registry);
     if process_workspace {
-        app.select_workspace_mode(4);
+        app.select_workspace_mode(app::WorkspacePage::Process);
     }
     if let Some(id) = processor {
         app.start_processor(&id, processor_settings)
@@ -341,7 +341,7 @@ pub fn run(registry: abner_processor_api::Registry) -> anyhow::Result<()> {
         if processor_mask { app.open_processor_mask(processor_mask_ask, processor_autodetect); }
     }
     if add_processor { app.open_processor_picker(); }
-    if export_workspace || export_run.is_some() { app.select_workspace_mode(5); }
+    if export_workspace || export_run.is_some() { app.select_workspace_mode(app::WorkspacePage::Export); }
     // The same press as the page's Export button, to a file named up front:
     // the processor chain set up above, the whole clip, the page's default
     // codec settings, the container from OUT's extension.
@@ -671,7 +671,7 @@ impl Runner {
                     if self.app.videos.len() == count {
                         self.app.notify(format!("Rendered {}, but could not open it as a source", path.display()));
                     } else {
-                        self.app.select_workspace_mode(0);
+                        self.app.select_workspace_mode(app::WorkspacePage::Sources);
                     }
                     self.animating = true;
                     if let Some(w) = &self.window { w.request_redraw(); }
@@ -1211,7 +1211,7 @@ impl ApplicationHandler for Runner {
             self.animating = true;
             if let Some(w) = &self.window { w.request_redraw(); }
         }
-        if let Some(mode) = open::take_view_request() {
+        if let Some(mode) = open::take_view_request().and_then(app::WorkspacePage::from_menu_tag) {
             self.app.select_workspace_mode(mode);
             self.animating = true;
             if let Some(w) = &self.window { w.request_redraw(); }
@@ -1239,7 +1239,7 @@ impl ApplicationHandler for Runner {
             self.app.notify(message);
             if let Some(w) = &self.window { w.request_redraw(); }
         }
-        open::sync_menus(self.app.workspace_mode(), self.app.ready(), self.app.can_export(), self.app.edit_history(), self.app.mask_menu());
+        open::sync_menus(self.app.workspace_mode() as usize, self.app.ready(), self.app.can_export(), self.app.edit_history(), self.app.mask_menu());
         // The cadence rules live in `schedule` (tested there), not here.
         let Some(w) = &self.window else { return };
         match schedule::next_frame(

@@ -9,7 +9,7 @@ pub(crate) enum Owner {
 pub(crate) struct Editor {
     pub owner: Owner,
     pub source: usize,
-    pub return_mode: usize,
+    pub return_mode: crate::app::WorkspacePage,
     pub original_mask: Option<Mask>,
 }
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
