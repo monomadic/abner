@@ -14,7 +14,7 @@
 #
 #   1. cargo builds the release binary
 #   2. assembles the standard Contents/{MacOS,Resources,Frameworks} layout
-#   3. renders assets/app-icon.png to Resources/AppIcon.icns
+#   3. copies assets/icon.icns to Resources/AppIcon.icns
 #   4. writes Info.plist (version + git hash baked in)
 #   5. copies every non-system dylib the binary — and each --with-cli-tools
 #      CLI — transitively links against into Contents/Frameworks, rewriting
@@ -158,29 +158,8 @@ if [ "$WITH_CLI_TOOLS" = 1 ]; then
 fi
 
 # --- icon ------------------------------------------------------------------
-# 1024px base PNG → .icns (all the standard sizes via sips + iconutil).
-make_icns() {
-  local src="$1" out="$2"
-  local iconset size d
-  iconset="$(mktemp -d)/icon.iconset"
-  mkdir -p "$iconset"
-  for size in 16 32 128 256 512; do
-    sips -z "$size" "$size" "$src" --out "$iconset/icon_${size}x${size}.png" >/dev/null
-    d=$((size * 2))
-    sips -z "$d" "$d" "$src" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
-  done
-  iconutil -c icns "$iconset" -o "$out"
-  rm -rf "$(dirname "$iconset")"
-}
-
-echo "==> rendering AppIcon.icns"
-# assets/app-icon.png is the app icon SLOT: a generic path, so swapping
-# the icon is dropping a new square PNG there rather than editing this
-# script and main.rs's include_bytes! in lockstep (both read this file).
-# The alternates in assets/icons/ become the icon by being copied over it.
-ICON_SRC="$ROOT/assets/app-icon.png"
-[ -f "$ICON_SRC" ] || { echo "error: $ICON_SRC missing" >&2; exit 1; }
-make_icns "$ICON_SRC" "$RESOURCES/AppIcon.icns"
+echo "==> copying AppIcon.icns"
+cp "$ROOT/assets/icon.icns" "$RESOURCES/AppIcon.icns"
 
 # The launch window's moving floor (main.rs `backdrop_path`). Optional:
 # without it the app draws the still plate baked into the binary.
