@@ -1273,7 +1273,7 @@ mod tests {
         assert!(p.visible().is_empty());
         assert!(p.chain().is_empty());
         assert!(!p.modifies_video());
-        assert_eq!(p.viewer((1280.0, 800.0)).w, 1000.0);
+        assert_eq!(p.viewer((1280.0, 800.0)).w, 990.0);
         let b = p.add_button((1280.0, 800.0));
         assert!(p.click(b.x + 10.0, b.y + 10.0, (1280.0, 800.0)));
         assert!(p.modal_open());

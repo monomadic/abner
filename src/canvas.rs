@@ -37,6 +37,15 @@ pub(crate) struct Canvas {
     pub timeline: Option<TimelineLayout>,
 }
 impl Canvas {
+    pub const RADIUS: f32 = 10.;
+    pub const TOP_CORNERS: [f32; 4] = [Self::RADIUS, Self::RADIUS, 0., 0.];
+
+    /// Keep an exposed window edge inset. A right inspector occupies that space
+    /// itself, including while it slides into view.
+    pub fn column_width(window: f32, left: f32, right_sidebar: f32) -> f32 {
+        (window - left - right_sidebar.max(10.)).max(1.)
+    }
+
     pub fn new(r: RectPx) -> Self {
         Self {
             r,
@@ -208,6 +217,10 @@ impl ButtonBar {
         self.draw_radii(items, [4.0, 4.0, 0.0, 0.0]);
     }
     /// Paint the bar to its rounded bounds, without a rule across the canvas edge.
+    pub fn draw_below_canvas(&self, items: &mut Vec<Item>) {
+        self.draw_radii(items, [0., 0., Canvas::RADIUS, Canvas::RADIUS]);
+    }
+
     pub fn draw_radii(&self, items: &mut Vec<Item>, radii: [f32; 4]) {
         let r = self.r;
         use figleaf::{Rect, Shadow, Shape};

@@ -254,7 +254,6 @@ impl Drop for Page {
         self.cancel();
     }
 }
-const CANVAS_RADIUS: f32 = 10.;
 #[derive(Clone, Copy)]
 pub(crate) struct Layout {
     pub sidebar: RectPx,
@@ -278,7 +277,7 @@ impl Layout {
         };
         let bounds = RectPx {
             x: edge + 20., y: sidebar.y,
-            w: vp.0 - edge - 30., h: sidebar.h,
+            w: Canvas::column_width(vp.0, edge + 20., 0.), h: sidebar.h,
         };
         let attachment_h = (vp.1 * 0.325).clamp(176., 263.);
         let canvas = Canvas::layout(bounds, true, Some(TimelineAttachment {
@@ -1257,8 +1256,8 @@ impl Page {
         let ink = hex_color(0xf4f3ed);
         let dim = hex_color(0xc6c8c0);
         surface(items,l.transport,0x000000,0.);
-        let corners=[CANVAS_RADIUS,CANVAS_RADIUS,0.,0.];
-        surface(items, l.video, 0x242322, CANVAS_RADIUS);
+        let corners=Canvas::TOP_CORNERS;
+        l.canvas.ground_radii(items, corners);
         let current = self.current();
         let idx = if current.is_some() && !self.original { slot } else { source };
         let picture = crate::canvas::zoomed(self.base_rect(vp,show_ui,info),view.0,view.1);
@@ -1269,7 +1268,7 @@ impl Page {
         } else { items.push(Item::Video{a:idx,b:idx,r:picture,uv:[0.,0.,1.,1.],mode:VideoMode::Tex,p0:0.,p1:0.}); }
         l.canvas.recess_radii(items,corners);
         items.push(Item::Clip(None));
-        l.canvas.button_bar.unwrap().draw_radii(items, [0., 0., CANVAS_RADIUS, CANVAS_RADIUS]);
+        l.canvas.button_bar.unwrap().draw_below_canvas(items);
         if !self.sidebar_hidden { self.draw_sidebar(items, vp, l, source, info); }
         let card=l.job_card();
         items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(card.x,card.y,card.w,card.h)).radius(8.)

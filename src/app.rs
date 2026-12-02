@@ -3592,7 +3592,7 @@ impl App {
             if inplace {
                 // A ring and a line name what is being edited, where the
                 // picture is: nothing else about the page has changed.
-                items.push(Item::Rect(RectItem { radius: CANVAS_RADIUS, border_w: 2., border_color: ACCENT, ..RectItem::new(canvas, [0.; 4]) }));
+                items.push(Item::Rect(RectItem { radius: Canvas::RADIUS, border_w: 2., border_color: ACCENT, ..RectItem::new(canvas, [0.; 4]) }));
                 items.push(Item::Rect(RectItem { radius: 3., ..RectItem::new(RectPx { x: canvas.x + 14., y: canvas.y + 15., w: 6., h: 6. }, ACCENT) }));
                 ui_label(&mut items, canvas.x + 28., canvas.y + 18., 10., hex_color(0x9fd0ff),
                     format!("EDITING MASK · {}", self.mask_owner_name().to_uppercase()), Align::Left, canvas.w - 40.);
@@ -3607,7 +3607,7 @@ impl App {
             board.recess(&mut items);
             let bar = if inplace { self.processors.tool_bar(vp) } else { ButtonBar::at(canvas.x,HEADER_H,canvas.w) };
             items.push(Item::Clip(Some(bar.r)));
-            if inplace { bar.draw_radii(&mut items, [0., 0., CANVAS_RADIUS, CANVAS_RADIUS]); } else { bar.draw(&mut items); }
+            if inplace { bar.draw_below_canvas(&mut items); } else { bar.draw(&mut items); }
             let controls = self.embedded_editor_controls();
             for c in &controls {
                 if !contains(bar.r, c.r.x, c.r.y) { continue; }
@@ -4768,7 +4768,7 @@ impl App {
         let canvas = self.workspace().canvas;
         let board = Canvas::new(canvas);
         // Timeline's picture meets the header on a rounded canvas, its bar below.
-        let corners = if self.cut_mode || self.workspace_mode() == 0 { [CANVAS_RADIUS, CANVAS_RADIUS, 0.0, 0.0] } else { [0.0; 4] };
+        let corners = if self.cut_mode || self.workspace_mode() == 0 { Canvas::TOP_CORNERS } else { [0.0; 4] };
         if self.show_ui {
             board.ground_radii(items, corners);
         }
@@ -4872,7 +4872,7 @@ impl App {
         }
         let sources = self.workspace_mode() == 0;
         if let Some(bar) = l.surface.button_bar {
-            if sources { bar.draw_radii(items, [0., 0., CANVAS_RADIUS, CANVAS_RADIUS]); } else { bar.draw(items); }
+            if sources { bar.draw_below_canvas(items); } else { bar.draw(items); }
         }
         for control in self.controls() {
             let hovered = contains(control.r, self.cursor.0, self.cursor.1) && self.cursor_inside;
@@ -7105,7 +7105,7 @@ impl App {
         items.push(Item::Rect(RectItem::new(l.timeline, hex_color(CUT_TL))));
         items.push(Item::Rect(RectItem::new(RectPx { h: 1.0, ..l.timeline }, rule)));
 
-        if let Some(bar) = l.surface.button_bar { bar.draw_radii(items, [0.0, 0.0, CANVAS_RADIUS, CANVAS_RADIUS]); }
+        if let Some(bar) = l.surface.button_bar { bar.draw_below_canvas(items); }
         // ---- Figma timeline header ----
         let controls = self.controls();
         for control in controls.iter().filter(|c|matches!(c.action,Action::LaunchEditor(_) | Action::CopySource)) {
@@ -8168,8 +8168,6 @@ fn wrap_text(text: &str, columns: usize) -> Vec<String> {
 }
 
 const CUT_TOOLBAR_H: f32 = 50.0;
-/// The Timeline canvas's corner radius (Process uses the same).
-const CANVAS_RADIUS: f32 = 10.0;
 /// Minimum width for Timeline's right inspector.
 const CUT_COLUMNS_MIN_W: f32 = 1000.0;
 const CUT_TIMELINE_H: f32 = 198.0;
@@ -8296,7 +8294,7 @@ impl Workspace {
             let side_w = if w >= CUT_COLUMNS_MIN_W { CUT_SIDE_W } else { 0.0 };
             let side_in = (side_w * ease(side_slide)).round();
             let side = if side_in > 0.0 { side_w } else { 0.0 };
-            let surface = Canvas::layout(RectPx { x:rail, y:HEADER_H, w:(w-side_in-rail).max(1.), h:(h-CUT_STATUS_H-HEADER_H).max(0.) },
+            let surface = Canvas::layout(RectPx { x:rail, y:HEADER_H, w:Canvas::column_width(w, rail, side_in), h:(h-CUT_STATUS_H-HEADER_H).max(0.) },
                 true, Some(TimelineAttachment { x:0.,width:w,transport_height:CUT_TOOLBAR_H,lanes_height:lanes })).bar_below();
             let attached = surface.timeline.unwrap();
             let transport_y = attached.transport.y;
@@ -8316,7 +8314,7 @@ impl Workspace {
         if visible && sources {
             surface = surface.bar_below();
             let bar = surface.button_bar.as_mut().unwrap();
-            surface.r.w = (surface.r.w - 10.).max(1.);
+            surface.r.w = Canvas::column_width(w, rail, 0.);
             surface.r.h += bar.r.h - 30.;
             bar.r = RectPx { y: surface.r.y + surface.r.h, w: surface.r.w, h: 30., ..bar.r };
         }
@@ -10279,7 +10277,7 @@ mod tests {
         app.tick(RAIL_SLIDE_S, (1280.0, 1100.0), 2.0);
         let l = app.workspace();
         assert!(!app.show_inspector && app.show_sources);
-        assert_eq!((l.side.w, l.canvas.x + l.canvas.w, l.rail), (0.0, 1280.0, SOURCES_DEFAULT_W));
+        assert_eq!((l.side.w, l.canvas.x + l.canvas.w, l.rail), (0.0, 1270.0, SOURCES_DEFAULT_W));
         app.mouse_down(t.x + 16.0, t.y + 14.0);
         app.mouse_up();
         app.tick(RAIL_SLIDE_S, (1280.0, 1100.0), 2.0);

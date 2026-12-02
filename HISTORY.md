@@ -1,5 +1,11 @@
 # abner — history
 
+## 2026-12-02 — Canvas edges across workspaces
+
+Export uses the shared canvas background and meets its button bar along a
+straight edge. All four workspaces leave a 10-point right margin when the
+canvas has no inspector beside it.
+
 ## 2026-12-02 — Shared workspace bars and source sidebar
 
 The header toggle controls the active page's left column. Sources and Timeline

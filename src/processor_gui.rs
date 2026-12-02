@@ -50,8 +50,6 @@ const RAIL_PAD_X: f32 = 10.0;
 const RAIL_PAD_Y: f32 = 14.0;
 /// The Move up / down strip: 27px buttons on 6px of padding.
 const ACTIONS_H: f32 = 39.0;
-/// The canvas's corner radius; the bar under the picture carries the lower pair.
-const CANVAS_RADIUS: f32 = 10.0;
 /// The host's own setting in a processor's settings object: how much to
 /// shrink the frame before the stage (1 = off; 2 and 4 pick the stage's 2x /
 /// 4x model, declared through `Factory::scales`). Stripped before the plugin
@@ -2703,7 +2701,7 @@ impl Panel {
     }
     fn canvas_layout(&self, vp:(f32,f32)) -> Canvas {
         let x=self.left(vp);
-        let width=(vp.0-x-self.right(vp)).max(1.);
+        let width = Canvas::column_width(vp.0, x, self.right(vp));
         Canvas::layout(RectPx{x,y:HEADER_H,w:width,h:(Self::bottom(vp)-HEADER_H).max(0.)},true,
             Some(TimelineAttachment{x,width,transport_height:165.,lanes_height:0.})).bar_below()
     }
@@ -4098,7 +4096,7 @@ impl Panel {
             self.source
         };
         let board = self.canvas_layout(vp);
-        let top = [CANVAS_RADIUS, CANVAS_RADIUS, 0.0, 0.0];
+        let top = Canvas::TOP_CORNERS;
         board.ground_radii(items, top);
         board.clip(items);
         let picture = Canvas::new(self.picture_area(vp)).picture((dims[0], dims[1]), view);
@@ -4115,7 +4113,7 @@ impl Panel {
         board.recess_radii(items, top);
         items.push(Item::Clip(Some(r)));
         let header = board.button_bar.unwrap().r;
-        board.button_bar.unwrap().draw_radii(items, [0.0, 0.0, CANVAS_RADIUS, CANVAS_RADIUS]);
+        board.button_bar.unwrap().draw_below_canvas(items);
         let resolution = |dims: [u32; 2]| match dims {
             [3840, 2160] | [4096, 2160] => "4k".to_owned(),
             [7680, 4320] => "8k".to_owned(),
@@ -6728,7 +6726,7 @@ mod tests {
         for vp in [(720.0, 480.0), (1280.0, 900.0), (1920.0, 1080.0)] {
             let canvas = p.viewer(vp);
             assert_eq!(canvas.x, p.left(vp));
-            assert_eq!(canvas.x + canvas.w, vp.0 - p.right(vp));
+            assert_eq!(canvas.x + canvas.w, vp.0 - 10.);
             assert_eq!(canvas.y, HEADER_H);
             let bar=p.canvas_layout(vp).button_bar.unwrap();
             assert_eq!(bar.r.y, canvas.y + canvas.h);
