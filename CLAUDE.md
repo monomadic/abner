@@ -213,7 +213,7 @@ from one to the other, keeping its number.
   orange ring (`SOURCE_RING`) on the focused clip and a navy surface on the rest, then
   the 146px focused inspector. Under `SOURCE_OVERLAY_W` (260px panel) a card drops its text
   block and lays name + `codec · height / fps` on a dark strip over the preview's foot
-  (`source_overlay`). The
+  (`SourceStage::Overlay`). The
   edge drags down to `RAIL_MIN_W` (110) through two more stages (`SourceStage`): under
   `SOURCE_COMPACT_W` (180) the label, heading title, inspector and Duplicate go, and the other clips get a big centred keycap; under
   `SOURCE_KEYCAP_W` (140) the focused preview washes out under a big slot number.
@@ -226,7 +226,7 @@ from one to the other, keeping its number.
   keycap strip. Process and Export collapse their own left columns completely.
   The visibility choice follows the user across tabs. In Timeline a click on a card
   selects the clip for editing. In the mini strip (40px pitch),
-  `list`/`source_row`/`source_capacity` describe the keycaps while it is up, so
+  `SourceRailLayout` supplies visible rows and card rectangles for both drawing and input, so
   clicks, scroll and keep-visible need no second path. The toggle SLIDES the panel over 200 ms
   (`rail_slide`, `RAIL_SLIDE_S`): `Workspace::rail` is the width the layout grants this
   frame and `Workspace::panel` the panel's own, with `list`/`inspector` starting at

@@ -2711,13 +2711,12 @@ impl App {
     }
 
     fn reveal_source(&mut self) {
-        let top = self.source_offset(self.active);
-        let bottom = top + self.source_stride(self.active);
-        let height = self.workspace().list.h;
-        let scroll = self.source_scroll_offset();
-        self.source_scroll = if top < scroll { top }
-            else if bottom > scroll + height { bottom - height }
-            else { scroll }.clamp(0.0, self.source_scroll_max());
+        let rail = self.source_rail();
+        let Some(row) = rail.rows.get(self.active) else { return };
+        let bottom = row.offset + row.pitch;
+        self.source_scroll = if row.offset < rail.scroll { row.offset }
+            else if bottom > rail.scroll + rail.list.h { bottom - rail.list.h }
+            else { rail.scroll }.clamp(0., rail.max_scroll);
     }
 
     pub fn cursor_moved(&mut self, x: f32, y: f32) {
@@ -2806,10 +2805,9 @@ impl App {
     pub fn mouse_down_with_mods(&mut self, x: f32, y: f32, alt: bool, cmd: bool, shift: bool) {
         self.press_cmd = cmd;
         self.press_shift = shift;
-        if alt && self.show_ui && matches!(self.workspace_mode(), WorkspacePage::Sources | WorkspacePage::Timeline) && !self.workspace().mini && contains(self.workspace().list, x, y) {
-            let first = self.source_first();
-            if let Some(idx) = (first..(first + self.source_capacity()).min(self.videos.len()))
-                .find(|&i| contains(self.source_row(i), x, y)) {
+        if alt && self.show_ui && matches!(self.workspace_mode(), WorkspacePage::Sources | WorkspacePage::Timeline) && !self.workspace().mini && contains(self.workspace().source_list_clip(), x, y) {
+            let rail = self.source_rail();
+            if let Some(idx) = rail.visible.clone().find(|&i| contains(rail.card(i).row, x, y)) {
                 self.mouse_up();
                 self.cursor = (x, y);
                 self.cursor_inside = true;
@@ -2827,7 +2825,7 @@ impl App {
         self.mouse_up();
         if let Some((idx, _, _, true)) = copy
             && self.cursor_inside && self.show_ui && matches!(self.workspace_mode(), WorkspacePage::Sources | WorkspacePage::Timeline)
-                && contains(self.workspace().list, self.cursor.0, self.cursor.1) && idx < self.videos.len() {
+                && contains(self.workspace().source_list_clip(), self.cursor.0, self.cursor.1) && idx < self.videos.len() {
                 let at = self.source_drop_index(self.cursor.1);
                 self.duplicate_source(idx, at);
             }
@@ -2917,12 +2915,13 @@ impl App {
                 self.activate(control.action);
                 return;
             }
-            if contains(self.workspace().list, x, y) {
-                let first = self.source_first();
-                for idx in first..(first + self.source_capacity()).min(self.videos.len()) {
-                    if contains(self.source_card(idx), x, y) {
-                        if !self.workspace().mini {
-                            for (button, action) in self.source_hover_buttons(idx) {
+            if contains(self.workspace().source_list_clip(), x, y) {
+                let rail = self.source_rail();
+                for idx in rail.visible.clone() {
+                    let card = rail.card(idx);
+                    if contains(card.bounds, x, y) {
+                        if !rail.mini {
+                            for (button, action) in card.buttons() {
                                 if contains(button,x,y) {
                                     match action {
                                         SourceAction::Remove => { self.select(idx); self.close_active(); }
@@ -2933,7 +2932,7 @@ impl App {
                                 }
                             }
                         }
-                        if self.workspace().mini && idx == self.active {
+                        if rail.mini && idx == self.active {
                             // The mini strip's focused keycap reopens the rail.
                             self.sidebar_visible = true;
                         } else { self.select(idx); }
@@ -3100,8 +3099,9 @@ impl App {
             }
             return;
         }
-        if self.show_ui && contains(self.workspace().list, self.cursor.0, self.cursor.1) {
-            self.source_scroll = (self.source_scroll_offset() - dy).clamp(0.0, self.source_scroll_max());
+        if self.show_ui && contains(self.workspace().source_list_clip(), self.cursor.0, self.cursor.1) {
+            let rail = self.source_rail();
+            self.source_scroll = (rail.scroll - dy).clamp(0., rail.max_scroll);
             return;
         }
         self.pan_canvas(dx, dy);
@@ -3494,7 +3494,7 @@ impl App {
         let step = dt / DETAIL_SLIDE_S;
         let target = if self.show_detail { 1.0 } else { 0.0 };
         self.detail_slide = if self.detail_slide < target { (self.detail_slide + step).min(target) } else { (self.detail_slide - step).max(target) };
-        self.source_scroll = self.source_scroll_offset();
+        if self.source_scroll > 0. { self.source_scroll = self.source_rail().scroll; }
         self.tick_cut_hot(dt);
 
         // ---- draw list ----
@@ -3796,139 +3796,16 @@ impl App {
             self.cut.as_ref().is_some_and(|c| !c.pending_gops().is_empty())
     }
 
-    /// A rail narrower than `SOURCE_OVERLAY_W` lays each card's name and
-    /// metadata over the bottom of its preview instead of under it.
-    fn source_overlay(&self) -> bool {
-        self.workspace().panel < SOURCE_OVERLAY_W
-    }
-
-    /// How far the cards have collapsed: `Label` under the preview, `Overlay`
-    /// on it, `Thumb` the preview and keycap alone, `Keycap` the active
-    /// preview washed out under its slot number.
-    fn source_stage(&self) -> SourceStage {
-        let panel = self.workspace().panel;
-        if panel >= SOURCE_OVERLAY_W { SourceStage::Label }
-        else if panel >= SOURCE_COMPACT_W { SourceStage::Overlay }
-        else if panel >= SOURCE_KEYCAP_W { SourceStage::Thumb }
-        else { SourceStage::Keycap }
-    }
-
-    /// What a card adds to its preview's height: the text block under it,
-    /// or only the padding when the label sits on the picture.
-    fn source_chrome(&self) -> f32 {
-        if self.source_overlay() { 20.0 } else { 69.0 }
-    }
-
-    fn source_thumb_height(&self, index: usize) -> f32 {
-        let width = (self.workspace().panel - 32.0).max(1.0);
-        let (iw, ih) = self.source_dims(index);
-        // A portrait clip stops at a 4:3 card's height: `source_thumb`
-        // centres the narrower preview and `source_card` hugs it, so it
-        // doesn't fill the rail on its own.
-        let height = if self.source_stage() == SourceStage::Overlay {
-            // Fit the whole card to the source aspect, with a four-point rim around the preview.
-            ((width + 8.) * ih / iw).floor() - 8.
-        } else { width * ih / iw };
-        height.max(1.).min(width * ih / iw)
-            .min(width * PORTRAIT_THUMB_MAX)
-            .min((self.workspace().list.h - self.source_chrome()).max(1.0))
-    }
-
-    /// The picture a source card shows: the clip, or its crop once it has one.
-    fn source_dims(&self, index: usize) -> (f32, f32) {
-        let v = &self.videos[index];
-        v.input_crop.map_or((v.info.width.max(1) as f32, v.info.height.max(1) as f32), |c| (c.w.max(1.0), c.h.max(1.0)))
-    }
-
-    fn source_thumb(&self, index: usize) -> RectPx {
-        let r = self.source_row(index);
-        let (iw, ih) = self.source_dims(index);
-        let h = self.source_thumb_height(index);
-        let w = h * iw / ih;
-        RectPx { x: r.x + (r.w - w) / 2.0, y: r.y + 4.0, w, h }
-    }
-
-    fn source_pitch(&self, index: usize) -> f32 {
-        self.source_thumb_height(index) + self.source_chrome()
-    }
-
-    fn source_stride(&self, index: usize) -> f32 {
-        if self.workspace().mini { RAIL_MINI_PITCH } else { self.source_pitch(index) }
-    }
-
-    fn source_offset(&self, index: usize) -> f32 {
-        (0..index).map(|i| self.source_stride(i)).sum()
-    }
-
-    fn source_scroll_max(&self) -> f32 {
-        (self.source_offset(self.videos.len()) - self.workspace().list.h).max(0.0)
-    }
-
-    fn source_scroll_offset(&self) -> f32 {
-        self.source_scroll.clamp(0.0, self.source_scroll_max())
-    }
-
-    fn source_capacity(&self) -> usize {
-        let bottom = self.source_scroll_offset() + self.workspace().list.h;
-        let first = self.source_first();
-        let mut y = self.source_offset(first);
-        let mut count = 0;
-        for i in first..self.videos.len() {
-            if y >= bottom { break; }
-            y += self.source_stride(i);
-            count += 1;
-        }
-        count.max(1)
-    }
-
-    /// The collapsed rail's keycap for the `k`th visible clip.
-    fn mini_row(&self, k: usize) -> RectPx {
-        let l = self.workspace();
-        let partial = self.source_scroll_offset() - self.source_offset(self.source_first());
-        RectPx { x: (RAIL_MINI_W - 32.0) / 2.0,
-            y: l.list.y + k as f32 * RAIL_MINI_PITCH - partial,
-            w: 32.0, h: 32.0 }
-    }
-
-    fn source_first(&self) -> usize {
-        let scroll = self.source_scroll_offset();
-        let mut bottom = 0.0;
-        for i in 0..self.videos.len() {
-            bottom += self.source_stride(i);
-            if bottom > scroll { return i; }
-        }
-        self.videos.len().saturating_sub(1)
-    }
-
-    fn source_row(&self, index: usize) -> RectPx {
-        let l = self.workspace();
-        if l.mini { return self.mini_row(index - self.source_first()); }
-        RectPx { x: l.list.x + 12.0,
-            y: l.list.y + self.source_offset(index) - self.source_scroll_offset(),
-            w: l.panel - 24.0, h: self.source_pitch(index) - 12.0 }
-    }
-
-    /// The card as drawn: the row's height, but only as wide as its
-    /// preview plus the 4px rim, so a narrow (portrait) preview is ringed
-    /// itself rather than sitting between dark bars.
-    fn source_card(&self, index: usize) -> RectPx {
-        let r = self.source_row(index);
-        if self.workspace().mini { return r; }
-        let t = self.source_thumb(index);
-        let w = if self.source_stage() < SourceStage::Thumb {
-            (t.w + 8.0).max(r.w.min(156.0))
-        } else {
-            t.w + 8.0
-        };
-        RectPx { x: r.x + (r.w - w) / 2.0, w, ..r }
+    fn source_rail(&self) -> SourceRailLayout {
+        SourceRailLayout::new(self.workspace(), &self.videos, self.source_scroll)
     }
 
     fn source_drop_index(&self, y: f32) -> usize {
-        let first = self.source_first();
-        (first..self.videos.len()).find(|&i| {
-            let r = self.source_row(i);
-            y < r.y + r.h / 2.0
-        }).unwrap_or(self.videos.len())
+        let rail = self.source_rail();
+        (rail.visible.start..rail.rows.len()).find(|&i| {
+            let row = rail.card(i).row;
+            y < row.y + row.h / 2.
+        }).unwrap_or(rail.rows.len())
     }
 
     /// The Process page's mask editor works in place: the picture, zoom and
@@ -4984,26 +4861,14 @@ impl App {
             && self.videos[self.active].info.path.parent().is_some()
     }
 
-    /// Sources sidebar (Abner — Timeline Edit, 278:584): a stack of
-    /// preview cards — full-frame live media under a white keycap, then
-    /// the filename and a two-column metadata line — ringed orange on the
-    /// focused clip and on a navy surface otherwise. The hover checkbox,
-    /// the shared/linked chip and the footer line are the app's batch
-    /// affordances, kept where the design leaves room for them.
-    fn source_hover_buttons(&self, index: usize) -> [(RectPx, SourceAction); 3] {
-        let thumb = self.source_thumb(index);
-        let at = |dx: f32| RectPx { x: thumb.x + thumb.w - dx, y: thumb.y + 6., w: 24., h: 24. };
-        [(at(56.), SourceAction::Duplicate), (at(28.), SourceAction::Remove), (at(84.), SourceAction::Crop)]
-    }
-
     fn build_sources(&self, items: &mut Vec<Item>) {
         if self.processors.open || self.export_page.open { return; }
         let l = self.workspace();
         if l.rail <= 0.0 { return; }
         let ink = hex_color(SOURCE_INK);
         let secondary = hex_color(SOURCE_SECONDARY);
-        let label_h = 38.;
-        let first = self.source_first();
+        let rail = SourceRailLayout::new(l, &self.videos, self.source_scroll);
+        let first = rail.visible.start;
         items.push(Item::Clip(Some(RectPx { x: 0., y: HEADER_H, w: l.rail, h: RAIL_HEAD_H })));
         if l.panel >= SOURCE_COMPACT_W {
             sidebar_heading(items, l.list.x + 12., HEADER_H + RAIL_HEAD_H / 2., l.panel - 24., "Sources", Some(self.videos.len()));
@@ -5015,11 +4880,11 @@ impl App {
         if l.mini || self.rail_slide < 1.0 {
             let alpha = if l.mini { 1.0 } else { 1.0 - self.rail_slide };
             let fade = |c: [f32; 4]| [c[0], c[1], c[2], c[3] * alpha];
-            let column = RectPx { x: 0.0, y: l.list.y, w: RAIL_MINI_W, h: l.list.h };
+            let column = RectPx { w: RAIL_MINI_W, ..l.source_list_clip() };
             items.push(Item::Clip(Some(column)));
             let capacity = (column.h / RAIL_MINI_PITCH).ceil().max(1.0) as usize + 1;
-            for (k, i) in (first..(first + capacity).min(self.videos.len())).enumerate() {
-                let r = self.mini_row(k);
+            for i in first..(first + capacity).min(self.videos.len()) {
+                let r = rail.mini_row(i);
                 let active = i == self.active;
                 let hover = l.mini && self.cursor_inside && contains(r, self.cursor.0, self.cursor.1);
                 if active || hover {
@@ -5041,26 +4906,25 @@ impl App {
         // and drop the footer line when there is no room for it.
         let end = if self.cut_mode { l.transport.y }
             else { self.vp.1 - STATUS_H };
-        let visible = RectPx { x: 0.0, y: l.list.y, w: l.rail, h: l.list.h.min(end - l.list.y).max(0.0) };
+        let visible = l.source_list_clip();
         items.push(Item::Clip(Some(visible)));
-        for i in first..(first + self.source_capacity()).min(self.videos.len()) {
+        for i in rail.visible.clone() {
             let v = &self.videos[i];
-            let r = self.source_card(i);
+            let card = rail.card(i);
+            let r = card.bounds;
             let active = i == self.active;
-            let hover = self.cursor_inside && contains(r, self.cursor.0, self.cursor.1);
+            let hover = self.cursor_inside && contains(intersect(r, visible), self.cursor.0, self.cursor.1);
             items.push(Item::Rect(RectItem { radius: 10.0, border_w: 2.0,
                 border_color: hex_color(if active { SOURCE_RING } else if hover { SOURCE_EDGE_HOVER } else { SOURCE_EDGE }),
                 ..RectItem::new(r, if active { WORKSPACE_PANEL } else { hex_color(0x000000) }) }));
             // The preview sits inside the ring AND the card's 2px padding —
             // the deliberate dark rim between ring and picture — with only
             // rounded corners. Sources overlay cards use a centered image fill.
-            let thumb = self.source_thumb(i);
-            let stage = self.source_stage();
+            let thumb = card.thumb;
+            let stage = rail.stage;
             let overlay = stage == SourceStage::Overlay;
             let compact = stage >= SourceStage::Thumb;
-            let quad = if overlay {
-                RectPx { x: r.x + 4., w: r.w - 8., ..thumb }
-            } else { thumb };
+            let quad = card.preview;
             items.push(Item::Clip(Some(intersect(quad, visible))));
             items.push(Item::Rect(RectItem { radius: 6.0, ..RectItem::new(quad, WORKSPACE_PANEL) }));
             if v.delivered {
@@ -5077,8 +4941,7 @@ impl App {
             }
             // Overlaid, a dark strip across the preview's foot carries the
             // label: clipped flat on top, the preview's rounding below.
-            if overlay {
-                let strip = RectPx { x: quad.x, y: quad.y + quad.h - label_h, w: quad.w, h: label_h };
+            if let Some(strip) = card.strip {
                 items.push(Item::Clip(Some(intersect(strip, visible))));
                 items.push(Item::Rect(RectItem { radius: 6.0,
                     ..RectItem::new(RectPx { y: strip.y - 6.0, h: strip.h + 6.0, ..strip }, [0.0, 0.0, 0.0, 0.8]) }));
@@ -5106,7 +4969,7 @@ impl App {
             }
             let shared = self.videos.iter().filter(|other| other.info.path == v.info.path).count();
             if !compact && (shared > 1 || v.linked_copy) {
-                let foot = if overlay { label_h } else { 0.0 };
+                let foot = card.strip.map_or(0., |s| s.h);
                 let chip = RectPx { x: thumb.x + 7.0, y: thumb.y + (thumb.h - foot - 30.0).max(7.0), w: (thumb.w - 48.0).min(142.0), h: 23.0 };
                 items.push(Item::Rect(RectItem { radius: 5.0, ..RectItem::new(chip, hex_color(0x080d14)) }));
                 ui_label(items, chip.x + 6.0, chip.y + 11.5, 10.0, secondary,
@@ -5119,7 +4982,7 @@ impl App {
             // source, so the card says its picture is not the whole frame.
             let cropped = v.input_crop.is_some();
             if !l.mini && (hover || (cropped && !compact)) {
-                for (button, action) in self.source_hover_buttons(i) {
+                for (button, action) in card.buttons() {
                     if !hover && action != SourceAction::Crop { continue; }
                     let over = hover && contains(button,self.cursor.0,self.cursor.1);
                     ButtonBar::button(items, button, if action == SourceAction::Remove { "×" } else { "" },
@@ -5152,7 +5015,7 @@ impl App {
             // preview; the name and the metadata are 18px lines.
             // Overlaid, the same two lines sit inside the strip at 9px in.
             let (tx, tw) = if overlay { (r.x + 13.0, r.w - 26.0) } else { (r.x + 11.0, r.w - 22.0) };
-            let base = if overlay { thumb.y + thumb.h - label_h } else { thumb.y + thumb.h };
+            let base = card.strip.map_or(thumb.y + thumb.h, |strip| strip.y);
             let name = format!("{}{}", name_of(&v.info.path), if v.linked_copy { " · copy" } else { "" });
             items.push(Item::Text(TextItem { interface: true, valign: VAlign::Middle, max_width: Some(tw),
                 ..TextItem::new(tx, base + 11., 11., ink, name) }));
@@ -5192,7 +5055,7 @@ impl App {
         }
         items.push(Item::Clip(None));
         let footer = if !self.source_status.is_empty() { self.source_status.clone() }
-            else if self.videos.len() > self.source_capacity() { format!("{}–{} / {} · scroll", first+1, (first+self.source_capacity()).min(self.videos.len()), self.videos.len()) }
+            else if self.videos.len() > rail.visible.len() { format!("{}–{} / {} · scroll", first+1, rail.visible.end, self.videos.len()) }
             else if self.source_file_count() < self.videos.len() { format!("{} files", self.source_file_count()) }
             else { String::new() };
         if !footer.is_empty() && l.list.y + l.list.h + RAIL_FOOTER_H <= end {
@@ -8229,6 +8092,12 @@ struct Workspace {
     side: RectPx,
 }
 impl Workspace {
+    fn source_list_clip(&self) -> RectPx {
+        let end = if self.timeline.h > 0. { self.transport.y } else { self.transport.y + self.transport.h };
+        RectPx { x: 0., y: self.list.y, w: self.rail, h: self.list.h.min(end - self.list.y).max(0.) }
+    }
+
+
     /// `lift` is how far cut mode's lanes grow upward past their base
     /// height (frame detail, the encode rail); everything above moves with it.
     // Keep the explicit geometry/pipeline inputs at this boundary.
@@ -8533,8 +8402,95 @@ const RAIL_MIN_W: f32 = 110.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum SourceStage { Label, Overlay, Thumb, Keycap }
-/// The overlaid label's strip: two lines plus padding.
 
+struct SourceRowMetrics {
+    offset: f32,
+    pitch: f32,
+    thumb_width: f32,
+    thumb_height: f32,
+}
+
+struct SourceRailLayout {
+    list: RectPx,
+    stage: SourceStage,
+    mini: bool,
+    rows: Vec<SourceRowMetrics>,
+    scroll: f32,
+    max_scroll: f32,
+    visible: std::ops::Range<usize>,
+}
+
+impl SourceRailLayout {
+    fn new(workspace: Workspace, videos: &[Video], requested_scroll: f32) -> Self {
+        let list = workspace.list;
+        let panel = workspace.panel;
+        let stage = if panel >= SOURCE_OVERLAY_W { SourceStage::Label }
+            else if panel >= SOURCE_COMPACT_W { SourceStage::Overlay }
+            else if panel >= SOURCE_KEYCAP_W { SourceStage::Thumb }
+            else { SourceStage::Keycap };
+        let chrome = if stage == SourceStage::Label { 69. } else { 20. };
+        let width = (panel - 32.).max(1.);
+        let mut total = 0.;
+        let rows: Vec<_> = videos.iter().map(|v| {
+            let (iw, ih) = v.input_crop.map_or((v.info.width.max(1) as f32, v.info.height.max(1) as f32),
+                |crop| (crop.w.max(1.), crop.h.max(1.)));
+            let fit = width * ih / iw;
+            // Overlay cards fit the source aspect including their four-point rim.
+            let height = if stage == SourceStage::Overlay { ((width + 8.) * ih / iw).floor() - 8. } else { fit };
+            let thumb_height = height.max(1.).min(fit).min(width * PORTRAIT_THUMB_MAX).min((list.h - chrome).max(1.));
+            let pitch = if workspace.mini { RAIL_MINI_PITCH } else { thumb_height + chrome };
+            let row = SourceRowMetrics { offset: total, pitch, thumb_height, thumb_width: thumb_height * iw / ih };
+            total += pitch;
+            row
+        }).collect();
+        let max_scroll = (total - list.h).max(0.);
+        let scroll = requested_scroll.clamp(0., max_scroll);
+        let first = rows.partition_point(|r| r.offset + r.pitch <= scroll);
+        let end = rows.partition_point(|r| r.offset < scroll + list.h);
+        Self { list, stage, mini: workspace.mini, rows, scroll, max_scroll, visible: first..end }
+    }
+
+    /// Keep the first keycap aligned with the partially scrolled row during the slide.
+    fn mini_row(&self, index: usize) -> RectPx {
+        let k = index as f32 - self.visible.start as f32;
+        let offset = self.rows.get(self.visible.start).map_or(0., |row| row.offset);
+        RectPx { x: (RAIL_MINI_W - 32.) / 2., y: self.list.y + k * RAIL_MINI_PITCH - (self.scroll - offset), w: 32., h: 32. }
+    }
+
+    fn card(&self, index: usize) -> SourceCardLayout {
+        let m = &self.rows[index];
+        let y = self.list.y + m.offset - self.scroll;
+        if self.mini {
+            let row = self.mini_row(index);
+            return SourceCardLayout { row, bounds: row, thumb: row, preview: row, strip: None };
+        }
+        let row = RectPx { x: self.list.x + 12., y, w: self.list.w - 24., h: m.pitch - 12. };
+        let centered = |width| row.x + (row.w - width) / 2.;
+        let thumb = RectPx { x: centered(m.thumb_width), y: y + 4., w: m.thumb_width, h: m.thumb_height };
+        let min_width = if self.stage < SourceStage::Thumb { row.w.min(156.) } else { 0. };
+        let w = (thumb.w + 8.).max(min_width);
+        let bounds = RectPx { x: centered(w), w, ..row };
+        let overlay = self.stage == SourceStage::Overlay;
+        let preview = if overlay { RectPx { x: bounds.x + 4., w: bounds.w - 8., ..thumb } } else { thumb };
+        let strip = overlay.then(|| RectPx { y: preview.y + preview.h - 38., h: 38., ..preview });
+        SourceCardLayout { row, bounds, thumb, preview, strip }
+    }
+}
+
+struct SourceCardLayout {
+    row: RectPx,
+    bounds: RectPx,
+    thumb: RectPx,
+    preview: RectPx,
+    strip: Option<RectPx>,
+}
+
+impl SourceCardLayout {
+    fn buttons(&self) -> [(RectPx, SourceAction); 3] {
+        let at = |dx| RectPx { x: self.thumb.x + self.thumb.w - dx, y: self.thumb.y + 6., w: 24., h: 24. };
+        [(at(56.), SourceAction::Duplicate), (at(28.), SourceAction::Remove), (at(84.), SourceAction::Crop)]
+    }
+}
 
 /// The app's rows the design leaves out: the footer line above the
 /// inspector and the Duplicate / Add files buttons under it.
@@ -9542,22 +9498,22 @@ mod tests {
         let mut app = mk_app(&clip, 3);
         app.set_sources_width(280.0);
         app.tick(0.0, (1280.0, 1200.0), 2.0);
-        let before = app.source_row(0);
+        let before = app.source_rail().card(0).row;
         let t = app.t;
         app.mouse_down(280.0, HEADER_H + 20.0);
         app.cursor_moved(200.0, HEADER_H + 20.0);
         app.mouse_up();
         assert_eq!(app.workspace().rail, 200.0);
-        let after = app.source_row(0);
+        let after = app.source_rail().card(0).row;
         assert!(after.w < before.w && after.h < before.h);
         assert_eq!((app.active, app.t), (0, t));
         for (w, h) in [(1920, 1080), (1080, 1920), (1920, 800)] {
             app.videos[0].info.width = w;
             app.videos[0].info.height = h;
-            let thumb = app.source_thumb(0);
+            let thumb = app.source_rail().card(0).thumb;
             assert!((thumb.w / thumb.h - w as f32 / h as f32).abs() < 1e-5);
             assert!(thumb.h <= (app.workspace().panel - 32.0) * PORTRAIT_THUMB_MAX + 0.001, "a portrait preview stops at 4:3");
-            let card = app.source_card(0);
+            let card = app.source_rail().card(0).bounds;
             assert!(card.x <= thumb.x - 4.0 && card.x + card.w >= thumb.x + thumb.w + 4.0, "the card contains the preview rim");
             assert!((card.x + card.w / 2.0 - thumb.x - thumb.w / 2.0).abs() < 0.001, "portrait previews stay centered in label-width cards");
             assert!(thumb.h + 69.0 <= app.workspace().list.h + 0.001);
@@ -9585,11 +9541,11 @@ mod tests {
         assert!(app.workspace().mini);
         // A different keycap just selects; the focused one reopens the rail
         // at the width the drag started from.
-        let other = app.mini_row(1);
+        let other = app.source_rail().mini_row(1);
         app.mouse_down(other.x + 4.0, other.y + 4.0);
         app.mouse_up();
         assert_eq!((app.active, app.sidebar_visible), (1, false));
-        let focused = app.mini_row(1);
+        let focused = app.source_rail().mini_row(1);
         app.mouse_down(focused.x + 4.0, focused.y + 4.0);
         app.mouse_up();
         assert!(app.sidebar_visible);
@@ -9912,7 +9868,7 @@ mod tests {
         click(&mut app, |a| matches!(a, Action::CancelEdit));
         click(&mut app, |a| matches!(a, Action::LaunchEditor(false)));
         assert!(app.mask_mode && app.crop.is_none());
-        let r = app.source_row(1);
+        let r = app.source_rail().card(1).row;
         app.mouse_down(r.x + 60.0, r.y + 25.0);
         app.mouse_up();
         assert_eq!(app.active, 0, "an editor keeps its owning source");
@@ -9964,7 +9920,7 @@ mod tests {
         let Some(clip) = test_clip() else { return };
         let mut app = mk_app(&clip, 1);
         app.tick(0.0, (1280.0, 800.0), 1.0);
-        let button = app.source_hover_buttons(0)[0].0;
+        let button = app.source_rail().card(0).buttons()[0].0;
         app.cursor = (button.x + 12.0, button.y + 12.0);
         app.cursor_inside = true;
         let mut source_items = Vec::new();
@@ -9986,11 +9942,11 @@ mod tests {
         let Some(clip) = test_clip() else { return; };
         let mut app = mk_app(&clip, 2); app.vp = (1280.,800.);
         app.select(1);
-        let duplicate = app.source_hover_buttons(1)[0].0;
+        let duplicate = app.source_rail().card(1).buttons()[0].0;
         app.mouse_down(duplicate.x+12.,duplicate.y+12.); app.mouse_up();
         assert_eq!(app.videos.len(),3); assert_eq!(app.active,2);
         assert!(app.videos[2].linked_copy);
-        let remove = app.source_hover_buttons(2)[1].0;
+        let remove = app.source_rail().card(2).buttons()[1].0;
         app.mouse_down(remove.x+12.,remove.y+12.); app.mouse_up();
         assert_eq!(app.videos.len(),2); assert!(clip.exists());
     }
@@ -9999,8 +9955,8 @@ mod tests {
     fn source_crop_button_crops_that_source_and_reshapes_its_thumb() {
         let Some(clip) = test_clip() else { return; };
         let mut app = mk_app(&clip, 2); app.vp = (1280.,1100.);
-        let before = app.source_thumb(1);
-        let crop = app.source_hover_buttons(1)[2].0;
+        let before = app.source_rail().card(1).thumb;
+        let crop = app.source_rail().card(1).buttons()[2].0;
         app.mouse_down(crop.x+12.,crop.y+12.); app.mouse_up();
         assert_eq!(app.active,1);
         assert!(app.mask_mode && app.crop.is_some());
@@ -10008,7 +9964,7 @@ mod tests {
         app.crop = Some(Crop { x: 0., y: 0., w: h/2., h: h/2. });
         app.finish_editor(true);
         assert!(app.videos[1].input_crop.is_some() && app.videos[0].input_crop.is_none());
-        let after = app.source_thumb(1);
+        let after = app.source_rail().card(1).thumb;
         assert!((after.w/after.h-1.).abs()<1e-3, "the card takes the crop's shape");
         assert!((before.w/before.h-w/h).abs()<1e-3);
         // From the timeline it is still the source that is cropped.
@@ -10181,8 +10137,8 @@ mod tests {
         let mid = app.workspace();
         assert!(mid.rail > 0.0 && mid.rail < SOURCES_DEFAULT_W, "{}", mid.rail);
         assert_eq!((mid.panel, mid.canvas.x, mid.list.w), (SOURCES_DEFAULT_W, mid.rail, SOURCES_DEFAULT_W));
-        assert_eq!(app.source_row(0).w, SOURCES_DEFAULT_W - 24.0);
-        assert!(app.source_row(0).x < 12.0);
+        assert_eq!(app.source_rail().card(0).row.w, SOURCES_DEFAULT_W - 24.0);
+        assert!(app.source_rail().card(0).row.x < 12.0);
         let desc = app.tick(RAIL_SLIDE_S, (1280.0, 800.0), 2.0);
         assert!(!desc.animating || app.playing);
         let l = app.workspace();
@@ -10200,8 +10156,8 @@ mod tests {
         app.mouse_down(60.0, HEADER_H + 80.0);
         app.mouse_up();
         assert_eq!(app.active, 0);
-        let cap = app.source_row(1);
-        assert!(cap.x >= 0.0 && cap.x + cap.w <= RAIL_MINI_W && cap.y == app.source_row(0).y + RAIL_MINI_PITCH);
+        let cap = app.source_rail().card(1).row;
+        assert!(cap.x >= 0.0 && cap.x + cap.w <= RAIL_MINI_W && cap.y == app.source_rail().card(0).row.y + RAIL_MINI_PITCH);
         app.mouse_down(cap.x + 16.0, cap.y + 16.0);
         app.mouse_up();
         assert_eq!(app.active, 1);
@@ -10224,7 +10180,7 @@ mod tests {
         let l = app.workspace();
         assert_eq!((l.rail, l.canvas.x, l.transport.x, l.timeline.x), (SOURCES_DEFAULT_W, SOURCES_DEFAULT_W, 0.0, 0.0));
         assert!(l.canvas.x + l.canvas.w <= l.side.x);
-        let second = app.source_row(1);
+        let second = app.source_rail().card(1).row;
         assert!(second.y + second.h <= l.list.y + l.list.h, "two cards fit at this height");
         app.mouse_down(second.x + 60.0, second.y + 25.0);
         app.mouse_up();
@@ -10262,12 +10218,12 @@ mod tests {
         app.tick(RAIL_SLIDE_S, (1280.0, 1100.0), 2.0);
         assert_eq!(app.workspace().side.x, before.side.x);
         app.set_cut_mode(false);
-        let card = app.source_row(0);
-        assert_eq!((card.y, card.h), (HEADER_H + RAIL_HEAD_H + 10.0, app.source_pitch(0) - 12.0));
-        let thumb = app.source_thumb(0);
+        let card = app.source_rail().card(0).row;
+        assert_eq!((card.y, card.h), (HEADER_H + RAIL_HEAD_H + 10.0, app.source_rail().rows[0].pitch - 12.0));
+        let thumb = app.source_rail().card(0).thumb;
         let info = &app.videos[0].info;
         assert!((thumb.w / thumb.h - info.width as f32 / info.height as f32).abs() < 1e-5);
-        assert_eq!(app.source_row(1).y - card.y, app.source_pitch(0));
+        assert_eq!(app.source_rail().card(1).row.y - card.y, app.source_rail().rows[0].pitch);
     }
 
     #[test]
@@ -10280,16 +10236,16 @@ mod tests {
             app.source_scroll = 0.0;
             let list = app.workspace().list;
             app.cursor_moved(20.0, list.y + 12.0);
-            let before = app.source_row(0).y;
+            let before = app.source_rail().card(0).row.y;
             app.scroll(0.0, -7.5);
-            assert_eq!(app.source_first(), 0);
-            assert!((app.source_row(0).y - (before - 7.5)).abs() < 0.001);
+            assert_eq!(app.source_rail().visible.start, 0);
+            assert!((app.source_rail().card(0).row.y - (before - 7.5)).abs() < 0.001);
             app.scroll(0.0, -2.25);
-            assert!((app.source_scroll_offset() - 9.75).abs() < 0.001);
+            assert!((app.source_rail().scroll - 9.75).abs() < 0.001);
 
             // The last visible row is included even when only its top fits.
-            let last = app.source_first() + app.source_capacity() - 1;
-            let row = app.source_card(last);
+            let last = app.source_rail().visible.end - 1;
+            let row = app.source_rail().card(last).bounds;
             assert!(row.y < list.y + list.h);
             app.mouse_down(row.x + row.w / 2.0, row.y + 1.0);
             app.mouse_up();
@@ -10297,11 +10253,11 @@ mod tests {
 
             app.cursor_moved(20.0, list.y + 12.0);
             app.scroll(0.0, -100000.0);
-            assert_eq!(app.source_scroll_offset(), app.source_scroll_max());
-            let end = app.source_row(11);
+            assert_eq!(app.source_rail().scroll, app.source_rail().max_scroll);
+            let end = app.source_rail().card(11).row;
             assert!(end.y + end.h <= list.y + list.h + 0.001);
             app.scroll(0.0, 100000.0);
-            assert_eq!(app.source_scroll_offset(), 0.0);
+            assert_eq!(app.source_rail().scroll, 0.0);
         }
     }
 
@@ -10320,12 +10276,12 @@ mod tests {
             }
             app.key(Key::Char('9'));
             assert_eq!(app.active, 8);
-            assert!(app.source_first() <= 8 && app.source_first() + app.source_capacity() > 8);
-            let r = app.source_row(8);
+            assert!(app.source_rail().visible.contains(&8));
+            let r = app.source_rail().card(8).row;
             assert!(r.y + r.h <= l.list.y + l.list.h);
             app.cursor_moved(20.0, l.list.y + 12.0);
             app.scroll(0.0, 40.0);
-            assert!(app.source_first() < 8);
+            assert!(app.source_rail().visible.start < 8);
         }
         app.key(Key::Enter);
         let c = app.workspace().canvas;
@@ -12483,11 +12439,11 @@ mod tests {
             let mut app = mk_app(&clip, 3);
             app.playing = false;
             app.tick(0.0, (1280.0, 1400.0), 2.0);
-            let from = app.source_row(1);
+            let from = app.source_rail().card(1).row;
             let x = from.x + from.w / 2.0;
             let y = if destination == 3 {
-                app.source_row(2).y + app.source_pitch(2) + 10.0
-            } else { app.source_row(destination).y + 10.0 };
+                app.source_rail().card(2).row.y + app.source_rail().rows[2].pitch + 10.0
+            } else { app.source_rail().card(destination).row.y + 10.0 };
             assert!(contains(app.workspace().list, x, y));
             app.mouse_down_with_alt(x, from.y + 40.0, true);
             app.cursor_moved(x, y);
@@ -12506,7 +12462,7 @@ mod tests {
         app.set_sources_width(280.0);
         app.playing = false;
         app.tick(0.0, (1280.0, 800.0), 2.0);
-        let row = app.source_row(0);
+        let row = app.source_rail().card(0).row;
         let (x, y) = (row.x + row.w / 2.0, row.y + 40.0);
         app.mouse_down_with_alt(x, y, true);
         app.mouse_released();
