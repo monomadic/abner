@@ -17,6 +17,35 @@ enum ButtonStyle {
     Compact { primary: bool },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PreviewButton { Previous, StepBack, PlayPause, StepForward, Next }
+
+impl PreviewButton {
+    const ORDER: [Self; 5] = [Self::Previous, Self::StepBack, Self::PlayPause, Self::StepForward, Self::Next];
+}
+
+/// Five preview controls, laid out from the top-left corner of the row.
+pub(crate) struct PreviewTransport {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+}
+
+impl PreviewTransport {
+    const BUTTON: f32 = 34.;
+    const GAP: f32 = 4.;
+    pub const WIDTH: f32 = (Self::BUTTON + Self::GAP) * PreviewButton::ORDER.len() as f32 - Self::GAP;
+
+    pub fn buttons(&self) -> impl Iterator<Item = (PreviewButton, RectPx)> {
+        let count = PreviewButton::ORDER.len() as f32;
+        let width = (self.width - Self::GAP * (count - 1.)) / count;
+        PreviewButton::ORDER.into_iter().enumerate().map(move |(slot, button)| {
+            let x = self.x + slot as f32 * (width + Self::GAP);
+            (button, RectPx { x, y: self.y, w: width, h: Self::BUTTON })
+        })
+    }
+}
+
 /// A bottom attachment may span beyond the video's columns (Timeline does).
 #[derive(Clone, Copy)]
 pub(crate) struct TimelineAttachment {
