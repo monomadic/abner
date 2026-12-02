@@ -167,6 +167,7 @@ pub(crate) struct Page {
     /// timeline owns this clip, `None` to carry the source file's own.
     pub(crate) chapters: Option<Vec<crate::cut::Chapter>>,
     pub open: bool,
+    pub(crate) sidebar_hidden: bool,
     pub crop: Option<(u32, u32, u32, u32)>,
     pub prores: bool,
     pub lossless: bool,
@@ -209,6 +210,7 @@ impl Default for Page {
             inputs:Default::default(),
             chapters: None,
             open: false,
+            sidebar_hidden: false,
             crop: None,
             prores: false,
             lossless: false,
@@ -263,8 +265,9 @@ pub(crate) struct Layout {
     pub seek: RectPx,
 }
 impl Layout {
-    pub fn new(vp: (f32, f32)) -> Self {
+    pub fn new(vp: (f32, f32), sidebar_hidden: bool) -> Self {
         let side = crate::app::rail_full_width(vp.0);
+        let edge = if sidebar_hidden { 0. } else { side };
         let footer = RectPx {
             x: 0., y: vp.1 - crate::app::CUT_STATUS_H,
             w: vp.0, h: crate::app::CUT_STATUS_H,
@@ -274,8 +277,8 @@ impl Layout {
             w: side - 20., h: footer.y - crate::app::HEADER_H,
         };
         let bounds = RectPx {
-            x: side + 20., y: sidebar.y,
-            w: vp.0 - side - 30., h: sidebar.h,
+            x: edge + 20., y: sidebar.y,
+            w: vp.0 - edge - 30., h: sidebar.h,
         };
         let attachment_h = (vp.1 * 0.325).clamp(176., 263.);
         let canvas = Canvas::layout(bounds, true, Some(TimelineAttachment {
@@ -412,13 +415,13 @@ impl Page {
     }
     pub fn has_jobs(&self) -> bool { self.busy() || self.history.iter().any(Self::busy) }
     fn queue_rect(&self, vp: (f32,f32)) -> RectPx {
-        let l = Layout::new(vp);
+        let l = Layout::new(vp, self.sidebar_hidden);
         let panel = self.settings(l).panel;
         let y = panel.y + panel.h + 10.;
         RectPx { y, h: (l.footer.y - y - 6.).max(0.), ..l.sidebar }
     }
     pub fn scroll(&mut self, dy: f32, cursor: (f32,f32), vp:(f32,f32)) -> bool {
-        if !hit(self.queue_rect(vp),cursor.0,cursor.1) { return false; }
+        if self.sidebar_hidden || !hit(self.queue_rect(vp),cursor.0,cursor.1) { return false; }
         let total = self.history.len() + usize::from(self.record.is_some());
         if dy < 0. { self.queue_scroll = (self.queue_scroll+1).min(total.saturating_sub(1)); }
         else if dy > 0. { self.queue_scroll = self.queue_scroll.saturating_sub(1); }
@@ -940,8 +943,7 @@ impl Page {
             _ => false,
         }
     }
-    pub fn actions(&self, vp: (f32, f32)) -> Vec<(RectPx, &'static str, bool, Action)> {
-        let l = Layout::new(vp);
+    fn sidebar_actions(&self, vp: (f32, f32), l: Layout) -> Vec<(RectPx, &'static str, bool, Action)> {
         let settings = self.settings(l);
         let third = (settings.width - 4.) / 3.;
         let r = |col: f32, y| RectPx { x: settings.x + col*(third+2.), y, w: third, h: 21. };
@@ -965,6 +967,18 @@ impl Page {
             (RectPx { x: settings.directory.x + 38., w: settings.directory.w - 38., ..settings.directory }, "", false, Action::RevealDirectory),
             (settings.export, "Export", false, Action::Export),
         ]);
+        let queue = self.queue_rect(vp);
+        for (row, index) in (0..self.history.len() + usize::from(self.record.is_some())).rev().skip(self.queue_scroll).enumerate() {
+            let rect = RectPx { x: queue.x + 8., y: queue.y + 28. + row as f32 * 38., w: queue.w - 16., h: 34. };
+            if rect.y + rect.h > queue.y + queue.h { break; }
+            actions.push((rect, "", index == self.history.len(), Action::OpenExport(index)));
+        }
+        actions
+    }
+
+    pub fn actions(&self, vp: (f32, f32)) -> Vec<(RectPx, &'static str, bool, Action)> {
+        let l = Layout::new(vp, self.sidebar_hidden);
+        let mut actions = if self.sidebar_hidden { Vec::new() } else { self.sidebar_actions(vp, l) };
         let bar = l.canvas.button_bar.unwrap();
         actions.push((bar.trailing(148.), "Export", false, Action::Export));
         actions.push((l.footer_export(), "Run Export", false, Action::Export));
@@ -995,17 +1009,11 @@ impl Page {
                 "Open as source", false, Action::OpenAsSource));
             actions.push((job_button, "Reveal output", false, Action::Reveal));
         }
-        let queue = self.queue_rect(vp);
-        for (row, index) in (0..self.history.len() + usize::from(self.record.is_some())).rev().skip(self.queue_scroll).enumerate() {
-            let rect = RectPx { x: queue.x + 8., y: queue.y + 28. + row as f32 * 38., w: queue.w - 16., h: 34. };
-            if rect.y + rect.h > queue.y + queue.h { break; }
-            actions.push((rect, "", index == self.history.len(), Action::OpenExport(index)));
-        }
         actions
     }
 
     pub fn click(&self, vp: (f32, f32), x: f32, y: f32) -> Option<Action> {
-        let l = Layout::new(vp);
+        let l = Layout::new(vp, self.sidebar_hidden);
         if hit(
             RectPx {
                 y: l.seek.y - 12.,
@@ -1106,14 +1114,14 @@ impl Page {
         }
         None
     }
-    pub(crate) fn canvas(vp:(f32,f32),show_ui:bool) -> Canvas {
-        if show_ui { Layout::new(vp).canvas } else { Canvas::new(RectPx{x:0.,y:0.,w:vp.0,h:vp.1}) }
+    pub(crate) fn canvas(&self,vp:(f32,f32),show_ui:bool) -> Canvas {
+        if show_ui { Layout::new(vp, self.sidebar_hidden).canvas } else { Canvas::new(RectPx{x:0.,y:0.,w:vp.0,h:vp.1}) }
     }
     pub(crate) fn display_dims(&self, info:&VideoInfo)->(u32,u32) {
         self.current().filter(|_| !self.original).map_or((info.width,info.height),|f|(f.dims[0],f.dims[1]))
     }
     pub(crate) fn base_rect(&self,vp:(f32,f32),show_ui:bool,info:&VideoInfo)->RectPx {
-        Self::canvas(vp,show_ui).fit_inset(self.display_dims(info),if !show_ui {0.}else if vp.0<900. {16.}else{24.})
+        self.canvas(vp,show_ui).fit_inset(self.display_dims(info),if !show_ui {0.}else if vp.0<900. {16.}else{24.})
     }
     fn draw_source_summary(items: &mut Vec<Item>, sidebar: RectPx, source: usize, info: &VideoInfo) {
         let card = RectPx { y: sidebar.y + 2., h: 62., ..sidebar };
@@ -1157,6 +1165,44 @@ impl Page {
             export_label(items, RectPx { y: metadata.y + 13., ..metadata },
                 &info.codec.to_uppercase(), 8.5, ink, true, Align::Left);
         }
+    }
+
+    fn draw_sidebar(&self, items: &mut Vec<Item>, vp: (f32, f32), l: Layout, source: usize, info: &VideoInfo) {
+        let settings = self.settings(l);
+        let dim = hex_color(0xc6c8c0);
+        let ink = hex_color(0xf4f3ed);
+        surface(items, l.sidebar, 0x050505, 0.);
+        Self::draw_source_summary(items, l.sidebar, source, info);
+        let panel = settings.panel;
+        crate::app::sidebar_heading(items, panel.x, panel.y - 21., panel.w, "Export Settings", None);
+        items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(panel.x, panel.y, panel.w, panel.h))
+            .radius(14.).stroke(1., hex_color(0x2e2e2e), figleaf::StrokeAlign::Inside)));
+        surface(items, RectPx { x: settings.x, y: settings.export.y - 11., w: settings.width, h: 1. }, 0x303030, 0.);
+        for (title, y) in [("Codec", settings.codec), ("Container", settings.container),
+            ("Directory", settings.directory.y), ("Filename", settings.filename.y)] {
+            export_label(items, RectPx { x: settings.x, y: y - 14., w: settings.width, h: 12. },
+                title, 10., dim, true, Align::Left);
+        }
+        if self.container == Container::Webp {
+            export_label(items, RectPx { x: settings.x, y: settings.codec, w: settings.width, h: 21. },
+                "Lossless · Loop forever", 10., ink, false, Align::Left);
+        }
+        // Figma 547:5962 / 547:5966: light recessed fields with dark type.
+        // The edge is the frame's white @ 62% over the fill, baked opaque.
+        let field_ink = hex_color(0x324738);
+        let field = |items:&mut Vec<Item>,r:RectPx| {
+            items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(r.x,r.y,r.w,r.h)).radius(7.)
+                .fill(hex_color(0x9fa89f)).stroke(1.,hex_color(0xdbdedb),figleaf::StrokeAlign::Inside)
+                .shadow(figleaf::Shadow::inner([0.,0.,0.,0.45],[0.,2.],6.))));
+        };
+        field(items,settings.filename);
+        field(items,settings.directory);
+        export_label(items,RectPx{x:settings.directory.x+50.,w:settings.directory.w-60.,..settings.directory},
+            &self.directory().map(|p|p.display().to_string()).unwrap_or_default(),11.,field_ink,true,Align::Left);
+        let queue = self.queue_rect(vp);
+        let jobs = self.history.len() + usize::from(self.record.is_some());
+        surface(items, queue, 0x101010, 8.);
+        crate::app::sidebar_heading(items, queue.x + 10., queue.y + 13., queue.w - 20., "Export Queue", Some(jobs));
     }
 
     // Keep the explicit geometry/pipeline inputs at this boundary.
@@ -1206,11 +1252,10 @@ impl Page {
             return;
         }
         use crate::render::{TextItem, VAlign};
-        let l = Layout::new(vp);
-        let settings = self.settings(l);
+        let l = Layout::new(vp, self.sidebar_hidden);
+        let field_ink = hex_color(0x324738);
         let ink = hex_color(0xf4f3ed);
         let dim = hex_color(0xc6c8c0);
-        surface(items,l.sidebar,0x050505,0.);
         surface(items,l.transport,0x000000,0.);
         let corners=[CANVAS_RADIUS,CANVAS_RADIUS,0.,0.];
         surface(items, l.video, 0x242322, CANVAS_RADIUS);
@@ -1225,40 +1270,7 @@ impl Page {
         l.canvas.recess_radii(items,corners);
         items.push(Item::Clip(None));
         l.canvas.button_bar.unwrap().draw_radii(items, [0., 0., CANVAS_RADIUS, CANVAS_RADIUS]);
-        Self::draw_source_summary(items, l.sidebar, source, info);
-        let panel = settings.panel;
-        export_label(items, RectPx { y: panel.y - 32., h: 22., ..panel },
-            "Export Settings", 16., dim, true, Align::Left);
-        items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(panel.x, panel.y, panel.w, panel.h))
-            .radius(14.).stroke(1., hex_color(0x2e2e2e), figleaf::StrokeAlign::Inside)));
-        surface(items, RectPx { x: settings.x, y: settings.export.y - 11., w: settings.width, h: 1. }, 0x303030, 0.);
-        for (title, y) in [("Codec", settings.codec), ("Container", settings.container),
-            ("Directory", settings.directory.y), ("Filename", settings.filename.y)] {
-            export_label(items, RectPx { x: settings.x, y: y - 14., w: settings.width, h: 12. },
-                title, 10., dim, true, Align::Left);
-        }
-        if self.container == Container::Webp {
-            export_label(items, RectPx { x: settings.x, y: settings.codec, w: settings.width, h: 21. },
-                "Lossless · Loop forever", 10., ink, false, Align::Left);
-        }
-        // Figma 547:5962 / 547:5966: light recessed fields with dark type.
-        // The edge is the frame's white @ 62% over the fill, baked opaque.
-        let field_ink = hex_color(0x324738);
-        let field = |items:&mut Vec<Item>,r:RectPx| {
-            items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(r.x,r.y,r.w,r.h)).radius(7.)
-                .fill(hex_color(0x9fa89f)).stroke(1.,hex_color(0xdbdedb),figleaf::StrokeAlign::Inside)
-                .shadow(figleaf::Shadow::inner([0.,0.,0.,0.45],[0.,2.],6.))));
-        };
-        field(items,settings.filename);
-        field(items,settings.directory);
-        export_label(items,RectPx{x:settings.directory.x+50.,w:settings.directory.w-60.,..settings.directory},
-            &self.directory().map(|p|p.display().to_string()).unwrap_or_default(),11.,field_ink,true,Align::Left);
-        let queue = self.queue_rect(vp);
-        let jobs = self.history.len() + usize::from(self.record.is_some());
-        surface(items, queue, 0x101010, 8.);
-        let queue_title = if jobs == 0 { "Export Queue".into() } else { format!("Export Queue · {jobs}") };
-        export_label(items, RectPx { x: queue.x + 10., w: queue.w - 20., h: 26., ..queue },
-            &queue_title, 11., dim, true, Align::Left);
+        if !self.sidebar_hidden { self.draw_sidebar(items, vp, l, source, info); }
         let card=l.job_card();
         items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(card.x,card.y,card.w,card.h)).radius(8.)
             .fill(hex_color(0x171717)).stroke(3.,hex_color(0x323232),figleaf::StrokeAlign::Inside)));
@@ -1308,8 +1320,7 @@ impl Page {
         export_label(items, time_rect, &timecode(time, fps), time_size, ink, true, Align::Left);
         surface(items, l.seek, 0x303132, 0.);
         surface(items,RectPx{w:l.seek.w * (time / if self.record.is_some() { self.duration.max(0.001) } else { info.duration.max(0.001) }).clamp(0., 1.) as f32,..l.seek},0x0059ff,0.);
-        surface(items,l.footer,0x050505,0.);
-        export_label(items,RectPx{x:16.,y:l.footer.y,w:70.,h:l.footer.h},"EXPORT",10.,hex_color(0x8b8b8b),false,Align::Left);
+        crate::app::footer_bar(items, vp, "EXPORT", crate::app::ACCENT);
         let status=if paused { "Export paused".into() } else if self.busy() {render_line(done,self.count,self.frames.back().map(|f|f.frame_duration),self.duration,elapsed,self.job.as_ref().and_then(|j|j.stage.lock().ok().and_then(|s|s.clone())).as_ref(),self.frame_report().as_ref())}else{self.status.clone()};
         export_label(items,RectPx{x:252.,y:l.footer.y,w:vp.0-268.,h:l.footer.h},&status,10.,hex_color(0x8b8b8b),false,Align::Left);
         for (r,t,selected,a) in self.actions(vp) {
@@ -1674,7 +1685,7 @@ mod tests {
         });
         let actions = p.actions((720., 480.));
         let pause = actions.iter().find(|(.., a)| *a == Action::Pause).unwrap();
-        assert!(pause.0.y < Layout::new((720., 480.)).footer.y);
+        assert!(pause.0.y < Layout::new((720., 480.), false).footer.y);
         assert!(!actions.iter().any(|(.., a)| *a == Action::Reveal));
         p.apply(Action::Pause);
         let paused = p.active_elapsed();
@@ -1736,7 +1747,7 @@ mod tests {
         let mut p = Page::default();
         p.record = Some(PathBuf::from("export.mp4"));
         for vp in [(720.,480.),(900.,600.),(1280.,800.),(1440.,900.)] {
-            let l=Layout::new(vp);
+            let l=Layout::new(vp, false);
             assert_eq!(l.video.y,crate::app::HEADER_H);
             let bar = l.canvas.button_bar.unwrap();
             assert_eq!(bar.r.y, l.video.y + l.video.h);
@@ -1769,7 +1780,7 @@ mod tests {
         for vp in [(720.,480.),(1280.,800.)] {
             let actions=p.actions(vp);
             let play=actions.iter().find(|(..,a)|*a==Action::Play).unwrap().0;
-            let l=Layout::new(vp);
+            let l=Layout::new(vp, false);
             assert!(play.y+play.h <= l.job_card().y, "card sits under the transport");
             let reveal=actions.iter().find(|(..,a)|*a==Action::Reveal).unwrap();
             assert!(hit(l.job_card(),reveal.0.x,reveal.0.y));

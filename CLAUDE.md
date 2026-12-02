@@ -211,26 +211,21 @@ from one to the other, keeping its number.
   2026-10-14)**: 157px preview cards on a 12px gap (`SOURCE_H` 169) — cover-fitted
   live media with a white keycap, filename, codec · height / fps · duration — a 2px
   orange ring (`SOURCE_RING`) on the focused clip and a navy surface on the rest, then
-  the 216px focused inspector. Under `SOURCE_OVERLAY_W` (260px panel) a card drops its text
+  the 146px focused inspector. Under `SOURCE_OVERLAY_W` (260px panel) a card drops its text
   block and lays name + `codec · height / fps` on a dark strip over the preview's foot
-  (`source_overlay`, `SOURCE_LABEL_H`). The
+  (`source_overlay`). The
   edge drags down to `RAIL_MIN_W` (110) through two more stages (`SourceStage`): under
-  `SOURCE_COMPACT_W` (180) the label, heading title, inspector and Duplicate go, the toggle
-  moves to the panel's left and the other clips get a big centred keycap; under
+  `SOURCE_COMPACT_W` (180) the label, heading title, inspector and Duplicate go, and the other clips get a big centred keycap; under
   `SOURCE_KEYCAP_W` (140) the focused preview washes out under a big slot number.
   `--sources-width <px>` sets the width for captures. Dragged past halfway between
   `RAIL_MIN_W` and the mini strip, the rail folds into the mini strip (`show_sources`
   off; back out in the same drag reopens it; released shut, the drag's starting width is
-  restored for the next open), and a click on the mini strip's FOCUSED keycap reopens it. The header's **sidebar toggle** (`draw_sidebar_toggle`,
-  Figma 278:573, `Action::ToggleSources`, `--no-sources` for captures) hides the rail
-  in EVERY mode, the timeline included (there the rail, canvas and cut inspector share
-  the top and the transport + lanes run full width, as 12:2 draws it; a click on a card
-  re-cuts that clip through `select`); `show_sources` survives mode switches and
-  opening a clip never forces it open. **The toggle lives in the rail, not the
-  header** (2026-10-16): a 36px heading strip (`RAIL_HEAD_H`) under the header
-  carries "Sources N" and the toggle at its right end; the mode selector starts at
-  x=78. Collapsed, the rail is a 44px **mini strip** (`RAIL_MINI_W`,
-  `Workspace::mini`): the toggle over one keycap per clip (`mini_row`, 40px pitch),
+  restored for the next open), and a click on the mini strip's FOCUSED keycap reopens it. The shared header keeps the left sidebar toggle at
+  x=78 (14 in fullscreen), with the tabs immediately after it. Sources and Timeline
+  share source cards, a count badge, the focused inspector, and the collapsed 44px
+  keycap strip. Process and Export collapse their own left columns completely.
+  The visibility choice follows the user across tabs. In Timeline a click on a card
+  selects the clip for editing. In the mini strip (40px pitch),
   `list`/`source_row`/`source_capacity` describe the keycaps while it is up, so
   clicks, scroll and keep-visible need no second path. The toggle SLIDES the panel over 200 ms
   (`rail_slide`, `RAIL_SLIDE_S`): `Workspace::rail` is the width the layout grants this
@@ -240,10 +235,7 @@ from one to the other, keeping its number.
   from the edge, drawn only at ≥1000px wide, `CUT_COLUMNS_MIN_W`) slides the cut inspector off the right
   edge the same way (`show_inspector`/`side_slide`): `Workspace::side` keeps
   `CUT_SIDE_W` and overhangs the window while the canvas reclaims the inside part;
-  hidden = zero-width. **Under `CUT_COLUMNS_MIN_W` cut mode keeps neither column**
-  (2026-10-21): the inspector is gone and `Workspace::new` forces the rail to the
-  mini strip whatever `show_sources`/`rail_slide` say, so the two collapse together;
-  widening restores the rail. Export and the ready lamp step left of it. `--no-inspector`
+  hidden = zero-width. Below CUT_COLUMNS_MIN_W the right inspector drops out while the left rail still follows its toggle. Export and the ready lamp step left of it. `--no-inspector`
   for captures. The **rail's focused inspector folds** (2026-10-15): a 14px grip
   strip of three dots rides its top edge (`Workspace::grip`, `Action::ToggleDetail`);
   a click slides the panel down behind the action row over `DETAIL_SLIDE_S` (150 ms)

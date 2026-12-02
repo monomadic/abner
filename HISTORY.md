@@ -1,5 +1,12 @@
 # abner — history
 
+## 2026-12-02 — Shared workspace bars and source sidebar
+
+The header toggle controls the active page's left column. Sources and Timeline
+share their cards and compact inspector. Each page draws its own canvas, so
+opening Process after Export produces one preview and one attached button bar.
+The footer ground, page labels, sidebar headings and count pills use shared drawing code.
+
 ## 2026-12-01 — Headless CLI: a mask from a file
 
 `run --mask FILE.png` binds an 8-bit greyscale PNG of the video's size to the

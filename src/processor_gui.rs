@@ -7,10 +7,10 @@ use abner_processor_api::{VideoFrame, FramePixels, PixelFormat};
 use crate::{
     app::{
         ACCENT, CUT_HEADER_BLUE, CUT_STATUS_H, DETAIL_SLIDE_S, HEADER_H, INSPECTOR_BG,
-        INSPECTOR_PATH, Icon, Key, MONO_ADV, RAIL_FOOTER_H, RAIL_GRIP_H, RAIL_HEAD_H,
+        INSPECTOR_PATH, Icon, Key, RAIL_FOOTER_H, RAIL_GRIP_H, RAIL_HEAD_H,
         RAIL_INSPECTOR_H, SOURCE_BORDER, SOURCE_INK, SOURCE_RING,
         SOURCE_SUBTLE, SOURCE_SURFACE, WORKSPACE_DIM, WORKSPACE_MUTED,
-        WORKSPACE_PANEL, WORKSPACE_RULE, WORKSPACE_TEXT, draw_cut_footer_button,
+        WORKSPACE_TEXT, draw_cut_footer_button,
         draw_icon, draw_rail_grip, footer_export_rect, hex_color, mix, rail_full_width,
         status_build_width, ui_label, fmt_time, TRACK, FRAME_INK,
     },
@@ -1325,6 +1325,7 @@ pub struct Panel {
     /// hand the same registry to its own job.
     registry: Arc<Mutex<Registry>>,
     pub open: bool,
+    pub(crate) sidebar_hidden: bool,
     descriptors: Vec<Descriptor>,
     descriptions: BTreeMap<String, String>,
     build_statuses: BTreeMap<String, String>,
@@ -1445,6 +1446,7 @@ impl Default for Panel {
             preset_name: None,
             registry: Arc::new(Mutex::new(Registry::default())),
             open: false,
+            sidebar_hidden: false,
             descriptors: vec![],
             descriptions: BTreeMap::new(),
             build_statuses: BTreeMap::new(),
@@ -1944,8 +1946,8 @@ impl Panel {
         let w = self.right(vp);
         RectPx { x: vp.0 - w, y: HEADER_H, w, h: (Self::bottom(vp) - HEADER_H).max(0.) }
     }
-    pub(crate) fn rail_rect(vp: (f32, f32)) -> RectPx {
-        RectPx { x: 0., y: HEADER_H, w: Self::left(vp), h: (Self::bottom(vp) - HEADER_H).max(0.) }
+    pub(crate) fn rail_rect(&self, vp: (f32, f32)) -> RectPx {
+        RectPx { x: 0., y: HEADER_H, w: self.left(vp), h: (Self::bottom(vp) - HEADER_H).max(0.) }
     }
     pub(crate) fn focused_id(&self) -> Option<&str> {
         self.descriptors.get(self.selected).map(|d| d.id.as_str())
@@ -2537,8 +2539,8 @@ impl Panel {
         RectPx { x: 230.0, y: Self::bottom(vp) + 6.0, w: 166.0, h: 26.0 }
     }
     /// The Sources rail's width, so switching modes doesn't move the edge.
-    fn left(vp: (f32, f32)) -> f32 {
-        rail_full_width(vp.0)
+    fn left(&self, vp: (f32, f32)) -> f32 {
+        if self.sidebar_hidden { 0. } else { rail_full_width(vp.0) }
     }
     /// The rounded box the rows sit in starts 14px under the last chip row.
     fn group_top(&self, vp: (f32, f32)) -> f32 {
@@ -2556,7 +2558,7 @@ impl Panel {
         Self::bottom(vp) - RAIL_PAD_Y - ACTIONS_H
     }
     fn detail(&self, vp: (f32, f32)) -> (RectPx, RectPx) {
-        let l = Self::left(vp);
+        let l = self.left(vp);
         if !self.added.iter().any(|x| *x) {
             let bottom = Self::bottom(vp) - 20.0;
             let height = (vp.1 * 0.335).clamp(110.0, 268.0) * self.detail_slide();
@@ -2580,7 +2582,7 @@ impl Panel {
         let (grip, _) = self.detail(vp);
         let y = self.list_top(vp);
         let end = if grip.h > 0.0 { grip.y } else { Self::actions_top(vp) };
-        RectPx { x: 0.0, y, w: Self::left(vp), h: (end - RAIL_FOOTER_H - GROUP_PAD - y - if self.added.iter().any(|v| *v) { 44.0 } else { 0.0 }).max(CARD_PITCH) }
+        RectPx { x: 0.0, y, w: self.left(vp), h: (end - RAIL_FOOTER_H - GROUP_PAD - y - if self.added.iter().any(|v| *v) { 44.0 } else { 0.0 }).max(CARD_PITCH) }
     }
     /// Processor `i`'s row; a row the filter hides has no area.
     fn card(&self, i: usize, vp: (f32, f32)) -> RectPx {
@@ -2590,7 +2592,7 @@ impl Panel {
         RectPx {
             x: RAIL_PAD_X + 1.0 + GROUP_PAD,
             y: self.list_top(vp) + at as f32 * CARD_PITCH - self.list_scroll,
-            w: Self::left(vp) - 2.0 * (RAIL_PAD_X + 1.0 + GROUP_PAD),
+            w: self.left(vp) - 2.0 * (RAIL_PAD_X + 1.0 + GROUP_PAD),
             h: ROW_H,
         }
     }
@@ -2691,16 +2693,16 @@ impl Panel {
         let r = self.card(i, vp);
         RectPx { x: r.x + r.w - 46.0, y: r.y + (r.h - 18.0) / 2.0, w: 34.0, h: 18.0 }
     }
-    fn move_button(vp: (f32, f32), down: bool) -> RectPx {
+    fn move_button(&self, vp: (f32, f32), down: bool) -> RectPx {
         let x = RAIL_PAD_X + 12.0;
-        let w = (Self::left(vp) - 2.0 * x - 9.0) / 2.0;
+        let w = (self.left(vp) - 2.0 * x - 9.0) / 2.0;
         RectPx { x: if down { x + w + 9.0 } else { x }, y: Self::actions_top(vp) + 6.0, w, h: 27.0 }
     }
     fn right(&self, vp: (f32, f32)) -> f32 {
         if self.added.iter().any(|v| *v) { (vp.0 * 0.25).clamp(200.0, 310.0) } else { 0.0 }
     }
     fn canvas_layout(&self, vp:(f32,f32)) -> Canvas {
-        let x=Self::left(vp);
+        let x=self.left(vp);
         let width=(vp.0-x-self.right(vp)).max(1.);
         Canvas::layout(RectPx{x,y:HEADER_H,w:width,h:(Self::bottom(vp)-HEADER_H).max(0.)},true,
             Some(TimelineAttachment{x,width,transport_height:165.,lanes_height:0.})).bar_below()
@@ -2736,7 +2738,7 @@ impl Panel {
         }
     }
     fn progress_panel(&self, vp: (f32, f32)) -> RectPx {
-        let (l, r) = (Self::left(vp), self.right(vp));
+        let (l, r) = (self.left(vp), self.right(vp));
         RectPx { x: l + 16.0, y: Self::bottom(vp) - 79.0,
             w: (vp.0 - l - r - 32.0).max(1.0), h: 67.0 }
     }
@@ -2792,7 +2794,7 @@ impl Panel {
     /// pitch, 36px either side of the 34px play disc.
     fn transport(&self, vp: (f32, f32), i: usize) -> RectPx {
         let (x, w) = [(0.0, 24.0), (31.0, 24.0), (62.0, 34.0), (103.0, 24.0), (134.0, 24.0)][i];
-        RectPx { x: Self::left(vp) + 16.0 + x, y: self.transport_y(vp), w, h: 30.0 }
+        RectPx { x: self.left(vp) + 16.0 + x, y: self.transport_y(vp), w, h: 30.0 }
     }
     fn settings_switch(vp: (f32, f32)) -> RectPx {
         RectPx { x: vp.0 - 78.0, y: HEADER_H + 20.0, w: 61.0, h: 27.0 }
@@ -2927,7 +2929,7 @@ impl Panel {
         let ink = hex_color(0xe6e6e6);
         let muted = hex_color(0xa3a5a8);
         let dim = hex_color(0x777b82);
-        text(items, x, top + 20.0, 9.0, "PROCESSOR SETTINGS", dim, w - 70.0);
+        crate::app::sidebar_heading(items, x, top + 24., w - 70., "Processor settings", None);
         let Some(d) = self.descriptors.get(self.selected) else { return; };
         text(items, x, top + 40.0, 15.0, &d.name, ink, w);
         text(items, x, top + 67.0, 10.0,
@@ -3345,7 +3347,7 @@ impl Panel {
         if self.modal_open() { self.picker_scroll(dy, cursor, vp); return true; }
         let r = Self::bounds(vp);
         if self.open && hit(r, cursor.0, cursor.1) {
-            if cursor.0 < Self::left(vp) {
+            if cursor.0 < self.left(vp) {
                 let renders = self.renders_list(vp);
                 if hit(renders, cursor.0, cursor.1) {
                     self.renders_scroll = (self.renders_scroll - dy).clamp(
@@ -3381,7 +3383,7 @@ impl Panel {
         }
         self.card_drag = None;
         if self.modal_open() { return self.picker_click(x, y, vp); }
-        if hit(self.add_button(vp), x, y) { self.open_picker(); return true; }
+        if !self.sidebar_hidden && hit(self.add_button(vp), x, y) { self.open_picker(); return true; }
         let r = Self::bounds(vp);
         if !hit(r, x, y) {
             return false;
@@ -3410,7 +3412,7 @@ impl Panel {
             self.show_rendered = hit(self.compare_half(vp, true), x, y);
             return true;
         }
-        if x < Self::left(vp) {
+        if x < self.left(vp) {
             let (grip, _) = self.detail(vp);
             let renders = self.renders_list(vp);
             if grip.h > 0.0 && hit(grip, x, y) {
@@ -3426,9 +3428,9 @@ impl Panel {
                         self.open_render(id);
                     }
                 }
-            } else if hit(Self::move_button(vp, false), x, y) {
+            } else if hit(self.move_button(vp, false), x, y) {
                 self.move_selected(-1);
-            } else if hit(Self::move_button(vp, true), x, y) {
+            } else if hit(self.move_button(vp, true), x, y) {
                 self.move_selected(1);
 
             } else if hit(self.list(vp), x, y) {
@@ -3820,9 +3822,7 @@ impl Panel {
     /// Move up / down row in the Duplicate / Add files strip.
     fn draw_rail(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
         if !self.added.iter().any(|x| *x) { self.draw_empty_chain(items, vp); return; }
-        let l = Self::left(vp);
-        let ink = hex_color(0xe6e6e6);
-        let secondary = hex_color(0xa3a5a8);
+        let l = self.left(vp);
         let subtle = hex_color(SOURCE_SUBTLE);
         let over = |r: RectPx| hit(r, self.cursor.0, self.cursor.1);
         items.push(Item::Rect(RectItem::new(
@@ -3830,10 +3830,7 @@ impl Panel {
             hex_color(0x050505),
         )));
         let (hx, hy) = (RAIL_PAD_X + 14.0, HEADER_H + RAIL_PAD_Y + RAIL_HEAD_H / 2.0);
-        items.push(Item::Text(TextItem { header: true, valign: VAlign::Middle, max_width: Some(l - 110.0),
-            ..TextItem::new(hx, hy, 13.0, ink, "Processors") }));
-        items.push(Item::Text(TextItem { header: true, valign: VAlign::Middle, max_width: Some(40.0),
-            ..TextItem::new(hx + 11.0 * 13.0 * MONO_ADV, hy, 13.0, secondary, self.added.iter().filter(|v| **v).count().to_string()) }));
+        crate::app::sidebar_heading(items, hx, hy, l - 2. * hx - 66., "Processors", Some(self.added.iter().filter(|v| **v).count()));
         let on = self.enabled.iter().filter(|e| **e).count();
         if !self.descriptors.is_empty() {
             items.push(Item::Text(TextItem { regular: true, align: Align::Right, valign: VAlign::Middle, max_width: Some(70.0),
@@ -3865,7 +3862,7 @@ impl Panel {
         }
         self.draw_renders(items, vp);
         for down in [false, true] {
-            let b = Self::move_button(vp, down);
+            let b = self.move_button(vp, down);
             let hover = over(b) && !self.descriptors.is_empty();
             items.push(Item::Rect(RectItem { radius: 6.0, border_w: 1.0,
                 border_color: hex_color(SOURCE_BORDER), ..RectItem::new(b, hex_color(SOURCE_SURFACE)) }));
@@ -3883,17 +3880,13 @@ impl Panel {
         if grip.h <= 0.0 {
             return;
         }
-        let l = Self::left(vp);
         if pane.h > 0.0 {
             let over = |r: RectPx| hit(r, self.cursor.0, self.cursor.1);
             // Full layout anchored at the top, clipped while it folds.
             items.push(Item::Clip(Some(pane)));
             items.push(Item::Rect(RectItem::new(RectPx { h: pane.h.max(RAIL_INSPECTOR_H), ..pane }, hex_color(INSPECTOR_BG))));
             let hy = pane.y + RENDER_HEAD / 2.0 + 2.0;
-            items.push(Item::Text(TextItem { header: true, valign: VAlign::Middle, max_width: Some(l - 110.0),
-                ..TextItem::new(pane.x + 16.0, hy, 13.0, hex_color(SOURCE_INK), "Renders") }));
-            items.push(Item::Text(TextItem { header: true, valign: VAlign::Middle, max_width: Some(40.0),
-                ..TextItem::new(pane.x + 16.0 + 8.0 * 13.0 * MONO_ADV, hy, 13.0, hex_color(0xa3a5a8), self.visible_renders().count().to_string()) }));
+            crate::app::sidebar_heading(items, pane.x + 16., hy, pane.w - 94., "Renders", Some(self.visible_renders().count()));
             items.push(Item::Text(TextItem { regular: true, align: Align::Right, valign: VAlign::Middle, max_width: Some(70.0),
                 ..TextItem::new(pane.x + pane.w - 16.0, hy, 10.0, WORKSPACE_DIM, "` cycles") }));
             let list = self.renders_list(vp);
@@ -4095,7 +4088,7 @@ impl Panel {
             },
             hex_color(0x0f0f0f),
         )));
-        self.draw_rail(items, vp);
+        if !self.sidebar_hidden { self.draw_rail(items, vp); }
         let v = self.viewer(vp);
         let cached = self.shown().filter(|_| self.show_rendered);
         let dims = cached.map_or(self.source_dims, |f| f.output);
@@ -4239,7 +4232,7 @@ impl Panel {
         }else{tip};
         let Some(tip)=tip else{return;};
         let right = if self.picker.is_some() { self.picker_layout(vp).settings.x } else { vp.0 - self.right(vp) };
-        let wrap = (right - Self::left(vp) - 40.0).clamp(120.0, 300.0);
+        let wrap = (right - self.left(vp) - 40.0).clamp(120.0, 300.0);
         let row = self.row(i, vp);
         items.push(Item::Text(TextItem {
             interface: true, tooltip:true,
@@ -4537,9 +4530,7 @@ impl Panel {
     fn draw_footer(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
         let f = Self::footer(vp);
         let cy = f.y + f.h / 2.0;
-        items.push(Item::Rect(RectItem::new(f, WORKSPACE_PANEL)));
-        items.push(Item::Rect(RectItem::new(RectPx { h: 1.0, ..f }, WORKSPACE_RULE)));
-        ui_label(items, 16.0, cy, 10.0, ACCENT, "PROCESS", Align::Left, 68.0);
+        crate::app::footer_bar(items, vp, "PROCESS", ACCENT);
         let b = Self::render_button(vp);
         draw_cut_footer_button(
             items,
@@ -6736,7 +6727,7 @@ mod tests {
         let p = Panel::default();
         for vp in [(720.0, 480.0), (1280.0, 900.0), (1920.0, 1080.0)] {
             let canvas = p.viewer(vp);
-            assert_eq!(canvas.x, Panel::left(vp));
+            assert_eq!(canvas.x, p.left(vp));
             assert_eq!(canvas.x + canvas.w, vp.0 - p.right(vp));
             assert_eq!(canvas.y, HEADER_H);
             let bar=p.canvas_layout(vp).button_bar.unwrap();

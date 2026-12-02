@@ -560,7 +560,7 @@ impl Panel {
     pub(super) fn add_button(&self, vp: (f32, f32)) -> RectPx {
         let empty = !self.added.iter().any(|v| *v);
         RectPx {
-            x: (Self::left(vp) - 174.0) / 2.0,
+            x: (self.left(vp) - 174.0) / 2.0,
             y: if empty {
                 self.group_top(vp) + (self.detail(vp).0.y - 16.0 - self.group_top(vp)) * 0.328
             } else {
@@ -590,7 +590,7 @@ impl Panel {
         text_center(items, r, "+ Add Processor", 11.0, 0xa3a3a3);
     }
     pub(super) fn draw_empty_chain(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
-        let w = Self::left(vp);
+        let w = self.left(vp);
         items.push(Item::Rect(RectItem::new(
             RectPx {
                 x: 0.0,
@@ -600,26 +600,7 @@ impl Panel {
             },
             hex_color(0x050505),
         )));
-        text(
-            items,
-            15.0,
-            HEADER_H + 17.0,
-            16.0,
-            "Processors",
-            hex_color(0xe6e6e6),
-            w - 70.0,
-        );
-        let badge = RectPx {
-            x: w - 48.0,
-            y: HEADER_H + 15.0,
-            w: 32.0,
-            h: 22.0,
-        };
-        items.push(Item::Rect(RectItem {
-            radius: 12.0,
-            ..RectItem::new(badge, hex_color(0x333333))
-        }));
-        text_center(items, badge, "0", 12.0, 0xd6d6d6);
+        crate::app::sidebar_heading(items, 15., HEADER_H + 24., w - 30., "Processors", Some(0));
         let box_r = RectPx {
             x: 15.0,
             y: self.group_top(vp),
