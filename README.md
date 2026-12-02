@@ -217,11 +217,17 @@ Scroll the rail when there are more clips than fit.
 The context row switches comparison views or exposes brush and export controls.
 The charcoal canvas holds the videos, with shared pan and zoom. The transport stays
 visible below it, with frame stepping, play/pause, scrubbing and timecodes. A quiet
-footer shows the current tool, clip, zoom and save/export status. `Enter` hides the
+footer shows the current tool, clip, zoom and save/export status. **Fullscreen** (Enter) hides the
 whole interface and goes fullscreen to give the image the screen.
 
 Both keys are rebindable in the config's `[keys]` table (`next_source`,
 `fullscreen_video`).
+
+Timeline’s **Render** saves the kept clips beside the source as
+`name.render.ext` and opens the result as the focused source. Successive renders
+get numbered filenames. An unchanged timeline produces an exact file copy.
+Cuts on keyframes copy compressed packets. Splits inside a GOP repair that GOP
+for supported 8-bit SDR H.264 footage. Use Export for crop edits.
 
 The rail narrows below 900px and the inspector hides below 600px high; the minimum
 window is 720×480. These changes keep tools and source selection reachable without
@@ -419,7 +425,7 @@ processor.
 
 ## Reusable Crop and Mask inputs
 
-Sources has **Crop** and **Mask** controls. Timeline has **Crop clip**, targeting
+Sources has **Crop** and **Mask** controls. Timeline has **Crop**, targeting
 one selected kept clip, or the kept clip under the playhead. Process settings show
 Crop/Mask controls only for inputs the processor declares. Process embeds the editor
 in its canvas, retaining the chain and settings; source and timeline controls open

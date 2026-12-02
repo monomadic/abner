@@ -387,6 +387,11 @@ fn mkv_track_meta(f: &filmcraft_matroska::MkvFile, meta: &mut SourceMeta) {
             continue;
         }
         if t.track_uids.is_empty() && t.attachment_uids.is_empty() && t.chapter_uids.is_empty() {
+            // Preserve languages, binary values, repeated keys and nested tags.
+            // A map of global strings cannot represent these.
+            let mut tag = tag.clone();
+            tag.simple.retain(|s| s.name != "ENCODER");
+            if !tag.simple.is_empty() { meta.tags.push(tag); }
             continue;
         }
         let listed: Vec<String> = tag.simple.iter()
@@ -442,11 +447,13 @@ fn source_meta(input: &Input, path: &Path) -> SourceMeta {
 /// a tag that cannot is logged. Returns a replacement file when the
 /// headers had to be re-seated to make room.
 fn finish_mkv(path: &Path, dest: &Path, meta: &SourceMeta, rotation: Option<(u64, f64)>) -> Result<Option<Pending>> {
-    if meta.mkv.is_empty() && rotation.is_none() {
+    // A Matroska source's complete tag trees have already been written.
+    let global = if meta.path.is_some() { &[][..] } else { meta.mkv.as_slice() };
+    if global.is_empty() && rotation.is_none() {
         return Ok(None);
     }
     let mut file = fastmkv::open(path)?;
-    for (name, value) in &meta.mkv {
+    for (name, value) in global {
         if let Err(e) = file.set(name, value) {
             log::warn!("Matroska tag {name} not written: {e}");
         }
@@ -551,7 +558,7 @@ pub(crate) struct SubTrack {
 /// and laid on the output timeline. A cue a cut crosses is shortened; one
 /// spanning two kept ranges appears in both. Empty filler samples (MP4's
 /// way of marking gaps) are dropped here and re-made by the MP4 writer.
-fn subtitle_tracks(input: &Input, keeps: &[(f64, f64)]) -> Result<Vec<SubTrack>> {
+fn subtitle_tracks(input: &Input, keeps: &[(f64, f64)], matroska: bool) -> Result<Vec<SubTrack>> {
     let mut out = Vec::new();
     for (ti, t) in input.tracks.iter().enumerate().filter(|(_, t)| t.kind == Kind::Subtitle) {
         let source = match &input.container {
@@ -562,7 +569,7 @@ fn subtitle_tracks(input: &Input, keeps: &[(f64, f64)]) -> Result<Vec<SubTrack>>
             Container::Mkv(f) => {
                 use filmcraft_matroska::Codec;
                 let track = &f.tracks[ti];
-                if !matches!(track.codec, Codec::SubRip | Codec::WebVtt | Codec::Ass { .. }) {
+                if !matroska && !matches!(track.codec, Codec::SubRip | Codec::WebVtt | Codec::Ass { .. }) {
                     log::warn!("subtitle track {ti} ({}): not a text format, not exported", track.codec_id);
                     continue;
                 }
@@ -576,11 +583,14 @@ fn subtitle_tracks(input: &Input, keeps: &[(f64, f64)]) -> Result<Vec<SubTrack>>
                 continue;
             }
             let data = input.data(ti, i)?;
-            let Some((text, ass)) = cue_text(input, ti, &data)? else { continue };
-            let text = plain(&text, ass);
-            if text.is_empty() {
-                continue;
-            }
+            let text = if matroska && matches!(source, SubSource::Mkv { .. }) {
+                String::new() // Matroska writes the original packet, including bitmap subtitles.
+            } else {
+                let Some((text, ass)) = cue_text(input, ti, &data)? else { continue };
+                let text = plain(&text, ass);
+                if text.is_empty() { continue; }
+                text
+            };
             let mut before = 0.;
             for &(a, b) in keeps {
                 let (from, to) = (start.max(a), end.min(b));
@@ -590,7 +600,7 @@ fn subtitle_tracks(input: &Input, keeps: &[(f64, f64)]) -> Result<Vec<SubTrack>>
                 before += b - a;
             }
         }
-        if cues.is_empty() {
+        if cues.is_empty() && !(matroska && matches!(source, SubSource::Mkv { .. })) {
             continue;
         }
         cues.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -1101,7 +1111,7 @@ fn chapter_trak(chapters: &[ExportChapter], id: u32, movie_ts: u32, offset: u64)
 /// QuickTime chapter track Apple's players read. `moov` is rebuilt in place
 /// with the chapter samples in an `mdat` ahead of it; nothing before it moves.
 fn add_mp4_chapters(path: &Path, chapters: &[ExportChapter], qt_track: bool) -> Result<()> {
-    finish_mp4(path, chapters, qt_track, &[])
+    finish_mp4(path, chapters, qt_track, &[], None)
 }
 /// iTunes-style `meta/ilst` for an MP4's tags: what Apple reads in an MP4
 /// (the QuickTime-style `udta` atoms the muxer writes count only in a MOV).
@@ -1126,11 +1136,52 @@ fn ilst(meta: &[(String, String)]) -> Vec<u8> {
     hdlr.extend([0; 9]);
     full_box(b"meta", 0, 0, &[full_box(b"hdlr", 0, 0, &hdlr), box_bytes(b"ilst", &items)].concat())
 }
+/// Keep native movie tags in their original atom hierarchy. This retains
+/// typed mdta values, artwork and freeform ilst entries on same-format cuts.
+#[derive(Default)]
+struct MovieTags {
+    movie: Vec<u8>,
+    user: Vec<u8>,
+}
+
+fn movie_tags(input: &Input) -> Result<MovieTags> {
+    use filmcraft_media::ByteReader;
+    let src = &input.source;
+    let atoms = |start, end| crate::media_metadata::atoms(src, start, end).map_err(anyhow::Error::msg);
+    let mut tags = MovieTags::default();
+    for (_, a, b) in atoms(0, src.len())?.into_iter().filter(|(k, _, _)| k == b"moov") {
+        for (kind, start, end) in atoms(a, b)? {
+            let user = kind == *b"udta";
+            let children = if user { atoms(start, end)? } else { vec![(kind, start, end)] };
+            for (kind, start, end) in children {
+                if kind == *b"meta" {
+                    // QuickTime and ISO variants differ by a full-box header.
+                    // Only tag metadata is self-contained. An item-location
+                    // table could point into the original media data.
+                    let fields = [start, start + 4].into_iter().filter(|p| *p < end)
+                        .filter_map(|p| atoms(p, end).ok())
+                        .any(|kids| kids.iter().any(|(k, _, _)| k == b"ilst")
+                            && kids.iter().all(|(k, _, _)| matches!(k, b"hdlr" | b"keys" | b"ilst" | b"free" | b"skip")));
+                    if !fields { continue; }
+                } else if !user || !(kind[0] == 0xa9 || matches!(&kind, b"loci" | b"XMP_" | b"cprt")) {
+                    continue;
+                }
+                ensure!(end - start <= 256 * 1024 * 1024, "oversized movie tag");
+                let mut data = vec![0; usize::try_from(end - start)?];
+                src.read_at(start, &mut data)?;
+                let target = if user { &mut tags.user } else { &mut tags.movie };
+                target.extend(box_bytes(&kind, &data));
+            }
+        }
+    }
+    Ok(tags)
+}
+
 /// Chapters and iTunes tags for an MP4/MOV the muxer just finished.
-fn finish_mp4(path: &Path, chapters: &[ExportChapter], qt_track: bool, tags: &[(String, String)]) -> Result<()> {
+fn finish_mp4(path: &Path, chapters: &[ExportChapter], qt_track: bool, tags: &[(String, String)], native: Option<MovieTags>) -> Result<()> {
     use std::io::{Read, Seek, SeekFrom, Write};
     let meta_box = ilst(tags);
-    if chapters.is_empty() && meta_box.is_empty() {
+    if chapters.is_empty() && meta_box.is_empty() && native.is_none() {
         return Ok(());
     }
     ensure!(
@@ -1205,6 +1256,7 @@ fn finish_mp4(path: &Path, chapters: &[ExportChapter], qt_track: bool, tags: &[(
                 ensure!(has_tref, "chapter reference not placed");
                 body.extend(box_bytes(b"trak", &inner));
             }
+            b"udta" | b"meta" if native.is_some() => continue,
             b"udta" if !udta => {
                 udta = true;
                 let kids = child_boxes(&b[8..])?;
@@ -1224,7 +1276,11 @@ fn finish_mp4(path: &Path, chapters: &[ExportChapter], qt_track: bool, tags: &[(
         }
     }
     if let Some(trak) = trak { body.extend(trak); }
-    if !udta { chpl.extend(&meta_box); body.extend(box_bytes(b"udta", &chpl)); }
+    if let Some(tags) = native {
+        body.extend(tags.movie);
+        chpl.extend(tags.user);
+    } else if !udta { chpl.extend(&meta_box); }
+    if !udta && !chpl.is_empty() { body.extend(box_bytes(b"udta", &chpl)); }
     ensure!(body.len() + 8 < u32::MAX as usize, "chapter metadata exceeds MP4 box size");
     file.seek(SeekFrom::Start(f.moov_offset))?;
     file.write_all(&mdat)?;
@@ -1946,17 +2002,26 @@ fn trim_regions(input: &Input, keeps: &[(f64, f64)]) -> Result<Vec<crate::smart:
 
 /// Copy the source file verbatim beside the original, keeping its extension.
 pub(crate) fn copy_source_file(path: &Path) -> Result<PathBuf> {
-    let stem = path.file_stem().context("source has no filename")?;
+    copy_sibling(path, "copy")
+}
+
+fn sibling_path(path: &Path, suffix: &str, n: u64) -> Result<PathBuf> {
+    let mut name = path.file_stem().context("source has no filename")?.to_os_string();
+    name.push(".");
+    name.push(suffix);
+    if n > 1 { name.push(format!("-{n}")); }
+    if let Some(ext) = path.extension() {
+        name.push(".");
+        name.push(ext);
+    }
+    Ok(path.with_file_name(name))
+}
+
+fn copy_sibling(path: &Path, suffix: &str) -> Result<PathBuf> {
     ensure!(path.metadata()?.is_file(), "source is not a regular file");
     let mut input = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     for n in 1u64.. {
-        let mut name = stem.to_os_string();
-        name.push(if n == 1 { ".copy".to_owned() } else { format!(".copy-{n}") });
-        if let Some(ext) = path.extension() {
-            name.push(".");
-            name.push(ext);
-        }
-        let dest = path.with_file_name(name);
+        let dest = sibling_path(path, suffix, n)?;
         let result = std::fs::OpenOptions::new().write(true).create_new(true).open(&dest);
         let mut output = match result {
             Ok(output) => output,
@@ -1972,6 +2037,56 @@ pub(crate) fn copy_source_file(path: &Path) -> Result<PathBuf> {
             return Err(error).with_context(|| format!("writing {}", dest.display()));
         }
         return Ok(dest);
+    }
+    unreachable!()
+}
+
+/// Snapshot the focused timeline. A split at an existing keyframe has no
+/// on-disk effect. Preserve the entire container whenever that is possible.
+pub(crate) fn render_timeline_file(path: &Path, keeps: Vec<(f64, f64)>,
+    chapters: Option<Vec<crate::cut::Chapter>>, trimmed: bool) -> Result<PathBuf> {
+    validate_ranges(&keeps)?;
+    let only_splits = !trimmed && chapters.is_none();
+    if only_splits && keeps.len() == 1 {
+        return copy_sibling(path, "render");
+    }
+    let input = Input::open(path)?;
+    if only_splits && trim_regions(&input, &keeps)?.is_empty() {
+        return copy_sibling(path, "render");
+    }
+    ensure!(input.tracks.iter().filter(|t| t.kind == Kind::Video).count() == 1,
+        "Timeline Render cannot preserve additional video tracks in an edited file");
+    match &input.container {
+        Container::Mp4(f) => {
+            let chapter_ids: Vec<_> = f.tracks.iter().flat_map(|t| &t.references)
+                .filter(|(kind, _)| &kind.0 == b"chap").flat_map(|(_, ids)| ids.iter().copied()).collect();
+            for (t, original) in input.tracks.iter().zip(&f.tracks) {
+                ensure!(t.kind != Kind::Other || chapter_ids.contains(&original.id),
+                    "Timeline Render cannot preserve auxiliary track {}", original.id);
+                ensure!(t.kind != Kind::Subtitle || t.entry.as_ref()
+                    .is_some_and(|e| matches!(&e.format.0, b"tx3g" | b"text" | b"wvtt")),
+                    "Timeline Render cannot preserve subtitle track {}", original.id);
+            }
+        }
+        Container::Mkv(_) => ensure!(input.tracks.iter().all(|t| t.kind != Kind::Other),
+            "Timeline Render cannot preserve this auxiliary Matroska track"),
+    }
+    let chapters = match chapters {
+        Some(list) => list,
+        None => crate::media_metadata::timeline(path).map_err(anyhow::Error::msg)?
+            .map(|timeline| timeline.chapters).unwrap_or_default(),
+    };
+    let chapters = crate::cut::output_chapters(&chapters, &keeps);
+    let work = ExportOutput::new(path)?;
+    let staged = Pending(work.0);
+    export_input(input, path, &staged.0, &keeps, false, &chapters, None, &AtomicBool::new(false), &|| {})?;
+    for n in 1u64.. {
+        let dest = sibling_path(path, "render", n)?;
+        match publish_by_rename(&staged.0, &dest) {
+            Ok(()) => return Ok(dest),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
     }
     unreachable!()
 }
@@ -2010,6 +2125,13 @@ pub(crate) fn export_with_checkpoint(
     cancel: &AtomicBool,
     checkpoint: &impl Fn(),
 ) -> Result<()> {
+    export_input(Input::open(path)?, path, dest, keeps, copy, chapters, crop, cancel, checkpoint)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn export_input(input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], copy: bool,
+    chapters: &[ExportChapter], crop: Option<(u32, u32, u32, u32)>, cancel: &AtomicBool,
+    checkpoint: &impl Fn()) -> Result<()> {
     let check = || {
         checkpoint();
         cancelled(cancel)
@@ -2026,13 +2148,25 @@ pub(crate) fn export_with_checkpoint(
                 .any(|v| e.eq_ignore_ascii_case(v))),
         "unsupported output container"
     );
-    let input = Input::open(path)?;
     let mkv = dest
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("mkv") || e.eq_ignore_ascii_case("webm"));
     // Subtitles and tags come from the ORIGINAL file, whatever the video
     // goes through on the way.
-    let subs = subtitle_tracks(&input, keeps)?;
+    let native = if !mkv && matches!(input.container, Container::Mp4(_)) &&
+        path.extension().zip(dest.extension()).is_some_and(|(a,b)| a.eq_ignore_ascii_case(b)) {
+        Some(movie_tags(&input)?).filter(|t| !t.user.is_empty() || !t.movie.is_empty())
+    } else { None };
+    let mut spans: Vec<(f64, f64)> = Vec::new();
+    for &(a, b) in keeps {
+        if let Some(last) = spans.last_mut() && last.1 == a { last.1 = b; }
+        else { spans.push((a, b)); }
+    }
+    let subs = subtitle_tracks(&input, &spans, mkv)?;
+    let source_rotation = if mkv && crop.is_none() && let Container::Mkv(f) = &input.container {
+        f.tracks[input.video()?].video.as_ref().and_then(|v| v.projection.as_ref())
+            .filter(|p| p.projection_type == 0 && p.yaw == 0. && p.pitch == 0.).map(|p| p.roll)
+    } else { None };
     let meta = source_meta(&input, path);
     // Pixel edits always encode every kept frame. Exact trims without pixel
     // edits repair only intersected GOPs, then use the existing lossless muxer.
@@ -2040,7 +2174,7 @@ pub(crate) fn export_with_checkpoint(
     // back to a full transcode.
     let repaired = if !copy && crop.is_none() {
         let regions = trim_regions(&input, keeps)?;
-        if regions.is_empty() { None } else { Some(Pending(smart(path, &regions, cancel)?)) }
+        if regions.is_empty() { None } else { Some(Pending(smart_work(path, &regions, cancel, false)?)) }
     } else { None };
     let input = if let Some(work) = &repaired { Input::open(&work.0)? } else { input };
     let copy = crop.is_none();
@@ -2064,11 +2198,11 @@ pub(crate) fn export_with_checkpoint(
         text_handlers(&temp.0)?;
     }
     let tags: &[(String, String)] = if mp4_brand(dest) { &meta.mp4 } else { &[] };
-    finish_mp4(&temp.0, chapters, !mkv, tags)?;
+    finish_mp4(&temp.0, chapters, !mkv, tags, native)?;
     check()?;
     if mkv
     {
-        remux_mkv(&temp.0, dest, chapters, &meta, &subs)?;
+        remux_mkv(&temp.0, dest, chapters, &meta, &subs, source_rotation)?;
     } else {
         std::fs::rename(&temp.0, dest)?;
     }
@@ -2257,11 +2391,12 @@ fn remux_mkv(
     chapters: &[ExportChapter],
     meta: &SourceMeta,
     subs: &[SubTrack],
+    source_rotation: Option<f64>,
 ) -> Result<()> {
     let input = Input::open(path)?;
     // A quarter-turn display matrix becomes the video track's projection
     // roll; anything else (a flip, a shear) has no Matroska equivalent.
-    let mut rotation = None;
+    let mut rotation = source_rotation.map(|degrees| (1, degrees));
     if let Container::Mp4(f) = &input.container {
         for (ti, t) in f.tracks.iter().enumerate().filter(|(_, t)| t.kind == mp4::TrackKind::Video) {
             match t.display_rotation() {
@@ -2288,7 +2423,7 @@ fn remux_mkv(
     }
     let webm = dest.extension().is_some_and(|e| e.eq_ignore_ascii_case("webm"));
     // WebM names its text tracks differently; Matroska takes them all.
-    let subs: &[SubTrack] = if webm && !subs.is_empty() {
+    let subs: &[SubTrack] = if webm && subs.iter().any(|s| !matches!(&s.source, SubSource::Mkv { codec_id, .. } if codec_id.starts_with("D_WEBVTT/"))) {
         log::warn!("WebM output: {} subtitle track(s) not exported; choose MKV to keep them", subs.len());
         &[]
     } else { subs };
@@ -2495,7 +2630,7 @@ fn mkv_tags(
         let chapters: Vec<u64> = t.chapter_uids.iter().copied().filter(|&u| chapter(u)).collect();
         if (!t.track_uids.is_empty() && tracks.is_empty())
             || (!t.chapter_uids.is_empty() && chapters.is_empty())
-            || (tracks.is_empty() && files.is_empty() && chapters.is_empty())
+            || (!t.attachment_uids.is_empty() && files.is_empty())
         {
             continue;
         }
@@ -2623,6 +2758,13 @@ pub(crate) fn smart(
     regions: &[crate::smart::Region],
     cancel: &AtomicBool,
 ) -> Result<std::path::PathBuf> {
+    smart_work(path, regions, cancel, true)
+}
+
+// Final exports read subtitles from the original container. The intermediate
+// MP4 only needs video and audio, including when the source has ASS or PGS.
+fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: &AtomicBool,
+    carry_subtitles: bool) -> Result<PathBuf> {
     cancelled(cancel)?;
     ensure!(!regions.is_empty(), "No GOPs need encoding");
     let input = Input::open(path)?;
@@ -2845,7 +2987,7 @@ pub(crate) fn smart(
         .tracks
         .iter()
         .enumerate()
-        .filter(|(_, t)| matches!(t.kind, Kind::Audio | Kind::Subtitle))
+        .filter(|(_, t)| t.kind == Kind::Audio || (carry_subtitles && t.kind == Kind::Subtitle))
     {
         if let Container::Mp4(f) = &input.container {
             let original = &f.tracks[ti];
@@ -3022,7 +3164,7 @@ pub(crate) fn pipeline_export_with_inputs(
         (Vec::new(), SourceMeta::default())
     } else {
         match Input::open(&info.path) {
-            Ok(original) => (subtitle_tracks(&original, keeps)?, source_meta(&original, &info.path)),
+            Ok(original) => (subtitle_tracks(&original, keeps, extension == "mkv")?, source_meta(&original, &info.path)),
             Err(e) => {
                 log::warn!("{}: subtitles and tags not carried: {e}", info.path.display());
                 (Vec::new(), SourceMeta::default())
@@ -3276,7 +3418,7 @@ pub(crate) fn pipeline_export_with_inputs(
     mux.finish()?;
     text_handlers(&temp.0)?;
     let tags: &[(String, String)] = if mp4_brand(dest) { &meta.mp4 } else { &[] };
-    finish_mp4(&temp.0, chapters, true, tags)?;
+    finish_mp4(&temp.0, chapters, true, tags, None)?;
     wait()?;
     temp.publish(dest, None)
 }
@@ -4082,6 +4224,20 @@ mod tests {
             "-metadata", "title=MKV title", "-metadata", "CUSTOM_KEY=kept", "src.mkv"]);
         ffmpeg(&["-display_rotation", "90", "-i", "src.mp4", "-map", "0:v", "-map", "0:a", "-c", "copy", "rot.mov"]);
         let keeps = [(0., 2.), (3., 5.)];
+        let original = dir.0.join("src.mkv");
+        let rendered = render_timeline_file(&original, vec![(0., 1.5), (2., 5.)], None, true).unwrap();
+        assert_eq!(fastmkv::read(&rendered).unwrap().get("CUSTOM_KEY"), Some("kept"));
+        assert_eq!(cues(&rendered).unwrap().len(), 3);
+        ffmpeg(&["-i", "src.mp4", "-map", "0", "-c", "copy", "-movflags", "use_metadata_tags",
+            "-metadata", "com.example.review=take 7", "tagged.mp4"]);
+        let tagged = dir.0.join("tagged.mp4");
+        let copied = render_timeline_file(&tagged, vec![(0., 1.), (1., 5.)], None, false).unwrap();
+        assert_eq!(std::fs::read(&copied).unwrap(), std::fs::read(&tagged).unwrap());
+        let rendered = render_timeline_file(&tagged, vec![(0., 2.), (3., 5.)], None, true).unwrap();
+        assert_ne!(copied, rendered);
+        let tags = movie_tags(&Input::open(&tagged).unwrap()).unwrap();
+        assert!(tags.user.windows(6).any(|v| v == b"take 7"));
+        assert_eq!(movie_tags(&Input::open(&rendered).unwrap()).unwrap().user, tags.user);
         // The middle cue straddles the cut: only its kept half survives.
         let expected = [(0.5, 1.8, "First line"), (2.0, 2.5, "Across the cut"), (3.0, 4.0, "Third ✓")];
         for (src, out) in [("src.mp4", "a.mp4"), ("src.mp4", "a.mkv"), ("src.mkv", "b.mov"), ("src.mkv", "b.mkv")] {

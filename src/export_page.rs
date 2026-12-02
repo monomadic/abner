@@ -1346,7 +1346,7 @@ impl Page {
         surface(items,RectPx{w:l.seek.w * (time / if self.record.is_some() { self.duration.max(0.001) } else { info.duration.max(0.001) }).clamp(0., 1.) as f32,..l.seek},0x0059ff,0.);
         crate::app::footer_bar(items, vp, "EXPORT", crate::app::ACCENT);
         let status=if paused { "Export paused".into() } else if self.busy() {render_line(done,self.count,self.frames.back().map(|f|f.frame_duration),self.duration,elapsed,self.job.as_ref().and_then(|j|j.stage.lock().ok().and_then(|s|s.clone())).as_ref(),self.frame_report().as_ref())}else{self.status.clone()};
-        export_label(items,RectPx{x:252.,y:l.footer.y,w:vp.0-268.,h:l.footer.h},&status,10.,hex_color(0x8b8b8b),false,Align::Left);
+        export_label(items,RectPx{x:252.,y:l.footer.y,w:vp.0-390.,h:l.footer.h},&status,10.,hex_color(0x8b8b8b),false,Align::Left);
         for ExportControl { rect: r, label: t, selected, action: a, enabled } in self.actions(viewport) {
             let hovered = enabled && hit(r, cursor.0, cursor.1);
             let disabled = !enabled;

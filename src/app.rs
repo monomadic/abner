@@ -211,7 +211,7 @@ pub struct App {
     detection_area_visible:bool,
     processors: crate::processor_gui::Panel,
     export_page: crate::export_page::Page,
-    source_copy: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
+    source_copy: Option<std::sync::mpsc::Receiver<Result<Cmd, String>>>,
     pub videos: Vec<Video>,
     active: usize,
     source_scroll: f32,
@@ -868,22 +868,13 @@ impl App {
         }
     }
 
-    fn begin_editor(&mut self, crop:bool, plugin:Option<(String,String)>) { self.begin_editor_for(crop,plugin,false) }
-    /// The sources rail's crop button: the marquee for that SOURCE on any
-    /// page, the timeline included (where `C` crops the picked clip).
-    fn crop_source(&mut self, idx:usize) {
-        if self.crop.is_some() && self.editor.as_ref().is_some_and(|e|e.source==idx && matches!(e.owner,crate::spatial::Owner::Source)) {return}
-        if self.editor.is_some() { self.finish_editor(false); }
-        self.select(idx);
-        self.begin_editor_for(true,None,true);
-    }
-    fn begin_editor_for(&mut self, crop:bool, plugin:Option<(String,String)>, source_only:bool) {
+    fn begin_editor(&mut self, crop:bool, plugin:Option<(String,String)>) {
         if !self.ready() {return}
         if self.editor.is_some() { self.finish_editor(false); }
         self.processors.input_owner(self.videos[self.active].spatial_id);
         let return_mode=self.workspace_mode();
         let owner=if let Some((id,key))=plugin { crate::spatial::Owner::Plugin{id,key} }
-            else if self.cut_mode && crop && !source_only {
+            else if self.cut_mode && crop {
                 let segment=self.cut.as_ref().and_then(|c| c.segments().into_iter().find(|s|!s.cut &&
                     if self.cut_picks.len()==1 { let p=self.cut_picks[0]; (s.start-p.0).abs()<1e-6 && (s.end-p.1).abs()<1e-6 }
                     else { self.cut_picks.is_empty() && self.t>=s.start&&self.t<s.end }));
@@ -2122,11 +2113,24 @@ impl App {
         if self.source_copy.is_some() { return; }
         let Some(video) = self.videos.get(self.active) else { return; };
         let path = video.info.path.clone();
+        let timeline = self.cut.as_ref().filter(|_| self.cut_mode && self.cut_video == self.active);
+        if timeline.is_some_and(|cut| !cut.crops().is_empty()) {
+            self.notify("Use Export to render crop edits".into());
+            return;
+        }
+        let render = timeline.map(|cut| {
+            let keeps = cut.segments().into_iter().filter(|s| !s.cut).map(|s| (s.start, s.end)).collect();
+            let chapters = cut.chapters_edited.then(|| cut.chapters.clone());
+            (keeps, chapters, !cut.cuts().is_empty())
+        });
         let (tx, rx) = std::sync::mpsc::channel();
         self.source_copy = Some(rx);
-        self.notify("Copying source…".into());
+        self.notify(if render.is_some() { "Rendering timeline…" } else { "Copying source…" }.into());
         std::thread::spawn(move || {
-            let result = crate::media_io::copy_source_file(&path).map_err(|error| format!("{error:#}"));
+            let result = match render {
+                Some((keeps, chapters, trimmed)) => crate::media_io::render_timeline_file(&path, keeps, chapters, trimmed).map(Cmd::OpenExportAsSource),
+                None => crate::media_io::copy_source_file(&path).map(Cmd::OpenCopiedSource),
+            }.map_err(|error| format!("{error:#}"));
             let _ = tx.send(result);
         });
     }
@@ -2140,8 +2144,8 @@ impl App {
         };
         self.source_copy = None;
         match result {
-            Ok(path) => self.cmds.push(Cmd::OpenCopiedSource(path)),
-            Err(error) => self.notify(format!("Could not copy source: {error}")),
+            Ok(command) => self.cmds.push(command),
+            Err(error) => self.notify(format!("Could not save source: {error}")),
         }
     }
 
@@ -2470,6 +2474,10 @@ impl App {
 
     pub fn key(&mut self, mut k: Key) {
         if k == self.keys.quit { self.cmds.push(Cmd::Quit); return; }
+        if self.fullscreen && !self.show_ui && k == self.keys.fullscreen_video {
+            self.toggle_video_fullscreen();
+            return;
+        }
         if self.processors.modal_open() { self.processors.key(k); return; }
         if self.export_page.editing_filename() && self.export_page.key(k) { return; }
         if self.editor.is_some() {
@@ -2854,6 +2862,12 @@ impl App {
             self.source_resize = Some((panel - x, panel));
             return;
         }
+        if self.show_ui && self.ready() && contains(self.footer_fullscreen(), x, y) {
+            if !self.export_page.open || self.export_page.finish_filename() {
+                self.activate(Action::Fullscreen);
+            }
+            return;
+        }
         if self.export_page.open && self.ready() {
             self.cursor = (x,y);
             if !self.show_ui {return;}
@@ -2927,17 +2941,10 @@ impl App {
                 for idx in rail.visible.clone() {
                     let card = rail.card(idx);
                     if contains(card.bounds, x, y) {
-                        if !rail.mini {
-                            for (button, action) in card.buttons() {
-                                if contains(button,x,y) {
-                                    match action {
-                                        SourceAction::Remove => { self.select(idx); self.close_active(); }
-                                        SourceAction::Duplicate => self.duplicate_source(idx,idx+1),
-                                        SourceAction::Crop => self.crop_source(idx),
-                                    }
-                                    return;
-                                }
-                            }
+                        if !rail.mini && contains(card.remove_button(), x, y) {
+                            self.select(idx);
+                            self.close_active();
+                            return;
                         }
                         if rail.mini && idx == self.active {
                             // The mini strip's focused keycap reopens the rail.
@@ -3690,6 +3697,13 @@ impl App {
                 if !self.processors.open { self.build_status_line(&mut items, vp); }
                 self.draw_footer_end(&mut items, vp);
             }
+            if self.ready() {
+                let r = self.footer_fullscreen();
+                let hint = if self.keys.fullscreen_video == Key::Enter && self.editor.is_none()
+                    && !self.export_page.editing_filename() { "↵" } else { "" };
+                draw_cut_footer_button(&mut items, r, "Fullscreen", hint, false,
+                    self.cursor_inside && contains(r, self.cursor.0, self.cursor.1), false);
+            }
             if self.processors.open { self.processors.draw_picker(&mut items, self.page_viewport()); }
         }
         let animating = self.source_copy.is_some() || self.export_page.has_jobs() || self.export_page.playing() || self.processors.animating()
@@ -4250,6 +4264,7 @@ impl App {
         // Use the canvas attachment for both painting and input.
         let bar = l.surface.button_bar.unwrap_or(ButtonBar::at(l.canvas.x, HEADER_H, l.canvas.w));
         let mut out = self.header_controls();
+        out.push(Control::new(self.footer_fullscreen(), "Fullscreen", false, Action::Fullscreen));
         out.push(Control { hint: "⌘E", ..Control::new(self.footer_export(), "Export", false, Action::Export) });
         if self.processors.open || self.export_page.open { return out; }
         if l.grip.h > 0.0 {
@@ -4261,8 +4276,8 @@ impl App {
             ));
         }
         if self.cut_mode {
-            out.push(Control::new(bar.trailing(160.), "Copy As New Source", false, Action::CopySource));
-            out.push(Control::new(bar.control(bar.content().x,92.),"Crop clip",false,Action::LaunchEditor(true)));
+            out.push(Control::new(bar.trailing(88.), "Render", false, Action::CopySource));
+            out.push(Control::new(bar.control(bar.content().x,92.),"Crop",false,Action::LaunchEditor(true)));
             self.cut_controls(&mut out);
             return out;
         }
@@ -4439,6 +4454,7 @@ impl App {
             | Action::LeaveDiscard | Action::LeaveKeep | Action::LeaveApply
             | Action::DetectRun | Action::DetectDiscard | Action::DetectAccept | Action::DetectOffset(_) | Action::DetectWhere(_) | Action::DetectRange(_) | Action::DetectRetry(_)
             | Action::Erase(_) | Action::MaskView(_) | Action::BrushPreset(_) | Action::InvertMask | Action::ClearMask => unreachable!(),
+            Action::Fullscreen => self.toggle_video_fullscreen(),
             Action::CopySource => self.copy_source(),
             Action::ToggleSources => {
                 self.sidebar_visible = !self.sidebar_visible;
@@ -4995,36 +5011,14 @@ impl App {
             if v.player.failed() {
                 ui_label(items, thumb.x + 8.0, thumb.y + 52.0, 11.0, ERR, "DECODE FAILED", Align::Left, thumb.w - 16.0);
             }
-            // The actions come up on hover; Crop stays lit on a cropped
-            // source, so the card says its picture is not the whole frame.
-            let cropped = v.input_crop.is_some();
-            if !l.mini && (hover || (cropped && !compact)) {
-                for (button, action) in card.buttons() {
-                    if !hover && action != SourceAction::Crop { continue; }
-                    let over = hover && contains(button,self.cursor.0,self.cursor.1);
-                    ButtonBar::button(items, button, if action == SourceAction::Remove { "×" } else { "" },
-                        action == SourceAction::Crop && cropped, over, false);
-                    match action {
-                        SourceAction::Duplicate => for (dx,dy) in [(6.,6.),(9.,9.)] {
-                            items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(button.x+dx,button.y+dy,9.,9.))
-                                .radius(1.).fill(hex_color(0x514f4f)).stroke(1.,hex_color(0xe0dedb),figleaf::StrokeAlign::Inside)));
-                        }
-                        // Two overlapping corners, the crop tool's mark.
-                        SourceAction::Crop => for (dx,dy,w,h) in [(8.,5.,1.5,12.5),(8.,16.,11.,1.5),(5.,7.5,11.,1.5),(14.5,7.5,1.5,11.5)] {
-                            items.push(Item::Rect(RectItem::new(RectPx { x: button.x+dx, y: button.y+dy, w, h },
-                                hex_color(if cropped { 0xffffff } else { 0xe0dedb }))));
-                        }
-                        SourceAction::Remove => {}
-                    }
-                    if over {
-                        items.push(Item::Text(TextItem { tooltip:true, align:Align::Right, valign:VAlign::Middle,
-                            bg:Some(TextBg { radius:5.,pad_x:8.,pad_y:5.,..TextBg::new(hex_color(0x26282b)) }),
-                            ..TextItem::new(button.x+button.w,button.y+button.h+15.,10.5,ink, match action {
-                                SourceAction::Remove => "Remove source",
-                                SourceAction::Duplicate => "Duplicate source",
-                                SourceAction::Crop => if cropped { "Edit crop" } else { "Crop source" },
-                            }) }));
-                    }
+            if !l.mini && hover {
+                let button = card.remove_button();
+                let over = contains(button, self.cursor.0, self.cursor.1);
+                ButtonBar::button(items, button, "×", false, over, false);
+                if over {
+                    items.push(Item::Text(TextItem { tooltip:true, align:Align::Right, valign:VAlign::Middle,
+                        bg:Some(TextBg { radius:5.,pad_x:8.,pad_y:5.,..TextBg::new(hex_color(0x26282b)) }),
+                        ..TextItem::new(button.x+button.w,button.y+button.h+15.,10.5,ink,"Remove source") }));
                 }
             }
             if compact { continue; }
@@ -5136,7 +5130,8 @@ impl App {
         footer_bar(items, vp, mode, if self.mask_mode { MASK_RED } else { ACCENT });
         if self.workspace_mode() == WorkspacePage::Sources {
             if let Some(notice) = self.fresh_notice() {
-                ui_label(items,218.,y+19.,10.,WORKSPACE_DIM,notice,Align::Left,(vp.0-250.-build_w).max(0.));
+                let x = self.footer_fullscreen().x + 120.;
+                ui_label(items,x,y+19.,10.,WORKSPACE_DIM,notice,Align::Left,(vp.0-x-16.-build_w).max(0.));
             }
             return;
         }
@@ -5170,6 +5165,12 @@ impl App {
         footer_export_rect(self.vp, left)
     }
 
+    fn footer_fullscreen(&self) -> RectPx {
+        let export = self.footer_export();
+        let x = if self.export_page.open { self.vp.0 - 124. } else { export.x + export.w + 6. };
+        RectPx { x, w: 108., ..export }
+    }
+
     fn export_busy(&self) -> bool {
         self.crop_export.is_some()
             || self.cut.as_ref().is_some_and(|cut| self.cut_mode && (cut.exporting() || cut.encoding() || cut.scanning()))
@@ -5181,7 +5182,7 @@ impl App {
         let hovered = contains(r, self.cursor.0, self.cursor.1) && self.cursor_inside;
         let disabled = !self.can_export() || self.export_busy();
         draw_cut_footer_button(items, r, "Export", "⌘E", false, hovered && !disabled, disabled);
-        if r.x + r.w + 8.0 <= vp.0 - 16.0 - status_build_width() {
+        if self.footer_fullscreen().x + 116. <= vp.0 - 16.0 - status_build_width() {
             status_build_label(items, vp, vp.1 - STATUS_H / 2.0);
         }
     }
@@ -5972,7 +5973,7 @@ impl App {
         push(self.cut_footer_join(), "Join", false, CutAction::Join, "J");
         push(self.cut_footer_delete(), "Delete", false, CutAction::DeletePicked, "⌫");
         push(self.cut_footer_save(), "Save", false, CutAction::SaveProject, "⌘S");
-        push(self.cut_footer_render(), "Render", false, CutAction::EncodeAll, "⌘R");
+        push(self.cut_footer_render(), "Repair GOPs", false, CutAction::EncodeAll, "⌘R");
         if bar.w >= 900.0 {
             let zoom = self.cut_zoom_bar();
             push(RectPx { x: zoom.x - 28.0, y: cy - 12.0, w: 24.0, h: 24.0 }, "Zoom out", false, CutAction::Zoom(false), "");
@@ -5997,7 +5998,7 @@ impl App {
     /// Split · Join · Delete · Save · Render, then Export. Under 900px wide the
     /// five narrow so Export still fits a minimum-width (720px) window.
     fn cut_footer_split(&self) -> RectPx {
-        let w = if self.vp.0 >= 900.0 { FOOTER_BUTTON_W } else { 92.0 };
+        let w = if self.vp.0 >= 900.0 { FOOTER_BUTTON_W } else { (self.vp.0 - 374.) / 5. };
         RectPx { x: 90.0, y: self.vp.1 - CUT_STATUS_H + 6.0, w, h: 26.0 }
     }
 
@@ -8197,10 +8198,6 @@ impl Workspace {
     }
 }
 
-/// The buttons over a source card's preview.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum SourceAction { Duplicate, Remove, Crop }
-
 /// Where the user was going when the in-place mask editor asked about
 /// unapplied strokes.
 #[derive(Clone, Debug, PartialEq)]
@@ -8253,7 +8250,7 @@ impl DetectionReview {
     }
 }
 #[derive(Clone, Copy)]
-enum Action { LaunchEditor(bool), ResetEdit, ApplyEdit, CancelEdit, DetectRun, DetectDiscard, DetectAccept, DetectOffset(i8), DetectWhere(bool), DetectRange(u8), DetectRetry(u8), LeaveDiscard, LeaveKeep, LeaveApply, Erase(bool), MaskView(u8), BrushPreset(u16), InvertMask, ClearMask, CopySource, ToggleSources, ToggleInspector, ToggleDetail, Tool(WorkspacePage), View(Mode), Autodetect, DetectionArea, UndoMask, RedoMask, Brush(bool), Save, Export, Param(bool), Cut(CutAction) }
+enum Action { LaunchEditor(bool), ResetEdit, ApplyEdit, CancelEdit, DetectRun, DetectDiscard, DetectAccept, DetectOffset(i8), DetectWhere(bool), DetectRange(u8), DetectRetry(u8), LeaveDiscard, LeaveKeep, LeaveApply, Erase(bool), MaskView(u8), BrushPreset(u16), InvertMask, ClearMask, Fullscreen, CopySource, ToggleSources, ToggleInspector, ToggleDetail, Tool(WorkspacePage), View(Mode), Autodetect, DetectionArea, UndoMask, RedoMask, Brush(bool), Save, Export, Param(bool), Cut(CutAction) }
 #[derive(Clone, Copy, PartialEq)]
 enum CutAction { TogglePosters, FrameChanges(bool), TimeDisplay(bool),
     // Set in / out: no key or button reaches these while the feature is disabled.
@@ -8280,7 +8277,7 @@ pub(crate) fn ui_label(items: &mut Vec<Item>, x: f32, y: f32, px: f32, color: [f
 /// out instead of stacking buttons.
 pub(crate) const FOOTER_BUTTON_W: f32 = 108.0;
 pub(crate) fn footer_export_rect(vp: (f32, f32), left: f32) -> RectPx {
-    let x = (vp.0 - 16.0 - status_build_width() - 8.0 - FOOTER_BUTTON_W).max(left);
+    let x = (vp.0 - 16.0 - status_build_width() - 8.0 - FOOTER_BUTTON_W - 114.).max(left);
     RectPx { x, y: vp.1 - CUT_STATUS_H + 6.0, w: FOOTER_BUTTON_W, h: 26.0 }
 }
 pub(crate) fn draw_cut_footer_button(items: &mut Vec<Item>, r: RectPx, label: &str, key_label: &str, icon: bool, hovered: bool, disabled: bool) {
@@ -8290,6 +8287,7 @@ pub(crate) fn draw_cut_footer_button(items: &mut Vec<Item>, r: RectPx, label: &s
     items.push(Item::Rect(RectItem { radius: 7.0, border_w: 1.0, border_color: hex_color(border),
         ..RectItem::new(r, hex_color(0x050506)) }));
     if icon { draw_split_icon(items, r.x + 13.0, cy, ink, 0.6); }
+    let key_label = if r.w < 90. { "" } else { key_label };
     let key_w = if key_label.is_empty() { 0.0 } else if key_label.chars().count() > 1 { 29.0 } else { 23.0 };
     ui_label(items, r.x + if icon { 28.0 } else { 10.0 }, cy, 12.0, ink, label, Align::Left,
         r.w - if icon { 37.0 + key_w } else { 20.0 + key_w });
@@ -8532,9 +8530,8 @@ struct SourceCardLayout {
 }
 
 impl SourceCardLayout {
-    fn buttons(&self) -> [(RectPx, SourceAction); 3] {
-        let at = |dx| RectPx { x: self.thumb.x + self.thumb.w - dx, y: self.thumb.y + 6., w: 24., h: 24. };
-        [(at(56.), SourceAction::Duplicate), (at(28.), SourceAction::Remove), (at(84.), SourceAction::Crop)]
+    fn remove_button(&self) -> RectPx {
+        RectPx { x: self.thumb.x + self.thumb.w - 28., y: self.thumb.y + 6., w: 24., h: 24. }
     }
 }
 
@@ -9711,6 +9708,7 @@ mod tests {
             let footer = app.cut_footer_render();
             assert!((all.r.x, all.r.y, all.r.w, all.r.h) == (footer.x, footer.y, footer.w, footer.h), "Render is a footer button");
             let export = app.footer_export();
+            assert!(app.footer_fullscreen().x + app.footer_fullscreen().w <= width);
             assert!(export.x >= all.r.x + all.r.w + 8.0 && export.x + export.w <= width - 16.0, "Export follows Render");
             assert!(!app.cut_encode_regions().is_empty());
         }
@@ -9973,12 +9971,12 @@ mod tests {
         let Some(clip) = test_clip() else { return };
         let mut app = mk_app(&clip, 1);
         app.tick(0.0, (1280.0, 800.0), 1.0);
-        let button = app.source_rail().card(0).buttons()[0].0;
+        let button = app.source_rail().card(0).remove_button();
         app.cursor = (button.x + 12.0, button.y + 12.0);
         app.cursor_inside = true;
         let mut source_items = Vec::new();
         app.build_sources(&mut source_items);
-        assert!(source_items.iter().any(|i| matches!(i, Item::Text(t) if t.tooltip && t.text == "Duplicate source")));
+        assert!(source_items.iter().any(|i| matches!(i, Item::Text(t) if t.tooltip && t.text == "Remove source")));
         for mode in [WorkspacePage::Process, WorkspacePage::Export] {
             app.zoom = 2.0;
             app.center = (0.7, 0.6);
@@ -9991,28 +9989,21 @@ mod tests {
         }
     }
     #[test]
-    fn source_hover_buttons_duplicate_and_remove_the_target_card() {
+    fn source_hover_button_removes_the_target_card() {
         let Some(clip) = test_clip() else { return; };
         let mut app = mk_app(&clip, 2); app.vp = (1280.,800.);
-        app.select(1);
-        let duplicate = app.source_rail().card(1).buttons()[0].0;
-        app.mouse_down(duplicate.x+12.,duplicate.y+12.); app.mouse_up();
-        assert_eq!(app.videos.len(),3); assert_eq!(app.active,2);
-        assert!(app.videos[2].linked_copy);
-        let remove = app.source_rail().card(2).buttons()[1].0;
+        let remove = app.source_rail().card(1).remove_button();
         app.mouse_down(remove.x+12.,remove.y+12.); app.mouse_up();
-        assert_eq!(app.videos.len(),2); assert!(clip.exists());
+        assert_eq!(app.videos.len(),1); assert!(clip.exists());
     }
 
     #[test]
-    fn source_crop_button_crops_that_source_and_reshapes_its_thumb() {
+    fn source_toolbar_crop_reshapes_its_thumb() {
         let Some(clip) = test_clip() else { return; };
         let mut app = mk_app(&clip, 2); app.vp = (1280.,1100.);
         let before = app.source_rail().card(1).thumb;
-        let crop = app.source_rail().card(1).buttons()[2].0;
-        app.mouse_down(crop.x+12.,crop.y+12.); app.mouse_up();
-        assert_eq!(app.active,1);
-        assert!(app.mask_mode && app.crop.is_some());
+        app.select(1);
+        app.activate(Action::LaunchEditor(true));
         let (w,h) = (app.videos[1].info.width as f32, app.videos[1].info.height as f32);
         app.crop = Some(Crop { x: 0., y: 0., w: h/2., h: h/2. });
         app.finish_editor(true);
@@ -10020,11 +10011,7 @@ mod tests {
         let after = app.source_rail().card(1).thumb;
         assert!((after.w/after.h-1.).abs()<1e-3, "the card takes the crop's shape");
         assert!((before.w/before.h-w/h).abs()<1e-3);
-        // From the timeline it is still the source that is cropped.
-        app.set_cut_mode(true);
-        app.crop_source(1);
-        assert!(matches!(app.editor.as_ref().unwrap().owner, crate::spatial::Owner::Source));
-        assert_eq!(app.crop, app.videos[1].input_crop);
+
     }
 
     #[test]
@@ -10583,6 +10570,23 @@ mod tests {
     }
 
     #[test]
+    fn footer_fullscreen_and_enter_share_the_video_view_across_pages() {
+        let Some(clip) = test_clip() else { return };
+        let mut app = mk_app(&clip, 1);
+        for page in [WorkspacePage::Sources, WorkspacePage::Timeline, WorkspacePage::Process, WorkspacePage::Export] {
+            app.select_workspace_mode(page);
+            app.tick(0., (720., 480.), 1.);
+            let button = app.footer_fullscreen();
+            assert!(button.x >= 0. && button.x + button.w <= app.vp.0, "{page:?}");
+            app.mouse_down(button.x + button.w / 2., button.y + button.h / 2.);
+            assert!(app.fullscreen && !app.show_ui, "{page:?}");
+            app.key(Key::Enter);
+            assert!(!app.fullscreen && app.show_ui, "{page:?}");
+            assert_eq!(app.workspace_mode(), page);
+        }
+    }
+
+    #[test]
     fn source_copy_is_in_the_canvas_toolbar() {
         let Some(clip) = test_clip() else { return };
         let mut app = mk_app(&clip, 1);
@@ -10595,7 +10599,7 @@ mod tests {
                 let copy = controls.iter().find(|c| matches!(c.action, Action::CopySource)).unwrap();
                 let bar = app.workspace().surface.button_bar.unwrap();
                 let content = bar.content();
-                assert_eq!(copy.label, if cut_mode { "Copy As New Source" } else { "Save Copy" });
+                assert_eq!(copy.label, if cut_mode { "Render" } else { "Save Copy" });
                 assert!(copy.r.x >= content.x && copy.r.x + copy.r.w <= content.x + content.w);
                 assert_eq!(copy.r.y, if cut_mode { content.y } else { bar.r.y + 4. });
                 assert!(controls.iter().filter(|c| c.r.y == copy.r.y).all(|c|
@@ -10631,14 +10635,13 @@ mod tests {
         app.copy_source(); // A second click cannot start another job.
         assert!(tick_until(&mut app, Duration::from_secs(15), |a| a.source_copy.is_none()));
         let cmds = app.take_cmds();
-        let [Cmd::OpenCopiedSource(dest)] = cmds.as_slice() else { panic!("expected one copy"); };
+        let [Cmd::OpenExportAsSource(dest)] = cmds.as_slice() else { panic!("expected one copy"); };
         assert_eq!(dest.parent(), first.parent());
-        assert!(dest.file_stem().unwrap().to_string_lossy().starts_with(&format!("{}.copy", first.file_stem().unwrap().to_string_lossy())));
-        let bytes = std::fs::read(&first).unwrap();
-        assert_eq!(std::fs::read(dest).unwrap(), bytes);
+        assert!(dest.file_stem().unwrap().to_string_lossy().starts_with(&format!("{}.render", first.file_stem().unwrap().to_string_lossy())));
+        let rendered = probe::probe(dest).unwrap();
+        assert!((rendered.duration - 3.).abs() < 0.05);
         let second = crate::media_io::copy_source_file(&first).unwrap();
-        assert_ne!(*dest, second);
-        assert_eq!(std::fs::read(dest).unwrap(), bytes);
+        assert_eq!(std::fs::read(&second).unwrap(), std::fs::read(&first).unwrap());
         // Use the runner's loader and additive source path.
         app.add_videos(vec![crate::load_video(dest, app.cache_bytes()).unwrap()], false);
         assert_eq!(app.videos.len(), 3);
@@ -11304,8 +11307,8 @@ mod tests {
         let footer_text: Vec<_> = frame.items.iter().filter_map(|item| match item {
             Item::Text(t) if t.y >= footer_y => Some(t.text.as_str()), _ => None,
         }).collect();
-        assert_eq!(footer_text[..13], ["TIMELINE", "Split", "S", "Join", "J", "Delete", "⌫", "Save", "⌘S", "Render", "⌘R", "Export", "⌘E"]);
-        assert!(footer_text[13].starts_with("build "), "the build stamp closes the footer");
+        assert_eq!(footer_text[..13], ["TIMELINE", "Split", "S", "Join", "J", "Delete", "⌫", "Save", "⌘S", "Repair GOPs", "⌘R", "Export", "⌘E"]);
+        assert!(footer_text.contains(&"Fullscreen") && footer_text.contains(&"↵"));
         app.mouse_down(join.x + join.w / 2.0, join.y + join.h / 2.0);
         app.mouse_up();
         app.key(Key::Char('j'));
@@ -12087,7 +12090,7 @@ mod tests {
         let working = app.videos[0].info.path.clone();
         let controls = app.controls();
         let all = controls.iter().find(|c| matches!(c.action, Action::Cut(CutAction::EncodeAll))).unwrap();
-        assert_eq!(all.label, "Render");
+        assert_eq!(all.label, "Repair GOPs");
         assert_eq!(all.hint, "⌘R");
         assert!(all.r.y >= app.vp.1 - CUT_STATUS_H, "Render lives in the footer");
         // Empty batch is a no-op, not another generation of the source.

@@ -1,5 +1,14 @@
 # abner — history
 
+## 2026-12-02 — Timeline Render and fullscreen footer
+
+Timeline Render writes a numbered sibling and focuses it in Sources. It keeps the
+original container verbatim when possible and uses selective GOP repair for exact
+cuts. Same-format MP4/MOV cuts retain native movie tag atoms. Matroska subtitle
+packets come from the original even when a boundary GOP needs repair. All four
+workspaces have a Fullscreen footer button. Crop lives in the toolbar and source
+cards offer removal on hover.
+
 ## 2026-12-02 — Shared video canvas
 
 Sources, Timeline, Process and Export use the same canvas for the inset
