@@ -176,7 +176,7 @@ from one to the other, keeping its number.
   seek is landing (switchblade's "attention owns the decoder").
   **Keys**: `1`–`9` pick a clip directly (`select`), `V`/Shift-V cycle the view.
   ⌘⇧[ / ⌘⇧] (or ⌃⇧; `Key::PrevMode`/`NextMode`, matched in lib.rs on both the bracket
-  and its shifted brace) walk the header tabs in `ModeSelector::ORDER` without
+  and its shifted brace) walk the header tabs in `WorkspacePage::ORDER` without
   wrapping (`cycle_workspace_mode`). On the Process page `[`/`]` walk the
   sources, `+` duplicates, ←/→ step a frame (`Panel::key`); `R` / the footer's
   Render frame button renders; Tab or the canvas's Source | Rendered switch

@@ -904,7 +904,7 @@ impl App {
             _=>{}
         }
         self.editor=Some(crate::spatial::Editor{owner,source:self.active,return_mode,original_mask});
-        if return_mode != 4 { self.processors.close(); }
+        if return_mode != WorkspacePage::Process { self.processors.close(); }
         self.export_page.open=false;self.cut_mode=false;
         self.detection_area=None;self.detection_area_visible=false;
         self.detection_panel=false;
@@ -914,7 +914,7 @@ impl App {
         self.mask_erase=false;self.mask_view=0;self.leave_prompt=None;
         self.editor_baseline=if crop {None} else {self.masks[self.active].as_ref().map(|m|m.pixels.clone())};
         // A mask painted on the Process page keeps the view it was opened from.
-        if return_mode!=4 || crop {self.zoom=1.;self.center=(0.5,0.5);}
+        if return_mode != WorkspacePage::Process || crop {self.zoom=1.;self.center=(0.5,0.5);}
         self.seek_all(self.t,true);
     }
     fn finish_editor(&mut self, apply:bool) {
@@ -2100,7 +2100,7 @@ impl App {
     /// File > Export opens the workspace; on that page it starts the job.
     fn export(&mut self) {
         if self.export_page.open { self.start_pipeline_export(); }
-        else { self.select_workspace_mode(5); }
+        else { self.select_workspace_mode(WorkspacePage::Export); }
     }
 
     fn update_export_copy_availability(&mut self) {
@@ -2374,12 +2374,12 @@ impl App {
     }
 
     pub fn start_processor(&mut self, id: &str, settings: serde_json::Value) -> Result<(), String> {
-        self.activate(Action::Tool(4));
+        self.activate(Action::Tool(WorkspacePage::Process));
         self.processors.start(id, settings)?;
         self.playing = false;
         Ok(())
     }
-    pub(crate) fn open_processor_picker(&mut self) { self.select_workspace_mode(4); self.processors.open_picker(); }
+    pub(crate) fn open_processor_picker(&mut self) { self.select_workspace_mode(WorkspacePage::Process); self.processors.open_picker(); }
     /// `--processor-render`: what the panel's Render button does, for captures.
     /// `--processor-mask`, for captures: the tick that finds the stage's
     /// mask input opens its editor.
@@ -2609,7 +2609,7 @@ impl App {
             return;
         }
         if !self.mask_mode && matches!(k, Key::Char('c' | 'C')) {
-            self.activate(Action::Tool(2));
+            self.activate(Action::Tool(WorkspacePage::Crop));
             return;
         }
         if self.cut_mode && self.cut_key(k) {
@@ -2807,7 +2807,7 @@ impl App {
     pub fn mouse_down_with_mods(&mut self, x: f32, y: f32, alt: bool, cmd: bool, shift: bool) {
         self.press_cmd = cmd;
         self.press_shift = shift;
-        if alt && self.show_ui && matches!(self.workspace_mode(), 0 | 3) && !self.workspace().mini && contains(self.workspace().list, x, y) {
+        if alt && self.show_ui && matches!(self.workspace_mode(), WorkspacePage::Sources | WorkspacePage::Timeline) && !self.workspace().mini && contains(self.workspace().list, x, y) {
             let first = self.source_first();
             if let Some(idx) = (first..(first + self.source_capacity()).min(self.videos.len()))
                 .find(|&i| contains(self.source_row(i), x, y)) {
@@ -2827,7 +2827,7 @@ impl App {
         let copy = self.source_copy_drag.take();
         self.mouse_up();
         if let Some((idx, _, _, true)) = copy
-            && self.cursor_inside && self.show_ui && matches!(self.workspace_mode(), 0 | 3)
+            && self.cursor_inside && self.show_ui && matches!(self.workspace_mode(), WorkspacePage::Sources | WorkspacePage::Timeline)
                 && contains(self.workspace().list, self.cursor.0, self.cursor.1) && idx < self.videos.len() {
                 let at = self.source_drop_index(self.cursor.1);
                 self.duplicate_source(idx, at);
@@ -3235,7 +3235,7 @@ impl App {
         // covers its top strip; the panel owns where the picture fits.
         if self.processors.open && self.show_ui { cell=self.processors.picture_area(self.vp); }
         let frame=if (self.processors.open || self.cut_mode) && self.show_ui {Canvas::new(cell).fit(dims)}
-            else {Self::fit_rect(dims, inset_rect(cell, if !self.show_ui { 0. } else if self.workspace_mode() == 0 { 43.5 } else { 24. }))};
+            else {Self::fit_rect(dims, inset_rect(cell, if !self.show_ui { 0. } else if self.workspace_mode() == WorkspacePage::Sources { 43.5 } else { 24. }))};
         if self.applied_crop(idx).is_some(){Self::fit_rect(self.image_dims(idx),frame)}else{frame}
     }
 
@@ -3541,7 +3541,7 @@ impl App {
             if std::mem::take(&mut self.pending_mask_ask) && let Some(m) = self.masks[self.active].as_mut() {
                 let at = (m.width as f32 * 0.75, m.height as f32 * 0.75);
                 m.stroke(at, at, m.height as f32 * 0.08, 255);
-                self.guard_leave(Leave::Tool(0));
+                self.guard_leave(Leave::Tool(WorkspacePage::Sources));
             }
             match std::mem::take(&mut self.pending_autodetect) {
                 0 => {}
@@ -3715,7 +3715,7 @@ impl App {
         let lift = if self.show_ui && self.cut_mode {
             self.frame_detail_extra() + if self.cut_encode_rail() { 26.0 } else { 0.0 }
         } else { 0.0 };
-        Workspace::new(self.vp, self.show_ui, self.cut_mode, self.workspace_mode() == 0, lift, self.rail_slide, self.side_slide, self.detail_slide, self.source_width)
+        Workspace::new(self.vp, self.show_ui, self.cut_mode, self.workspace_mode() == WorkspacePage::Sources, lift, self.rail_slide, self.side_slide, self.detail_slide, self.source_width)
     }
 
     fn cut_frame_cells(&self) -> bool {
@@ -4498,23 +4498,26 @@ impl App {
             Action::InvertMask=>{self.edit_mask("Mask inverted",|p|255-p);return}
             Action::ClearMask=>{self.edit_mask("Mask cleared",|_|0);return}
             Action::CancelEdit=>{self.finish_editor(false);return}
-            Action::Tool(1|2)=>{if self.workspace_mode()!=if matches!(action,Action::Tool(2)){2}else{1}{self.begin_editor(matches!(action,Action::Tool(2)),None);}return}
+            Action::Tool(page @ (WorkspacePage::Mask | WorkspacePage::Crop)) => {
+                if self.workspace_mode() != page { self.begin_editor(page == WorkspacePage::Crop, None); }
+                return;
+            }
             _=>{}
         }
         if self.editor.is_some() && matches!(action,Action::Tool(_)) {self.finish_editor(false);}
-        if matches!(action, Action::Tool(t) if t != 5) { self.export_page.open=false; }
-        if matches!(action, Action::Tool(t) if t != 4) {
+        if matches!(action, Action::Tool(t) if t != WorkspacePage::Export) { self.export_page.open=false; }
+        if matches!(action, Action::Tool(t) if t != WorkspacePage::Process) {
             self.processors.close();
         }
         match action {
-            Action::Tool(0) => {
+            Action::Tool(WorkspacePage::Sources) => {
                 self.set_cut_mode(false);
                 if self.mask_mode {
                     self.mask_mode = false;
                     self.leave_mask_mode();
                 }
             }
-            Action::Tool(5) => {
+            Action::Tool(WorkspacePage::Export) => {
                 self.export_page.crop = None;
                 self.set_cut_mode(false);
                 if self.mask_mode { self.mask_mode=false;self.leave_mask_mode(); }
@@ -4522,8 +4525,8 @@ impl App {
                 self.export_page.reset_source(&self.videos[self.active].info);
                 self.export_page.enter();
             }
-            Action::Tool(3) => self.set_cut_mode(true),
-            Action::Tool(4) => {
+            Action::Tool(WorkspacePage::Timeline) => self.set_cut_mode(true),
+            Action::Tool(WorkspacePage::Process) => {
                 self.set_cut_mode(false);
                 if self.mask_mode {
                     self.mask_mode = false;
@@ -4534,14 +4537,7 @@ impl App {
                 self.show_ui = true;
             }
             Action::Cut(action) => self.cut_action(action),
-            Action::Tool(tool) => {
-                if !self.mask_mode {
-                    self.key(Key::Char('m'));
-                }
-                if (tool == 2) != self.crop.is_some() {
-                    self.toggle_crop();
-                }
-            }
+            Action::Tool(WorkspacePage::Mask | WorkspacePage::Crop) |
             Action::LaunchEditor(_) | Action::ResetEdit | Action::ApplyEdit | Action::CancelEdit
             | Action::LeaveDiscard | Action::LeaveKeep | Action::LeaveApply
             | Action::DetectRun | Action::DetectDiscard | Action::DetectAccept | Action::DetectOffset(_) | Action::DetectWhere(_) | Action::DetectRange(_) | Action::DetectRetry(_)
@@ -4606,19 +4602,13 @@ impl App {
     }
 
     /// Shared by the painted header and the native View menu.
-    pub fn workspace_mode(&self) -> usize {
-        if self.export_page.open { 5 }
-        else if self.processors.open {
-            4
-        } else if self.cut_mode {
-            3
-        } else if !self.mask_mode {
-            0
-        } else if self.crop.is_none() {
-            1
-        } else {
-            2
-        }
+    pub fn workspace_mode(&self) -> WorkspacePage {
+        if self.export_page.open { WorkspacePage::Export }
+        else if self.processors.open { WorkspacePage::Process }
+        else if self.cut_mode { WorkspacePage::Timeline }
+        else if !self.mask_mode { WorkspacePage::Sources }
+        else if self.crop.is_none() { WorkspacePage::Mask }
+        else { WorkspacePage::Crop }
     }
 
     /// `--no-sources`: the rail hidden, as the header toggle leaves it.
@@ -4657,8 +4647,8 @@ impl App {
             || self.detail_slide != if self.show_detail { 1.0 } else { 0.0 }
     }
 
-    pub fn select_workspace_mode(&mut self, mode: usize) {
-        if self.ready() && mode < 6 && mode != self.workspace_mode() {
+    pub fn select_workspace_mode(&mut self, mode: WorkspacePage) {
+        if self.ready() && mode != self.workspace_mode() {
             self.activate(Action::Tool(mode));
         }
     }
@@ -4666,7 +4656,7 @@ impl App {
     /// One tab left or right along the header (⌃⇧[ / ⌃⇧]), in the order
     /// the header draws them; the ends don't wrap.
     pub fn cycle_workspace_mode(&mut self, dir: i32) {
-        let order:Vec<_> = ModeSelector::ORDER.into_iter().filter(|m|!matches!(m,1|2)||*m==self.workspace_mode()).collect();
+        let order: Vec<_> = self.workspace_mode().visible_tabs().collect();
         let Some(at) = order.iter().position(|m| *m == self.workspace_mode()) else { return };
         let next = (at as i32 + dir).clamp(0, order.len() as i32 - 1) as usize;
         self.select_workspace_mode(order[next]);
@@ -4693,15 +4683,16 @@ impl App {
         }
     }
 
-    /// Header tabs (MainNav 382:4686, 2026-10-26): six 110×30 tabs on a
+    /// Header tabs (MainNav 382:4686): up to 110×30 each on a
     /// 5px gap. They shrink together so the row ends 12px short of what
     /// the header carries at its right — the persistent encode indicator.
     fn mode_selector(&self) -> ModeSelector {
-        let count = 4.;
+        let active = self.workspace_mode();
+        let count = active.visible_tabs().count() as f32;
         let toggle = self.sidebar_toggle();
         let left = toggle.x + toggle.w + TAB_GAP;
         let right = self.status_chip().x;
-        let tab_w = ((right - 12.0 - left - 5.0 * TAB_GAP) / 6.0).clamp(40.0, TAB_W);
+        let tab_w = ((right - 12.0 - left - (count - 1.) * TAB_GAP) / count).clamp(40.0, TAB_W);
         ModeSelector {
             rect: RectPx {
                 x: left,
@@ -4709,7 +4700,7 @@ impl App {
                 w: count * tab_w + (count-1.) * TAB_GAP,
                 h: TAB_H,
             },
-            active: self.workspace_mode(),
+            active,
         }
     }
 
@@ -4863,7 +4854,7 @@ impl App {
             l.transport] {
             items.push(Item::Rect(RectItem::new(r, panel)));
         }
-        let sources = self.workspace_mode() == 0;
+        let sources = self.workspace_mode() == WorkspacePage::Sources;
         for control in self.controls() {
             let hovered = contains(control.r, self.cursor.0, self.cursor.1) && self.cursor_inside;
             if matches!(control.action, Action::Tool(_) | Action::ToggleSources | Action::ToggleInspector | Action::ToggleDetail)
@@ -5266,7 +5257,7 @@ impl App {
         }
         let mode = if !self.mask_mode { "SOURCES" } else if self.crop.is_some() { "CROP" } else { "MASK" };
         footer_bar(items, vp, mode, if self.mask_mode { MASK_RED } else { ACCENT });
-        if self.workspace_mode() == 0 {
+        if self.workspace_mode() == WorkspacePage::Sources {
             if let Some(notice) = self.fresh_notice() {
                 ui_label(items,218.,y+19.,10.,WORKSPACE_DIM,notice,Align::Left,(vp.0-250.-build_w).max(0.));
             }
@@ -5293,7 +5284,7 @@ impl App {
     /// Right-aligned ahead of the build stamp, but never left of the page's
     /// own footer buttons (`footer_export_rect`).
     fn footer_export(&self) -> RectPx {
-        if self.workspace_mode() == 0 {
+        if self.workspace_mode() == WorkspacePage::Sources {
             return RectPx { x:98., y:self.vp.1-STATUS_H+6., w:FOOTER_BUTTON_W, h:26. };
         }
         let left = if self.cut_mode { let r = self.cut_footer_render(); r.x + r.w + 8.0 }
@@ -5694,27 +5685,41 @@ struct CutLanes {
     keys: RectPx,
 }
 
-/// The inspector's rectangles: see `App::cut_side`.
-/// One immediate-mode component shared by Sources, Timeline, Crop and Mask.
-/// Its controls also supply pointer and native-titlebar exclusion geometry.
+/// Discriminants match the native View menu tags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub(crate) enum WorkspacePage { Sources = 0, Mask = 1, Crop = 2, Timeline = 3, Process = 4, Export = 5 }
+
+impl WorkspacePage {
+    const ORDER: [Self; 6] = [Self::Sources, Self::Timeline, Self::Process, Self::Export, Self::Crop, Self::Mask];
+
+    pub(crate) fn from_menu_tag(tag: usize) -> Option<Self> {
+        Self::ORDER.into_iter().find(|p| *p as usize == tag)
+    }
+
+    fn visible_tabs(self) -> impl Iterator<Item = Self> {
+        Self::ORDER.into_iter().filter(move |p| !matches!(p, Self::Crop | Self::Mask) || *p == self)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Sources => "Sources", Self::Timeline => "Timeline", Self::Process => "Process",
+            Self::Export => "Export", Self::Crop => "Crop", Self::Mask => "Mask",
+        }
+    }
+}
+
 struct ModeSelector {
     rect: RectPx,
-    active: usize,
+    active: WorkspacePage,
 }
 
 impl ModeSelector {
-    /// The tabs' workspace modes in header order.
-    pub(crate) const ORDER: [usize; 6] = [0, 3, 4, 5, 2, 1];
-    /// MainNav (382:4686): five equal tabs on a `TAB_GAP`.
     fn controls(&self) -> Vec<Control> {
-        let count=if matches!(self.active,1|2){5}else{4};
-        let w = (self.rect.w - (count-1) as f32 * TAB_GAP) / count as f32;
-        ["Sources", "Timeline", "Process", "Export", "Crop", "Mask"]
-        .into_iter()
-        .zip(Self::ORDER)
-        .filter(|(_,mode)| !matches!(mode,1|2) || *mode==self.active)
-        .enumerate()
-        .map(|(index, (label, mode))| {
+        let tabs = self.active.visible_tabs();
+        let count = self.active.visible_tabs().count() as f32;
+        let w = (self.rect.w - (count - 1.) * TAB_GAP) / count;
+        tabs.enumerate().map(|(index, mode)| {
             Control::new(
                 RectPx {
                     x: self.rect.x + index as f32 * (w + TAB_GAP),
@@ -5722,7 +5727,7 @@ impl ModeSelector {
                     w,
                     h: self.rect.h,
                 },
-                label,
+                mode.label(),
                 self.active == mode,
                 Action::Tool(mode),
             )
@@ -5901,7 +5906,7 @@ impl App {
     }
 
     fn cut_action(&mut self, action: CutAction) {
-        if action==CutAction::Export && self.cut.as_ref().is_some_and(|c|!c.crops().is_empty()) {self.activate(Action::Tool(5));return}
+        if action==CutAction::Export && self.cut.as_ref().is_some_and(|c|!c.crops().is_empty()) {self.activate(Action::Tool(WorkspacePage::Export));return}
         if matches!(action, CutAction::In | CutAction::Out | CutAction::Undo | CutAction::ToggleSplit) {
             self.cut_restore = None;
         }
@@ -8318,7 +8323,7 @@ enum SourceAction { Duplicate, Remove, Crop }
 /// Where the user was going when the in-place mask editor asked about
 /// unapplied strokes.
 #[derive(Clone, Debug, PartialEq)]
-enum Leave { Close, Tool(usize), Focus(String) }
+enum Leave { Close, Tool(WorkspacePage), Focus(String) }
 /// An in-place detection's outcome, waiting on the user.
 enum Detection {
     Proposal(DetectionReview),
@@ -8367,7 +8372,7 @@ impl DetectionReview {
     }
 }
 #[derive(Clone, Copy)]
-enum Action { LaunchEditor(bool), ResetEdit, ApplyEdit, CancelEdit, DetectRun, DetectDiscard, DetectAccept, DetectOffset(i8), DetectWhere(bool), DetectRange(u8), DetectRetry(u8), LeaveDiscard, LeaveKeep, LeaveApply, Erase(bool), MaskView(u8), BrushPreset(u16), InvertMask, ClearMask, CopySource, ToggleSources, ToggleInspector, ToggleDetail, Tool(usize), View(Mode), Autodetect, DetectionArea, UndoMask, RedoMask, Brush(bool), Save, Export, Param(bool), Cut(CutAction) }
+enum Action { LaunchEditor(bool), ResetEdit, ApplyEdit, CancelEdit, DetectRun, DetectDiscard, DetectAccept, DetectOffset(i8), DetectWhere(bool), DetectRange(u8), DetectRetry(u8), LeaveDiscard, LeaveKeep, LeaveApply, Erase(bool), MaskView(u8), BrushPreset(u16), InvertMask, ClearMask, CopySource, ToggleSources, ToggleInspector, ToggleDetail, Tool(WorkspacePage), View(Mode), Autodetect, DetectionArea, UndoMask, RedoMask, Brush(bool), Save, Export, Param(bool), Cut(CutAction) }
 #[derive(Clone, Copy, PartialEq)]
 enum CutAction { TogglePosters, FrameChanges(bool), TimeDisplay(bool),
     // Set in / out: no key or button reaches these while the feature is disabled.
@@ -8909,7 +8914,7 @@ mod tests {
     #[test]
     fn mask_detection_range_drag_does_not_seek_and_whole_clip_resets_it() {
         let clip=test_clip().expect("video test fixture");let mut app=mk_app(&clip,1);
-        app.activate(Action::Tool(4));app.begin_editor(false,None);
+        app.activate(Action::Tool(WorkspacePage::Process));app.begin_editor(false,None);
         app.activate(Action::Autodetect);
         let duration=app.videos[0].info.duration;let playhead=app.t;let track=app.detection_track();
         assert!(app.detection_press(track.x,track.y+6.));
@@ -8927,13 +8932,13 @@ mod tests {
     fn processor_mask_editor_keeps_shell_and_limits_paint_to_canvas() {
         let clip = test_clip().expect("video test fixture");
         let mut app = mk_app(&clip, 1);
-        app.activate(Action::Tool(4));
+        app.activate(Action::Tool(WorkspacePage::Process));
         let tabs_before = app.mode_selector().rect;
         app.begin_editor(false, Some(("test.processor".into(), "mask".into())));
         let tabs_during = app.mode_selector().rect;
         assert_eq!((tabs_before.x,tabs_before.w),(tabs_during.x,tabs_during.w));
         assert!(app.processors.open && app.mask_mode);
-        assert_eq!(app.workspace_mode(), 4);
+        assert_eq!(app.workspace_mode(), WorkspacePage::Process);
         let canvas = app.canvas();
         app.cursor = (canvas.x + canvas.w + 10., canvas.y + 30.);
         app.cursor_inside = true;
@@ -8952,7 +8957,7 @@ mod tests {
     fn process_mask_editor_works_in_place() {
         let clip = test_clip().expect("video test fixture");
         let mut app = mk_app(&clip, 1);
-        app.activate(Action::Tool(4));
+        app.activate(Action::Tool(WorkspacePage::Process));
         app.tick(0., (1280., 800.), 1.);
         app.zoom = 2.;
         let before = app.content_rect(0);
@@ -9007,8 +9012,8 @@ mod tests {
         assert_eq!(count(&app), painted, "nothing paints while the question is up");
         app.key(Key::Escape);
         assert!(app.leave_prompt.is_none() && app.editor.is_some(), "Esc keeps editing");
-        app.activate(Action::Tool(0));
-        assert_eq!(app.leave_prompt, Some(Leave::Tool(0)));
+        app.activate(Action::Tool(WorkspacePage::Sources));
+        assert_eq!(app.leave_prompt, Some(Leave::Tool(WorkspacePage::Sources)));
         assert!(app.processors.open && app.editor.is_some(), "the tab waits for the answer");
         app.activate(Action::LeaveKeep);
         assert!(app.leave_prompt.is_none() && app.editor.is_some());
@@ -9028,7 +9033,7 @@ mod tests {
         let clip = test_clip().expect("video test fixture");
         for apply in [true, false] {
             let mut app = mk_app(&clip, 1);
-            app.activate(Action::Tool(4));
+            app.activate(Action::Tool(WorkspacePage::Process));
             app.tick(0., (1280., 800.), 1.);
             app.begin_editor(false, Some(("test.processor".into(), "mask".into())));
             app.tick(0., (1280., 800.), 1.);
@@ -9036,8 +9041,8 @@ mod tests {
             assert!(!app.guard_leave(Leave::Close));
             let canvas = app.canvas();
             app.mouse_down(canvas.x + canvas.w / 2., canvas.y + canvas.h / 2.); app.mouse_up();
-            app.activate(Action::Tool(0));
-            assert_eq!(app.leave_prompt, Some(Leave::Tool(0)));
+            app.activate(Action::Tool(WorkspacePage::Sources));
+            assert_eq!(app.leave_prompt, Some(Leave::Tool(WorkspacePage::Sources)));
             app.activate(if apply { Action::LeaveApply } else { Action::LeaveDiscard });
             assert!(app.editor.is_none() && !app.processors.open, "the held tab switch goes through");
             assert_eq!(app.processors.binding("test.processor", "mask").is_some_and(|b| b.mask.is_some()), apply);
@@ -9048,7 +9053,7 @@ mod tests {
     fn autodetect_in_place_sets_up_reviews_and_adds() {
         let clip = test_clip().expect("video test fixture");
         let mut app = mk_app(&clip, 1);
-        app.activate(Action::Tool(4));
+        app.activate(Action::Tool(WorkspacePage::Process));
         app.tick(0., (1280., 800.), 1.);
         let picture = app.content_rect(0);
         app.begin_editor(false, Some(("test.processor".into(), "mask".into())));
@@ -9304,7 +9309,7 @@ mod tests {
         let mut registry = abner_processor_api::Registry::default();
         registry.register(Box::new(TestProcessor)).unwrap();
         app.set_processors(registry);
-        app.activate(Action::Tool(4));
+        app.activate(Action::Tool(WorkspacePage::Process));
         app.open_processor_picker();
         app.key(Key::Enter);
         let frame = app.tick(0., (1280.,800.), 1.);
@@ -9759,26 +9764,26 @@ mod tests {
     fn native_workspace_selection_matches_header_for_every_transition() {
         let Some(clip) = test_clip() else { return };
         let mut app = mk_app(&clip, 1);
-        for from in 0..6 {
-            for to in 0..6 {
-                app.select_workspace_mode(0);
+        for from in WorkspacePage::ORDER {
+            for to in WorkspacePage::ORDER {
+                app.select_workspace_mode(WorkspacePage::Sources);
                 app.select_workspace_mode(from);
                 app.select_workspace_mode(to);
-                let expected = if from == 4 && matches!(to, 1 | 2) { 4 } else { to };
-                assert_eq!(app.workspace_mode(), expected, "{from} -> {to}");
+                let expected = if from == WorkspacePage::Process && matches!(to, WorkspacePage::Mask | WorkspacePage::Crop) { from } else { to };
+                assert_eq!(app.workspace_mode(), expected, "{from:?} -> {to:?}");
                 let selected: Vec<_> = app.mode_selector().controls().into_iter()
                     .filter(|c| c.selected).collect();
                 assert_eq!(selected.len(), 1);
                 assert!(matches!(selected[0].action, Action::Tool(mode) if mode == expected));
             }
         }
-        app.select_workspace_mode(0);
+        app.select_workspace_mode(WorkspacePage::Sources);
         app.key(Key::Char('m'));
-        assert_eq!(app.workspace_mode(), 1);
+        assert_eq!(app.workspace_mode(), WorkspacePage::Mask);
         app.key(Key::Escape);
-        assert_eq!(app.workspace_mode(), 0);
-        app.select_workspace_mode(99);
-        assert_eq!(app.workspace_mode(), 0);
+        assert_eq!(app.workspace_mode(), WorkspacePage::Sources);
+        assert_eq!(WorkspacePage::from_menu_tag(99), None);
+        assert_eq!(app.workspace_mode(), WorkspacePage::Sources);
     }
 
     #[test]
@@ -9787,7 +9792,7 @@ mod tests {
         let mut app = mk_app(&clip, 1);
         let vp = (1280., 800.);
         app.tick(0., vp, 1.);
-        for page in [5, 4] {
+        for page in [WorkspacePage::Export, WorkspacePage::Process] {
             let tab = app.mode_selector().controls().into_iter()
                 .find(|c| matches!(c.action, Action::Tool(n) if n == page)).unwrap();
             app.mouse_down(tab.r.x + 10., tab.r.y + 10.);
@@ -9801,7 +9806,7 @@ mod tests {
                 let frame = app.tick(0.25, vp, 1.);
                 let canvas = app.canvas();
                 assert_eq!(canvas.w > open.w, !shown);
-                if page == 5 { continue; } // Export also draws a source thumbnail.
+                if page == WorkspacePage::Export { continue; } // Export also draws a source thumbnail.
                 let mut clip = None;
                 let mut previews = 0;
                 for item in frame.items {
@@ -9826,21 +9831,21 @@ mod tests {
         let Some(clip) = test_clip() else { return };
         let mut app = mk_app(&clip, 1);
         app.key(Key::PrevMode);
-        assert_eq!(app.workspace_mode(), 0, "Sources is the first tab");
+        assert_eq!(app.workspace_mode(), WorkspacePage::Sources, "Sources is the first tab");
         app.key(Key::NextMode);
-        assert_eq!(app.workspace_mode(), 3, "Timeline follows Sources");
+        assert_eq!(app.workspace_mode(), WorkspacePage::Timeline, "Timeline follows Sources");
         app.key(Key::NextMode);
-        assert_eq!(app.workspace_mode(), 4, "Process follows Timeline");
+        assert_eq!(app.workspace_mode(), WorkspacePage::Process, "Process follows Timeline");
         app.key(Key::PrevMode);
-        assert_eq!(app.workspace_mode(), 3);
+        assert_eq!(app.workspace_mode(), WorkspacePage::Timeline);
         for _ in 0..6 { app.key(Key::NextMode); }
-        assert_eq!(app.workspace_mode(), 5, "Export is the last tab");
+        assert_eq!(app.workspace_mode(), WorkspacePage::Export, "Export is the last tab");
     }
 
     #[test]
     fn process_crop_editor_fits_below_its_bar_and_can_zoom_out() {
         let Some(clip)=test_clip() else{return};let mut app=mk_app(&clip,1);
-        app.select_workspace_mode(4);
+        app.select_workspace_mode(WorkspacePage::Process);
         // A window whose height limits the fit, as a portrait clip does.
         app.tick(0.,(1600.,700.),1.);
         app.start_crop(None);app.tick(0.,(1600.,700.),1.);
@@ -9863,7 +9868,7 @@ mod tests {
         assert_eq!(app.videos[0].input_crop,Some(crop));assert!(app.videos[1].input_crop.is_none());
         assert_eq!(app.encode_status().0,"FULL RE-ENCODE");
         app.set_cut_mode(true);assert_eq!(app.cut.as_ref().unwrap().crop_at(0.),Some(crop));
-        app.activate(Action::Tool(0));app.begin_editor(true,None);app.crop=Some(Crop::full(320,180));app.finish_editor(true);
+        app.activate(Action::Tool(WorkspacePage::Sources));app.begin_editor(true,None);app.crop=Some(Crop::full(320,180));app.finish_editor(true);
         assert!(app.videos[0].input_crop.is_none());assert_eq!(app.cut.as_ref().unwrap().crop_at(0.),Some(crop));
         app.begin_editor(false,None);app.masks[0].as_mut().unwrap().paint((10.,10.),(10.,10.),3.);app.finish_editor(true);
         let saved=app.masks[0].as_ref().unwrap().pixels.clone();
@@ -9909,7 +9914,7 @@ mod tests {
         let brush = app.brush_diameter;
         click(&mut app, |a| matches!(a, Action::Brush(true)));
         assert!(app.brush_diameter > brush);
-        click(&mut app, |a| matches!(a, Action::Tool(0)));
+        click(&mut app, |a| matches!(a, Action::Tool(WorkspacePage::Sources)));
         assert!(!app.mask_mode);
         assert!(app.videos.iter().all(|v| v.last_frame.is_none()));
         assert_eq!(app.mode, Mode::Blend);
@@ -9955,7 +9960,7 @@ mod tests {
         let mut source_items = Vec::new();
         app.build_sources(&mut source_items);
         assert!(source_items.iter().any(|i| matches!(i, Item::Text(t) if t.tooltip && t.text == "Duplicate source")));
-        for mode in [4, 5] {
+        for mode in [WorkspacePage::Process, WorkspacePage::Export] {
             app.zoom = 2.0;
             app.center = (0.7, 0.6);
             app.activate(Action::Tool(mode));
@@ -10030,14 +10035,15 @@ mod tests {
         assert!(!app.titlebar_background(100.0, 20.0));
         assert!(app.titlebar_background(600.0, 20.0), "no permanent editor tab");
         assert!(!app.titlebar_background(700.0, HEADER_H));
-        for mode in [3, 4, 2, 1, 0] {
-            app.select_workspace_mode(0);
+        for mode in [WorkspacePage::Timeline, WorkspacePage::Process, WorkspacePage::Crop, WorkspacePage::Mask, WorkspacePage::Sources] {
+            app.select_workspace_mode(WorkspacePage::Sources);
             app.activate(Action::Tool(mode));
             let controls = app.mode_selector().controls();
-            assert_eq!(controls.len(), if matches!(mode,1|2){5}else{4});
+            assert_eq!(controls.len(), if matches!(mode, WorkspacePage::Crop | WorkspacePage::Mask){5}else{4});
             assert_eq!(controls.iter().filter(|c| c.selected).count(), 1);
             let during = app.header_tabs();
-            assert_eq!((tabs.x,tabs.y,tabs.w,tabs.h),(during.x,during.y,during.w,during.h));
+            assert_eq!((tabs.x,tabs.y,tabs.h),(during.x,during.y,during.h));
+            assert_eq!(during.w, controls.len() as f32 * TAB_W + (controls.len() - 1) as f32 * TAB_GAP);
             for control in &controls {
                 assert!(!app.titlebar_background(control.r.x + control.r.w/2.,control.r.y + control.r.h/2.));
                 assert_eq!(control.selected,matches!(control.action,Action::Tool(i) if i == mode));
@@ -10390,7 +10396,7 @@ mod tests {
     fn export_canvas_shares_zoom_and_excludes_attached_controls() {
         let Some(clip) = test_clip() else { return };
         let mut app = mk_app(&clip, 2);
-        app.select_workspace_mode(5);
+        app.select_workspace_mode(WorkspacePage::Export);
         app.vp=(1280.,800.);
         app.playing=false;
         let base=app.base_rect(app.active);
@@ -11418,7 +11424,7 @@ mod tests {
         let mut app = mk_app(&clip, 2);
         let vp = (1280.0, 800.0);
         assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.started));
-        app.activate(Action::Tool(4));
+        app.activate(Action::Tool(WorkspacePage::Process));
         app.playing = false;
         app.tick(0.0, vp, 1.0);
         // Use the seekbar's drawn track so the gesture exercises real hit testing.
@@ -11461,7 +11467,7 @@ mod tests {
         app.videos[0].player = Player::spawn(&clip, info.width, info.height,
             probe::vt_accel(&info.codec), info.rotation, 0).unwrap();
         assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.started));
-        app.activate(Action::Tool(4));
+        app.activate(Action::Tool(WorkspacePage::Process));
         app.playing = false;
         let frame = app.tick(0.0, vp, 1.0);
         let canvas = crate::processor_gui::Panel::default().viewer(vp);
