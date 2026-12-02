@@ -280,8 +280,8 @@ impl Layout {
             w: vp.0, h: crate::app::CUT_STATUS_H,
         };
         let sidebar = RectPx {
-            x: 20., y: crate::app::HEADER_H,
-            w: (edge - 20.).max(0.), h: footer.y - crate::app::HEADER_H,
+            x: viewport.panel_x + 12., y: crate::app::HEADER_H,
+            w: viewport.panel_width - 24., h: footer.y - crate::app::HEADER_H,
         };
         let bounds = RectPx {
             x: edge + 20., y: sidebar.y,
@@ -331,13 +331,14 @@ struct SettingsLayout {
 impl SettingsLayout {
     fn new(l: Layout) -> Self {
         // Leave room for the queue heading and a job even at minimum window height.
-        let scale = ((l.sidebar.h - 244.) / 282.).clamp(0.58, 1.);
+        let scale = ((l.sidebar.h - 254.) / 282.).clamp(0.58, 1.);
         let top = l.sidebar.y + 98. + 17. * ((scale - 0.6) / 0.4).clamp(0., 1.);
         let field_height = (32. * scale).max(24.);
         let y = |offset: f32| top + offset * scale;
         let x = l.sidebar.x + 11.;
         let width = l.sidebar.w - 22.;
-        let export = RectPx { x: x + (width - 174.) / 2., y: y(282.), w: 174., h: 32. };
+        let button_width = width.min(174.);
+        let export = RectPx { x: x + (width - button_width) / 2., y: y(282.), w: button_width, h: 32. };
         let panel = RectPx { y: top, h: export.y + 47. - top, ..l.sidebar };
         Self {
             panel, x, width, codec: y(38.), container: y(91.),
@@ -427,7 +428,7 @@ impl Page {
         RectPx { y, h: (l.footer.y - y - 6.).max(0.), ..l.sidebar }
     }
     pub fn scroll(&mut self, dy: f32, cursor: (f32,f32), viewport: PageViewport) -> bool {
-        if viewport.sidebar_width == 0. || !hit(self.queue_rect(Layout::new(viewport)),cursor.0,cursor.1) { return false; }
+        if !viewport.panel_visible() || !hit(crate::app::sidebar_section_body(self.queue_rect(Layout::new(viewport))), cursor.0, cursor.1) { return false; }
         let total = self.history.len() + usize::from(self.record.is_some());
         if dy < 0. { self.queue_scroll = (self.queue_scroll+1).min(total.saturating_sub(1)); }
         else if dy > 0. { self.queue_scroll = self.queue_scroll.saturating_sub(1); }
@@ -983,9 +984,9 @@ impl Page {
             self.control(RectPx { x: settings.directory.x + 38., w: settings.directory.w - 38., ..settings.directory }, "", false, Action::RevealDirectory),
             self.control(settings.export, "Export", false, Action::Export),
         ]);
-        let queue = self.queue_rect(l);
+        let queue = crate::app::sidebar_section_body(self.queue_rect(l));
         for (row, index) in (0..self.history.len() + usize::from(self.record.is_some())).rev().skip(self.queue_scroll).enumerate() {
-            let rect = RectPx { x: queue.x + 8., y: queue.y + 28. + row as f32 * 38., w: queue.w - 16., h: 34. };
+            let rect = RectPx { x: queue.x + 8., y: queue.y + 4. + row as f32 * 38., w: queue.w - 16., h: 34. };
             if rect.y + rect.h > queue.y + queue.h { break; }
             actions.push(self.control(rect, "", index == self.history.len(), Action::OpenExport(index)));
         }
@@ -994,7 +995,7 @@ impl Page {
 
     fn actions(&self, viewport: PageViewport) -> Vec<ExportControl> {
         let l = Layout::new(viewport);
-        let mut actions = if viewport.sidebar_width == 0. { Vec::new() } else { self.sidebar_actions(l) };
+        let mut actions = if !viewport.panel_visible() { Vec::new() } else { self.sidebar_actions(l) };
         let bar = l.canvas.button_bar.unwrap();
         actions.push(self.control(bar.trailing(148.), "Export", false, Action::Export));
         actions.push(self.control(l.footer_export(), "Run Export", false, Action::Export));
@@ -1219,8 +1220,9 @@ impl Page {
             &self.directory().map(|p|p.display().to_string()).unwrap_or_default(),11.,field_ink,true,Align::Left);
         let queue = self.queue_rect(l);
         let jobs = self.history.len() + usize::from(self.record.is_some());
-        surface(items, queue, 0x101010, 8.);
-        crate::app::sidebar_heading(items, queue.x + 10., queue.y + 13., queue.w - 20., "Export Queue", Some(jobs));
+        let body = crate::app::sidebar_section_body(queue);
+        surface(items, body, 0x101010, 8.);
+        crate::app::sidebar_heading(items, queue.x, queue.y + crate::app::SECTION_HEAD_H / 2., queue.w, "Export Queue", Some(jobs));
     }
 
     // Keep the explicit geometry/pipeline inputs at this boundary.
@@ -1286,7 +1288,7 @@ impl Page {
                 CanvasVideo::source(idx, picture).draw(items, true);
             }
         });
-        if viewport.sidebar_width > 0. { self.draw_sidebar(items, l, source, info); }
+        if viewport.panel_visible() { self.draw_sidebar(items, l, source, info); }
         let card=l.job_card();
         items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(card.x,card.y,card.w,card.h)).radius(8.)
             .fill(hex_color(0x171717)).stroke(3.,hex_color(0x323232),figleaf::StrokeAlign::Inside)));

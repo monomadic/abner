@@ -560,8 +560,9 @@ impl Panel {
     pub(super) fn add_button(&self, viewport: PageViewport) -> RectPx {
         let vp = viewport.size;
         let empty = !self.added.iter().any(|v| *v);
+        let width = (viewport.panel_width - 44.).min(174.);
         RectPx {
-            x: (viewport.sidebar_width - 174.0) / 2.0,
+            x: viewport.panel_x + (viewport.panel_width - width) / 2.,
             y: if empty {
                 self.group_top(vp) + (self.detail(viewport).0.y - 16.0 - self.group_top(vp)) * 0.328
             } else {
@@ -569,7 +570,7 @@ impl Panel {
                 let rows = self.visible().len() as f32 * CARD_PITCH - 3.0;
                 list.y + rows.min(list.h) + 12.0
             },
-            w: 174.0,
+            w: width,
             h: 32.0,
         }
     }
@@ -592,19 +593,19 @@ impl Panel {
     }
     pub(super) fn draw_empty_chain(&self, items: &mut Vec<Item>, viewport: PageViewport) {
         let vp = viewport.size;
-        let w = viewport.sidebar_width;
+        let w = viewport.panel_width;
         items.push(Item::Rect(RectItem::new(
             RectPx {
-                x: 0.0,
+                x: viewport.panel_x,
                 y: HEADER_H,
                 w,
                 h: Self::bottom(vp) - HEADER_H,
             },
             hex_color(0x050505),
         )));
-        crate::app::sidebar_heading(items, 15., HEADER_H + 24., w - 30., "Processors", Some(0));
+        crate::app::sidebar_heading(items, viewport.panel_x + 15., HEADER_H + 24., w - 30., "Processors", Some(0));
         let box_r = RectPx {
-            x: 15.0,
+            x: viewport.panel_x + 15.,
             y: self.group_top(vp),
             w: w - 30.0,
             h: (self.detail(viewport).0.y - 16.0 - self.group_top(vp)).max(1.0),
@@ -616,10 +617,9 @@ impl Panel {
         self.draw_add_button(items, viewport);
         let b = self.add_button(viewport);
         for (i, line) in [
-            "Build a chain for this clip.",
-            "Choose a processor and",
-            "adjust its settings before",
-            "adding it.",
+            "Choose a processor",
+            "and adjust its settings",
+            "to start the chain.",
         ]
         .iter()
         .enumerate()
@@ -627,9 +627,9 @@ impl Panel {
             interface_center(
                 items,
                 RectPx {
-                    x: 30.0,
+                    x: viewport.panel_x + 15.,
                     y: b.y + 49.0 + i as f32 * 17.0,
-                    w: w - 60.0,
+                    w: w - 30.,
                     h: 17.0,
                 },
                 line,
@@ -1277,7 +1277,7 @@ mod tests {
         assert!(p.visible().is_empty());
         assert!(p.chain().is_empty());
         assert!(!p.modifies_video());
-        assert_eq!(p.viewer(PageViewport::new((1280.0, 800.0), true)).w, 990.0);
+        assert_eq!(p.viewer(PageViewport::new((1280.0, 800.0), true)).w, 1090.0);
         let b = p.add_button(PageViewport::new((1280.0, 800.0), true));
         assert!(p.click(b.x + 10.0, b.y + 10.0, PageViewport::new((1280.0, 800.0), true)));
         assert!(p.modal_open());
