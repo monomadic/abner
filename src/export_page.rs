@@ -71,6 +71,15 @@ pub(crate) enum Action {
     Seek(f64),
     Reveal,
 }
+
+struct ExportControl {
+    rect: RectPx,
+    label: &'static str,
+    selected: bool,
+    action: Action,
+    enabled: bool,
+}
+
 /// A stage's in-flight report during an export, with the stage's name.
 pub(crate) type StageReport = Arc<dyn Fn(&str, StageUpdate) + Send + Sync>;
 pub(crate) enum StageUpdate {
@@ -940,7 +949,17 @@ impl Page {
             _ => false,
         }
     }
-    fn sidebar_actions(&self, l: Layout) -> Vec<(RectPx, &'static str, bool, Action)> {
+    fn control(&self, rect: RectPx, label: &'static str, selected: bool, action: Action) -> ExportControl {
+        let enabled = match action {
+            Action::Play | Action::Step(_) | Action::Keyframe(_) => !self.frames.is_empty(),
+            Action::Lossless => self.copy_unavailable.is_none(),
+            Action::Container(Container::Mp4) => !self.prores || self.lossless,
+            _ => true,
+        };
+        ExportControl { rect, label, selected, action, enabled }
+    }
+
+    fn sidebar_actions(&self, l: Layout) -> Vec<ExportControl> {
         let settings = self.settings(l);
         let third = (settings.width - 4.) / 3.;
         let r = |col: f32, y| RectPx { x: settings.x + col*(third+2.), y, w: third, h: 21. };
@@ -948,45 +967,45 @@ impl Page {
         let quarter = (settings.width - 6.) / 4.;
         let mut actions: Vec<_> = [("MOV", Container::Mov), ("MP4", Container::Mp4),
             ("MKV", Container::Mkv), ("WebP", Container::Webp)].into_iter().enumerate()
-            .map(|(col, (label, container))| (RectPx { x: settings.x + col as f32 * (quarter + 2.),
+            .map(|(col, (label, container))| self.control(RectPx { x: settings.x + col as f32 * (quarter + 2.),
                 y: settings.container, w: quarter, h: 21. }, label, self.container == container,
                 Action::Container(container))).collect();
         if !webp {
             actions.extend([
-                (r(0., settings.codec), "Copy", self.lossless, Action::Lossless),
-                (r(1., settings.codec), "HEVC", !self.prores && !self.lossless, Action::Preset(false)),
-                (r(2., settings.codec), "ProRes", self.prores && !self.lossless, Action::Preset(true)),
+                self.control(r(0., settings.codec), "Copy", self.lossless, Action::Lossless),
+                self.control(r(1., settings.codec), "HEVC", !self.prores && !self.lossless, Action::Preset(false)),
+                self.control(r(2., settings.codec), "ProRes", self.prores && !self.lossless, Action::Preset(true)),
             ]);
         }
         actions.extend([
-            (settings.filename, "", self.filename_edit.is_some(), Action::EditFilename),
-            (RectPx { w: 38., ..settings.directory }, "Change directory", false, Action::ChooseDirectory),
-            (RectPx { x: settings.directory.x + 38., w: settings.directory.w - 38., ..settings.directory }, "", false, Action::RevealDirectory),
-            (settings.export, "Export", false, Action::Export),
+            self.control(settings.filename, "", self.filename_edit.is_some(), Action::EditFilename),
+            self.control(RectPx { w: 38., ..settings.directory }, "Change directory", false, Action::ChooseDirectory),
+            self.control(RectPx { x: settings.directory.x + 38., w: settings.directory.w - 38., ..settings.directory }, "", false, Action::RevealDirectory),
+            self.control(settings.export, "Export", false, Action::Export),
         ]);
         let queue = self.queue_rect(l);
         for (row, index) in (0..self.history.len() + usize::from(self.record.is_some())).rev().skip(self.queue_scroll).enumerate() {
             let rect = RectPx { x: queue.x + 8., y: queue.y + 28. + row as f32 * 38., w: queue.w - 16., h: 34. };
             if rect.y + rect.h > queue.y + queue.h { break; }
-            actions.push((rect, "", index == self.history.len(), Action::OpenExport(index)));
+            actions.push(self.control(rect, "", index == self.history.len(), Action::OpenExport(index)));
         }
         actions
     }
 
-    pub fn actions(&self, viewport: PageViewport) -> Vec<(RectPx, &'static str, bool, Action)> {
+    fn actions(&self, viewport: PageViewport) -> Vec<ExportControl> {
         let l = Layout::new(viewport);
         let mut actions = if viewport.sidebar_width == 0. { Vec::new() } else { self.sidebar_actions(l) };
         let bar = l.canvas.button_bar.unwrap();
-        actions.push((bar.trailing(148.), "Export", false, Action::Export));
-        actions.push((l.footer_export(), "Run Export", false, Action::Export));
+        actions.push(self.control(bar.trailing(148.), "Export", false, Action::Export));
+        actions.push(self.control(l.footer_export(), "Run Export", false, Action::Export));
         let cy = l.seek.y - 48.;
         let center = l.transport.x + (l.transport.w / 2.).min(l.transport.w - 270.);
         for (offset, width, label, action) in [(-93.,34.,"Previous keyframe",Action::Keyframe(false)),
             (-55.,34.,"Previous frame",Action::Step(false)),(-17.,34.,"Play / pause",Action::Play),
             (21.,34.,"Next frame",Action::Step(true)),(59.,34.,"Next keyframe",Action::Keyframe(true))] {
-            actions.push((RectPx{x:center+offset,y:cy,w:width,h:34.},label,false,action));
+            actions.push(self.control(RectPx{x:center+offset,y:cy,w:width,h:34.},label,false,action));
         }
-        actions.push((RectPx{x:l.transport.x+l.transport.w-176.,y:cy,w:154.,h:34.},"Follow latest frame",self.following,Action::Follow));
+        actions.push(self.control(RectPx{x:l.transport.x+l.transport.w-176.,y:cy,w:154.,h:34.},"Follow latest frame",self.following,Action::Follow));
         let card = l.job_card();
         let job_button = RectPx {
             x: card.x + card.w - 146.,
@@ -1000,11 +1019,11 @@ impl Page {
             } else {
                 ("Pause", Action::Pause)
             };
-            actions.push((job_button, label, false, action));
+            actions.push(self.control(job_button, label, false, action));
         } else if self.path.is_some() {
-            actions.push((RectPx { x: job_button.x - 138., ..job_button },
+            actions.push(self.control(RectPx { x: job_button.x - 138., ..job_button },
                 "Open as source", false, Action::OpenAsSource));
-            actions.push((job_button, "Reveal output", false, Action::Reveal));
+            actions.push(self.control(job_button, "Reveal output", false, Action::Reveal));
         }
         actions
     }
@@ -1026,8 +1045,8 @@ impl Page {
         }
         self.actions(viewport)
             .into_iter()
-            .find(|(r, ..)| hit(*r, x, y))
-            .map(|(.., a)| a)
+            .find(|control| control.enabled && hit(control.rect, x, y))
+            .map(|control| control.action)
     }
     pub fn apply(&mut self, a: Action) -> Option<PathBuf> {
         if !matches!(a, Action::EditFilename) && !self.finish_filename() { return None; }
@@ -1320,14 +1339,9 @@ impl Page {
         crate::app::footer_bar(items, vp, "EXPORT", crate::app::ACCENT);
         let status=if paused { "Export paused".into() } else if self.busy() {render_line(done,self.count,self.frames.back().map(|f|f.frame_duration),self.duration,elapsed,self.job.as_ref().and_then(|j|j.stage.lock().ok().and_then(|s|s.clone())).as_ref(),self.frame_report().as_ref())}else{self.status.clone()};
         export_label(items,RectPx{x:252.,y:l.footer.y,w:vp.0-268.,h:l.footer.h},&status,10.,hex_color(0x8b8b8b),false,Align::Left);
-        for (r,t,selected,a) in self.actions(viewport) {
-            let hovered=hit(r,cursor.0,cursor.1);
-            let disabled=match a {
-                Action::Play|Action::Step(_)|Action::Keyframe(_)=>self.frames.is_empty(),
-                Action::Lossless=>self.copy_unavailable.is_some(),
-                Action::Container(Container::Mp4)=>self.prores&&!self.lossless,
-                _=>false,
-            };
+        for ExportControl { rect: r, label: t, selected, action: a, enabled } in self.actions(viewport) {
+            let hovered = enabled && hit(r, cursor.0, cursor.1);
+            let disabled = !enabled;
             match a {
                 Action::ChooseDirectory=>{
                     items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(r.x,r.y,r.w,r.h)).radii([7.,0.,0.,7.]).fill(hex_color(if hovered{0x484948}else{0x343534}))));
@@ -1555,7 +1569,7 @@ mod tests {
         p.poll(&mut vec![], 3);
         assert!(!p.has_jobs());
         assert_eq!(p.history[0].path.as_deref(), Some(std::path::Path::new("output.mp4")));
-        assert!(p.actions(PageViewport::new((720.,480.), true)).iter().any(|(_,_,_,a)| *a == Action::OpenExport(0)));
+        assert!(p.actions(PageViewport::new((720.,480.), true)).iter().any(|c| c.action == Action::OpenExport(0)));
         assert_eq!(p.source.as_deref(), Some(std::path::Path::new("new.mp4")));
         p.apply(Action::OpenExport(0));
         assert!(p.history.is_empty(), "selecting history must not create an empty queue row");
@@ -1682,13 +1696,13 @@ mod tests {
             copy_cancel: Arc::default(),
         });
         let actions = p.actions(PageViewport::new((720., 480.), true));
-        let pause = actions.iter().find(|(.., a)| *a == Action::Pause).unwrap();
-        assert!(pause.0.y < Layout::new(PageViewport::new((720., 480.), true)).footer.y);
-        assert!(!actions.iter().any(|(.., a)| *a == Action::Reveal));
+        let pause = actions.iter().find(|c| c.action == Action::Pause).unwrap();
+        assert!(pause.rect.y < Layout::new(PageViewport::new((720., 480.), true)).footer.y);
+        assert!(!actions.iter().any(|c| c.action == Action::Reveal));
         p.apply(Action::Pause);
         let paused = p.active_elapsed();
-        let resume = p.actions(PageViewport::new((720., 480.), true)).into_iter().find(|(.., a)| *a == Action::Resume).unwrap();
-        assert_eq!([pause.0.x, pause.0.y], [resume.0.x, resume.0.y]);
+        let resume = p.actions(PageViewport::new((720., 480.), true)).into_iter().find(|c| c.action == Action::Resume).unwrap();
+        assert_eq!([pause.rect.x, pause.rect.y], [resume.rect.x, resume.rect.y]);
         assert_eq!(p.active_elapsed(), paused);
         p.apply(Action::Resume);
         assert!(p.paused_at().is_none());
@@ -1741,6 +1755,22 @@ mod tests {
         assert_eq!(render_line(1., 481, Some(1. / 24.), 20., 10., None, None), "100% · 481 of 481 frames · 48.1 fps");
     }
     #[test]
+    fn disabled_export_controls_reject_clicks() {
+        let mut page = Page::default();
+        let viewport = PageViewport::new((1280., 800.), true);
+        page.prores = true;
+        page.lossless = false;
+        page.copy_unavailable = Some("Source requires re-encoding".into());
+        for action in [Action::Play, Action::Step(true), Action::Keyframe(false),
+            Action::Lossless, Action::Container(Container::Mp4)] {
+            let control = page.actions(viewport).into_iter().find(|c| c.action == action).unwrap();
+            assert!(!control.enabled);
+            let r = control.rect;
+            assert_eq!(page.click(viewport, r.x + r.w / 2., r.y + r.h / 2.), None);
+        }
+    }
+
+    #[test]
     fn export_controls_share_hit_bounds_at_supported_window_sizes() {
         let mut p = Page::default();
         p.record = Some(PathBuf::from("export.mp4"));
@@ -1751,19 +1781,21 @@ mod tests {
             let bar = l.canvas.button_bar.unwrap();
             assert_eq!(bar.r.y, l.video.y + l.video.h);
             assert_eq!(bar.r.y + bar.r.h, l.transport.y);
-            assert_eq!(p.actions(viewport).iter().filter(|(..,a)|*a==Action::Export).count(),3);
+            assert_eq!(p.actions(viewport).iter().filter(|c| c.action ==Action::Export).count(),3);
             let actions=p.actions(viewport);
-            assert!(actions.iter().any(|(.., action)| *action == Action::OpenExport(0)));
-            let play=actions.iter().find(|(..,a)|*a==Action::Play).unwrap().0;
+            assert!(actions.iter().any(|c| c.action == Action::OpenExport(0)));
+            let play=actions.iter().find(|c| c.action ==Action::Play).unwrap().rect;
             let card=l.job_card();
             assert!(play.y+play.h <= l.seek.y && l.seek.y+l.seek.h+12. <= card.y, "transport, track, then card");
             assert!(card.y+card.h <= l.footer.y, "card inside the attachment at {vp:?}");
-            for (i,(r,_,_,a)) in actions.iter().enumerate() {
+            for (i, control) in actions.iter().enumerate() {
+                let (r, a) = (control.rect, control.action);
                 assert!(r.x>=0. && r.x+r.w<=vp.0+0.1,"{a:?} at {vp:?}");
                 assert!(r.y>=crate::app::HEADER_H && r.y+r.h<=vp.1,"{a:?} at {vp:?}");
                 assert!(!hit(l.video,r.x,r.y));
-                assert_eq!(p.click(viewport,r.x+r.w/2.,r.y+r.h/2.),Some(*a));
-                for (other,_,_,_) in &actions[i+1..] {
+                assert_eq!(p.click(viewport,r.x+r.w/2.,r.y+r.h/2.),control.enabled.then_some(a));
+                for other in &actions[i+1..] {
+                    let other = other.rect;
                     assert!(!(r.x<other.x+other.w && r.x+r.w>other.x && r.y<other.y+other.h && r.y+r.h>other.y),"overlapping control {a:?}");
                 }
             }
@@ -1779,19 +1811,19 @@ mod tests {
         for vp in [(720.,480.),(1280.,800.)] {
         let viewport = PageViewport::new(vp, true);
             let actions=p.actions(viewport);
-            let play=actions.iter().find(|(..,a)|*a==Action::Play).unwrap().0;
+            let play=actions.iter().find(|c| c.action ==Action::Play).unwrap().rect;
             let l=Layout::new(viewport);
             assert!(play.y+play.h <= l.job_card().y, "card sits under the transport");
-            let reveal=actions.iter().find(|(..,a)|*a==Action::Reveal).unwrap();
-            assert!(hit(l.job_card(),reveal.0.x,reveal.0.y));
+            let reveal=actions.iter().find(|c| c.action ==Action::Reveal).unwrap();
+            assert!(hit(l.job_card(),reveal.rect.x,reveal.rect.y));
             let card=l.job_card();
-            assert!(reveal.0.y + reveal.0.h <= l.job_progress().y);
-            assert_eq!(p.click(viewport,reveal.0.x+1.,reveal.0.y+1.),Some(Action::Reveal));
-            let open = actions.iter().find(|(.., a)| *a == Action::OpenAsSource).unwrap().0;
+            assert!(reveal.rect.y + reveal.rect.h <= l.job_progress().y);
+            assert_eq!(p.click(viewport,reveal.rect.x+1.,reveal.rect.y+1.),Some(Action::Reveal));
+            let open = actions.iter().find(|c| c.action == Action::OpenAsSource).unwrap().rect;
             assert!(hit(card, open.x, open.y));
-            assert!(open.x + open.w <= reveal.0.x);
+            assert!(open.x + open.w <= reveal.rect.x);
             assert_eq!(p.click(viewport, open.x + 1., open.y + 1.), Some(Action::OpenAsSource));
-            assert_eq!(actions.iter().filter(|(..,a)|*a==Action::Export).count(),3);
+            assert_eq!(actions.iter().filter(|c| c.action ==Action::Export).count(),3);
         }
         assert_eq!(p.apply(Action::Reveal),p.destination);
         assert_eq!(p.apply(Action::OpenAsSource),p.destination);
@@ -1830,8 +1862,8 @@ mod tests {
         p.key(Key::Tab);
         assert_eq!(p.destination_name(), "final.mp4");
         let actions = p.actions(PageViewport::new((720., 480.), true));
-        let field = actions.iter().find(|(.., a)| *a == Action::EditFilename).unwrap().0;
-        let chooser = actions.iter().find(|(.., a)| *a == Action::ChooseDirectory).unwrap().0;
+        let field = actions.iter().find(|c| c.action == Action::EditFilename).unwrap().rect;
+        let chooser = actions.iter().find(|c| c.action == Action::ChooseDirectory).unwrap().rect;
         assert!(chooser.y + chooser.h <= field.y);
         assert_eq!(chooser.x, field.x);
     }
