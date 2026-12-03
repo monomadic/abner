@@ -464,13 +464,7 @@ impl Cut {
     }
 
     pub fn key_step(&self, t: f64, dir: i32) -> f64 {
-        if dir > 0 {
-            let i = self.keys.partition_point(|k| *k <= t + EPS);
-            self.keys.get(i).copied().unwrap_or(t)
-        } else {
-            let i = self.keys.partition_point(|k| *k < t - EPS);
-            if i == 0 { 0.0 } else { self.keys[i - 1] }
-        }
+        key_step(&self.keys, t, dir)
     }
 
     /// Start a chapter at `t`. Refused within half a second of one that is
@@ -1069,6 +1063,24 @@ fn parse_gops(data: &str) -> Vec<Gop> {
         }
     }
     gops
+}
+
+/// The keyframe strictly after (`dir > 0`) or before `t` in sorted `keys`:
+/// `t` itself when none follows, 0 when none precedes.
+pub fn key_step(keys: &[f64], t: f64, dir: i32) -> f64 {
+    if dir > 0 {
+        let i = keys.partition_point(|k| *k <= t + EPS);
+        keys.get(i).copied().unwrap_or(t)
+    } else {
+        let i = keys.partition_point(|k| *k < t - EPS);
+        if i == 0 { 0.0 } else { keys[i - 1] }
+    }
+}
+
+/// A clip's keyframe times, the timeline's own numbers, for the pages that
+/// have no `Cut` open. Blocks on the packet read: call it on a worker.
+pub fn keyframes(path: &Path) -> Result<Vec<f64>, String> {
+    scan(path).map(|s| s.keys).map_err(|e| e.to_string())
 }
 
 fn scan(path: &Path) -> anyhow::Result<Scan> {

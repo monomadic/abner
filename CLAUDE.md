@@ -175,6 +175,11 @@ from one to the other, keeping its number.
   the timeline's cut ranges each tick, and timeline thumbnail jobs don't start while a
   seek is landing (switchblade's "attention owns the decoder").
   **Keys**: `1`–`9` pick a clip directly (`select`), `V`/Shift-V cycle the view.
+  ⌥← / ⌥→ (`Key::KeyframeBack`/`KeyframeForward`, `keyframe_step`) move to the focused
+  clip's previous / next keyframe on every page but Export: the timeline through its own
+  `Cut`, the others through that `Cut`'s keys when it is this clip's or `key_index`
+  (read once per clip on a worker; presses made meanwhile are applied when it lands),
+  Process through the panel's `seek`. A focused text field takes ⌥-arrow as a word move first.
   ⌘⇧[ / ⌘⇧] (or ⌃⇧; `Key::PrevMode`/`NextMode`, matched in lib.rs on both the bracket
   and its shifted brace) walk the header tabs in `WorkspacePage::ORDER` without
   wrapping (`cycle_workspace_mode`). On the Process page `[`/`]` walk the

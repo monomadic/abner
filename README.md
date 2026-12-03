@@ -198,7 +198,7 @@ chapters, the picture and sound as clips, subtitles and keyframes on one time ax
 | `S` | split at the playhead — or under the pointer, where the razor line shows |
 | `K` | snap to keyframes (default) or to frames |
 | `⌘Z` | undo |
-| `←` `→` / `⇧←` `⇧→` | step a frame / a keyframe |
+| `←` `→` / `⇧←` `⇧→` | step a frame / a keyframe (`⌥←` `⌥→` step a keyframe on every page but Export) |
 | `E` | export `<name>.cut.<ext>` beside the source |
 | `Esc` | clear the selection, then leave |
 

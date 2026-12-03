@@ -74,6 +74,10 @@ pub enum Key {
     /// ⇧← / ⇧→: cut mode's previous / next keyframe. Plain arrows elsewhere.
     PreviousKeyframe,
     NextKeyframe,
+    /// ⌥← / ⌥→: the focused clip's previous / next keyframe, on every page
+    /// but Export.
+    KeyframeBack,
+    KeyframeForward,
     /// ⌃⇧[ / ⌃⇧]: the previous / next header tab, in the header's order
     /// (Sources · Timeline · Process · Crop · Mask), stopping at the ends.
     PrevMode,
@@ -167,6 +171,16 @@ const PREFETCH_DWELL: std::time::Duration = std::time::Duration::from_millis(60)
 // A held pointer should settle on its latest frame without requiring release.
 const PROCESSOR_SCRUB_DWELL: std::time::Duration = std::time::Duration::from_millis(40);
 const SEEK_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// One clip's keyframe times, read on a worker the first time ⌥← / ⌥→ is
+/// pressed for it outside the timeline.
+struct KeyIndex {
+    path: std::path::PathBuf,
+    keys: Vec<f64>,
+    rx: Option<std::sync::mpsc::Receiver<Result<Vec<f64>, String>>>,
+    /// Net steps pressed while the read was running.
+    queued: i32,
+}
 
 pub struct Video {
     pub input_crop: Option<Crop>,
@@ -287,6 +301,8 @@ pub struct App {
     /// it is dropped when the clip list changes.
     cut: Option<Cut>,
     cut_video: usize,
+    /// The focused clip's keyframes for ⌥← / ⌥→ off the timeline.
+    key_index: Option<KeyIndex>,
     cut_mode: bool,
     /// A lone clip opens on the timeline (main.rs turns this on; tests leave
     /// it off so Sources stays the layout they exercise).
@@ -794,6 +810,7 @@ impl App {
             aspect: 0,
             cut: None,
             cut_video: 0,
+            key_index: None,
             cut_mode: false,
             cut_default: false,
             cut_drag: None,
@@ -2395,6 +2412,85 @@ impl App {
         self.seek_all(target, true);
     }
 
+    /// ⌥← / ⌥→: move to the focused clip's keyframe before / after the
+    /// clock. The timeline steps through its own model; the other pages use
+    /// the same numbers, from the kept `Cut` when it is this clip's and
+    /// else from `key_index`, read once per clip on a worker (a press made
+    /// while it is still reading is applied when it lands).
+    fn keyframe_step(&mut self, dir: i32) {
+        if self.cut_mode {
+            self.cut_key(if dir > 0 { Key::NextKeyframe } else { Key::PreviousKeyframe });
+            return;
+        }
+        let path = self.videos[self.active].info.path.clone();
+        if let Some(cut) = self.cut.as_ref().filter(|c| c.path == path && !c.keys.is_empty()) {
+            let to = cut.key_step(self.t, dir);
+            self.keyframe_seek(to);
+            return;
+        }
+        if self.key_index.as_ref().is_none_or(|i| i.path != path) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let p = path.clone();
+            std::thread::spawn(move || { let _ = tx.send(crate::cut::keyframes(&p)); });
+            self.key_index = Some(KeyIndex { path, keys: Vec::new(), rx: Some(rx), queued: 0 });
+        }
+        let index = self.key_index.as_mut().unwrap();
+        if index.rx.is_some() {
+            index.queued += dir;
+            self.poll_key_index();
+        } else if index.keys.is_empty() {
+            self.notify("No keyframe index for this clip".into());
+        } else {
+            let to = crate::cut::key_step(&index.keys, self.t, dir);
+            self.keyframe_seek(to);
+        }
+    }
+
+    /// Take the keyframe read if it has finished, and make the steps that
+    /// were pressed while it ran.
+    fn poll_key_index(&mut self) {
+        let Some(index) = &mut self.key_index else { return };
+        let Some(rx) = &index.rx else { return };
+        let result = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the reader stopped".into()),
+        };
+        index.rx = None;
+        let queued = std::mem::take(&mut index.queued);
+        match result {
+            Ok(keys) => index.keys = keys,
+            Err(e) => {
+                log::warn!("keyframes: {}: {e}", index.path.display());
+                if queued != 0 { self.notify("No keyframe index for this clip".into()); }
+                return;
+            }
+        }
+        let current = self.videos.get(self.active).is_some_and(|v| v.info.path == index.path);
+        if queued == 0 || index.keys.is_empty() || !current || self.export_page.open || self.cut_mode {
+            if queued != 0 && index.keys.is_empty() { self.notify("No keyframe index for this clip".into()); }
+            return;
+        }
+        let mut to = self.t;
+        for _ in 0..queued.abs() { to = crate::cut::key_step(&index.keys, to, queued.signum()); }
+        self.keyframe_seek(to);
+    }
+
+    fn keyframe_seek(&mut self, to: f64) {
+        let end = if self.wrap.is_finite() { (self.wrap - 0.05).max(0.0) } else { f64::MAX };
+        let to = to.min(end);
+        if (to - self.t).abs() < 1e-9 { return; }
+        if self.processors.open {
+            // The Process page owns its transport: the panel's seek keeps
+            // the output-time clock and the players' source seek together.
+            self.processors.seek = Some(to);
+            self.apply_processor_transport();
+        } else {
+            self.playing = false;
+            self.seek_all(to, true);
+        }
+    }
+
     fn seek_by(&mut self, delta: f64) {
         let max = if self.wrap.is_finite() { self.wrap - 0.05 } else { f64::MAX };
         let target = (self.t + delta).clamp(0.0, max.max(0.0));
@@ -2558,6 +2654,12 @@ impl App {
             self.actual_size();
             return;
         }
+        if matches!(k, Key::KeyframeBack | Key::KeyframeForward) {
+            if self.ready() && !self.export_page.open {
+                self.keyframe_step(if k == Key::KeyframeForward { 1 } else { -1 });
+            }
+            return;
+        }
         if self.export_page.open && self.ready() && self.export_page.key(k) { return; }
         if self.export_page.open && k == Key::Render { self.start_pipeline_export(); return; }
         if !self.mask_mode && self.processors.key(k) {
@@ -2693,7 +2795,7 @@ impl App {
                 }
             }
             Key::Backspace => self.speed = 1.0,
-            Key::Up | Key::Down | Key::Close | Key::ActualSize | Key::CmdDigit(_) | Key::Undo | Key::Redo | Key::Render | Key::SaveProject | Key::PreviousKeyframe | Key::NextKeyframe | Key::DuplicateSources | Key::OpenFiles | Key::PrevMode | Key::NextMode | Key::Cmd(_) => {} // handled above
+            Key::Up | Key::Down | Key::Close | Key::ActualSize | Key::CmdDigit(_) | Key::Undo | Key::Redo | Key::Render | Key::SaveProject | Key::PreviousKeyframe | Key::NextKeyframe | Key::KeyframeBack | Key::KeyframeForward | Key::DuplicateSources | Key::OpenFiles | Key::PrevMode | Key::NextMode | Key::Cmd(_) => {} // handled above
             Key::Char('V') => self.mode = self.mode.cycle(-1),
             Key::Char(c @ '1'..='9') => {
                 let idx = c as usize - '1' as usize;
@@ -3354,6 +3456,7 @@ impl App {
             self.reveal_source();
         }
         if let Some(cut) = &mut self.cut { cut.poll(); }
+        self.poll_key_index();
         if let Some(path) = self.cut.as_mut().and_then(|c| c.reload.take()) {
             let v = &mut self.videos[self.cut_video];
             if let Some(player) = Player::spawn(&path, v.info.width, v.info.height, crate::probe::vt_accel(&v.info.codec), v.info.rotation, self.cache_bytes) {
@@ -12561,6 +12664,55 @@ mod tests {
         assert!((app.cut_time_at(app.cursor.0) - anchor_before).abs() < 1e-6, "pinch preserves the time under the pointer");
         app.pinch(-0.2);
         assert!((app.cut.as_ref().unwrap().pps - before).abs() < 1e-6, "pinching inward should zoom back out");
+    }
+
+    /// ⌥← / ⌥→ land on the neighbouring keyframe, exactly, off the timeline
+    /// too: the first press reads the clip's keyframes and is made when they
+    /// arrive. Export is the one page that ignores it.
+    #[test]
+    fn alt_arrows_step_keyframes_on_every_page_but_export() {
+        let Some(clip) = test_clip() else { return };
+        let mut app = mk_app(&clip, 2);
+        assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.started));
+        app.key(Key::Space);
+        assert!(!app.playing && !app.cut_mode);
+        let landed = |a: &App| !a.videos.iter().any(|v| v.seeking || v.pending);
+        app.seek_all(0.4, true);
+        assert!(tick_until(&mut app, Duration::from_secs(5), landed));
+        app.key(Key::KeyframeForward);
+        assert!(tick_until(&mut app, Duration::from_secs(10), |a| a.t == 1.0 && landed(a)), "t = {}", app.t);
+        app.key(Key::KeyframeForward);
+        assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.t == 2.0 && landed(a)), "t = {}", app.t);
+        // From between keyframes, back is the one before the clock.
+        app.seek_all(2.5, true);
+        assert!(tick_until(&mut app, Duration::from_secs(5), landed));
+        app.key(Key::KeyframeBack);
+        assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.t == 2.0 && landed(a)), "t = {}", app.t);
+        app.key(Key::KeyframeBack);
+        assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.t == 1.0 && landed(a)), "t = {}", app.t);
+        // Both streams are on that frame.
+        for v in &app.videos { assert!((v.shown_pts - 1.0).abs() < 1e-3, "shown {}", v.shown_pts); }
+
+        // Process: the panel's transport makes the same move.
+        app.activate(Action::Tool(WorkspacePage::Process));
+        assert!(app.processors.open);
+        app.key(Key::KeyframeForward);
+        assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.t == 2.0), "t = {}", app.t);
+
+        // Export: nothing moves.
+        app.activate(Action::Tool(WorkspacePage::Export));
+        assert!(app.export_page.open);
+        app.key(Key::KeyframeForward);
+        app.key(Key::KeyframeBack);
+        for _ in 0..5 { app.tick(0.01, (1280.0, 800.0), 2.0); }
+        assert_eq!(app.t, 2.0);
+
+        // The timeline steps through its own model.
+        app.activate(Action::Tool(WorkspacePage::Timeline));
+        assert!(app.cut_mode);
+        assert!(tick_until(&mut app, Duration::from_secs(10), |a| a.cut.as_ref().is_some_and(|c| !c.scanning())));
+        app.key(Key::KeyframeForward);
+        assert_eq!(app.t, 3.0);
     }
 
     /// The hover lift on a clip eases up over a few frames and back down after

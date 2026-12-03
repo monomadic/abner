@@ -1073,6 +1073,10 @@ impl ApplicationHandler for Runner {
                     {
                         Some(Key::SaveProject)
                     }
+                    // ⌥ + arrow: a keyframe, on every page but Export. A focused
+                    // text field took it above as a word move.
+                    WinitKey::Named(NamedKey::ArrowLeft) if self.mods.alt_key() => Some(Key::KeyframeBack),
+                    WinitKey::Named(NamedKey::ArrowRight) if self.mods.alt_key() => Some(Key::KeyframeForward),
                     // ⇧ + arrow: cut mode's keyframe step (a plain arrow elsewhere).
                     WinitKey::Named(NamedKey::ArrowLeft) if self.mods.shift_key() => Some(Key::PreviousKeyframe),
                     WinitKey::Named(NamedKey::ArrowRight) if self.mods.shift_key() => Some(Key::NextKeyframe),
