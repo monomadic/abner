@@ -11,8 +11,8 @@ use crate::{
     app::{
         ACCENT, CUT_HEADER_BLUE, CUT_STATUS_H, DETAIL_SLIDE_S, HEADER_H,
         INSPECTOR_PATH, Icon, Key, RAIL_FOOTER_H, RAIL_GRIP_H,
-        RAIL_INSPECTOR_H, SECTION_HEAD_H, SOURCE_BORDER, SOURCE_INK, SOURCE_RING,
-        SOURCE_SUBTLE, SOURCE_SURFACE, WORKSPACE_DIM, WORKSPACE_MUTED,
+        RAIL_INSPECTOR_H, SECTION_HEAD_H, SOURCE_INK, SOURCE_RING,
+        SOURCE_SUBTLE, WORKSPACE_DIM, WORKSPACE_MUTED,
         WORKSPACE_TEXT, draw_cut_footer_button,
         draw_icon, draw_rail_grip, footer_export_rect, hex_color, mix,
         status_build_width, ui_label, fmt_time, TRACK, FRAME_INK,
@@ -50,8 +50,6 @@ const SOURCE_SUMMARY_H: f32 = 63.0;
 /// inset this far from the rail's edges.
 const RAIL_PAD_X: f32 = 10.0;
 const RAIL_PAD_Y: f32 = 14.0;
-/// The Move up / down strip: 27px buttons on 6px of padding.
-const ACTIONS_H: f32 = 39.0;
 /// The host's own setting in a processor's settings object: how much to
 /// shrink the frame before the stage (1 = off; 2 and 4 pick the stage's 2x /
 /// 4x model, declared through `Factory::scales`). Stripped before the plugin
@@ -623,6 +621,17 @@ impl StageClock {
         self.rates.frames = frames;
         self.rates
     }
+}
+/// A playhead time as m:ss for a render's row.
+fn clock_label(seconds: f64) -> String {
+    let s = seconds.max(0.0) as u64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+/// A length of time in the one unit that reads best: 35.0s, 12.4min, 5.6hr.
+fn span_label(seconds: f64) -> String {
+    if seconds < 60.0 { format!("{seconds:.1}s") }
+    else if seconds < 3600.0 { format!("{:.1}min", seconds / 60.0) }
+    else { format!("{:.1}hr", seconds / 3600.0) }
 }
 fn remaining_label(seconds: f64) -> String {
     let seconds = seconds.ceil().max(0.0) as u64;
@@ -2493,6 +2502,7 @@ impl Panel {
     }
     /// Move the focused processor one visible row up or down the chain;
     /// rows a category filter hides keep their order relative to each other.
+    #[cfg(test)]
     fn move_selected(&mut self, delta: isize) {
         if self.descriptors.is_empty() {
             return;
@@ -2701,11 +2711,12 @@ impl Panel {
         self.group_top(vp) + GROUP_PAD
     }
     /// The grip strip and the visible part of the focused inspector, as
-    /// the Sources rail lays them out: above the Move up / down row, and
-    /// only when the list keeps room for one card and its footer line.
-    /// Where the Move up / down strip starts, above the rail's bottom padding.
+    /// the Sources rail lays them out, and only when the list keeps room
+    /// for one card and its footer line.
+    /// Where the rail's panes end, above its bottom padding. Processors are
+    /// reordered by dragging their cards; there is no button strip here.
     fn actions_top(vp: (f32, f32)) -> f32 {
-        Self::bottom(vp) - RAIL_PAD_Y - ACTIONS_H
+        Self::bottom(vp) - RAIL_PAD_Y
     }
     fn detail(&self, viewport: PageViewport) -> (RectPx, RectPx) {
         let vp = viewport.size;
@@ -2851,12 +2862,6 @@ impl Panel {
     /// The row's pill switch: shared by painting and hit testing.
     fn card_switch(r: RectPx) -> RectPx {
         RectPx { x: r.x + r.w - 46.0, y: r.y + (r.h - 18.0) / 2.0, w: 34.0, h: 18.0 }
-    }
-    fn move_button(&self, viewport: PageViewport, down: bool) -> RectPx {
-        let vp = viewport.size;
-        let x = RAIL_PAD_X + 12.0;
-        let w = (viewport.panel_width - 2.0 * x - 9.0) / 2.0;
-        RectPx { x: viewport.panel_x + if down { x + w + 9.0 } else { x }, y: Self::actions_top(vp) + 6.0, w, h: 27.0 }
     }
     fn right(&self, vp: (f32, f32)) -> f32 {
         if self.added.iter().any(|v| *v) { (vp.0 * 0.23).clamp(200.0, 290.0) } else { 0.0 }
@@ -3662,11 +3667,6 @@ impl Panel {
                         self.open_render(id);
                     }
                 }
-            } else if hit(self.move_button(viewport, false), x, y) {
-                self.move_selected(-1);
-            } else if hit(self.move_button(viewport, true), x, y) {
-                self.move_selected(1);
-
             } else if hit(self.list(viewport), x, y) {
                 let now = Instant::now();
                 // Later cards paint on top while rows slide past each other.
@@ -4114,13 +4114,12 @@ impl Panel {
     /// The left column as the Sources rail draws it (278:584): a heading
     /// strip, compact processor rows (name, categories, OFF/ON switch) ringed
     /// orange on the focused one, then the folding focused inspector and the
-    /// Move up / down row in the Duplicate / Add files strip.
+    /// renders pane.
     fn draw_rail(&self, items: &mut Vec<Item>, viewport: PageViewport) {
         let vp = viewport.size;
         if !self.added.iter().any(|x| *x) { self.draw_empty_chain(items, viewport); return; }
         let l = viewport.panel_width;
         let subtle = hex_color(SOURCE_SUBTLE);
-        let over = |r: RectPx| hit(r, self.cursor.0, self.cursor.1);
         items.push(Item::Rect(RectItem::new(
             RectPx { x: viewport.panel_x, y: HEADER_H, w: l, h: Self::bottom(vp) - HEADER_H },
             hex_color(0x050505),
@@ -4151,15 +4150,6 @@ impl Panel {
                 ..TextItem::new(viewport.panel_x + RAIL_PAD_X + 12.0, list.y + list.h + 16.0, 11.0, subtle, "No processors in this build") }));
         }
         self.draw_renders(items, viewport);
-        for down in [false, true] {
-            let b = self.move_button(viewport, down);
-            let hover = over(b) && !self.descriptors.is_empty();
-            items.push(Item::Rect(RectItem { radius: 6.0, border_w: 1.0,
-                border_color: hex_color(SOURCE_BORDER), ..RectItem::new(b, hex_color(SOURCE_SURFACE)) }));
-            items.push(Item::Text(TextItem { interface: true, align: Align::Center, valign: VAlign::Middle, max_width: Some(b.w - 8.0),
-                ..TextItem::new(b.x + b.w / 2.0, b.y + b.h / 2.0, 11.0, if hover { WORKSPACE_TEXT } else { WORKSPACE_DIM },
-                    if down { "Move down" } else { "Move up" }) }));
-        }
     }
     /// The renders pane, where the Sources rail keeps its focused inspector:
     /// every Render press still holding frames, newest first — a snapshot,
@@ -4214,9 +4204,18 @@ impl Panel {
                     1 => "1 frame".into(),
                     n => format!("{n} frames"),
                 };
+                // The chain, then where and how much: "Name (0:03 1 frame)".
+                // On a narrow rail the name gives way, never the time and count
+                // (the row is in the mono face; `max_width` still has the last word).
+                let tail = format!(" ({} {amount})", clock_label(r.time));
+                let room = ((width / (11.0 * crate::app::MONO_ADV)) as usize).saturating_sub(tail.chars().count());
+                let name: String = if r.chain.chars().count() > room && room > 1 {
+                    r.chain.chars().take(room - 1).chain(['…']).collect()
+                } else { r.chain.clone() };
+                let title = format!("{name}{tail}");
                 items.push(Item::Text(TextItem { regular: true, valign: VAlign::Middle, max_width: Some(width),
                     ..TextItem::new(tx, row.y + 14.0, 11.0, hex_color(if current || hover { 0xe6e6e6 } else { 0xc0c0c0 }),
-                        format!("{} · {amount}", fmt_time(r.time))) }));
+                        title) }));
                 let elapsed = if live {
                     Some(self.busy_since.elapsed())
                 } else if queued {
@@ -4224,22 +4223,22 @@ impl Panel {
                 } else {
                     r.elapsed
                 };
-                let timing_width = if elapsed.is_some() { 46.0 } else { 0.0 };
-                items.push(Item::Text(TextItem { regular: true, valign: VAlign::Middle,
-                    max_width: Some((width - timing_width).max(1.0)),
-                    ..TextItem::new(tx, row.y + 30.0, 10.0, if live { hex_color(RENDERING) } else { WORKSPACE_DIM },
-                        if live { "Rendering…" } else if queued { "Queued" } else { r.chain.as_str() }) }));
-                if let Some(elapsed) = elapsed {
-                    let seconds = elapsed.as_secs();
-                    let label = if seconds < 60 {
-                        format!("{:.1}s", elapsed.as_secs_f64())
-                    } else {
-                        format!("{}:{:02}", seconds / 60, seconds % 60)
-                    };
-                    items.push(Item::Text(TextItem { align: Align::Right, valign: VAlign::Middle,
-                        max_width: Some(timing_width - 6.0),
-                        ..TextItem::new(tx + width, row.y + 30.0, 10.0, hex_color(0xa4a7ad), label) }));
-                }
+                // How long it took, and what the whole clip would take at
+                // that pace: "35.0s (5.6hr total)".
+                let took = elapsed.map(|e| span_label(e.as_secs_f64()));
+                let whole = elapsed.filter(|_| !live && r.frames > 0).map(|e| {
+                    let frames = (self.out_duration() * r.rate).round().max(1.0);
+                    span_label(e.as_secs_f64() / r.frames as f64 * frames)
+                });
+                let second = match (live, queued, took, whole) {
+                    (true, _, Some(took), _) => format!("Rendering… {took}"),
+                    (_, true, ..) => "Queued".into(),
+                    (_, _, Some(took), Some(whole)) => format!("{took} ({whole} total)"),
+                    (_, _, Some(took), None) => took,
+                    _ => String::new(),
+                };
+                items.push(Item::Text(TextItem { regular: true, valign: VAlign::Middle, max_width: Some(width),
+                    ..TextItem::new(tx, row.y + 30.0, 10.0, if live { hex_color(RENDERING) } else { WORKSPACE_DIM }, second) }));
                 if live {
                     let track = RectPx { x: tx, y: row.y + row.h - 5.0, w: width, h: 3.0 };
                     items.push(Item::Rect(RectItem { radius: 1.5,
@@ -4446,7 +4445,8 @@ impl Panel {
         ui_label(items, t.x, t.y + 37.0, 11.0, WORKSPACE_TEXT,
             format!("{} / {}", fmt_time(crate::cut::output_time(&self.keeps, self.time)), fmt_time(self.out_duration())), Align::Left, t.w * 0.55);
         ui_label(items, t.x + t.w, t.y + 37.0, 10.0, WORKSPACE_DIM,
-            format!("frame {} · {} rendered", (crate::cut::output_time(&self.keeps, self.time) * self.rate).round() as i64, spans.len()),
+            format!("frame {}/{}", (crate::cut::output_time(&self.keeps, self.time) * self.rate).round() as i64,
+                (self.out_duration() * self.rate).round() as i64),
             Align::Right, t.w * 0.45);
         self.draw_footer(items, vp);
         if self.right(vp) > 0.0 && self.picker.is_none() { self.draw_settings(items, viewport); }

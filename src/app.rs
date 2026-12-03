@@ -8605,7 +8605,11 @@ pub(crate) const INSPECTOR_BG: u32 = 0x0f0f0f;
 const INSPECTOR_DASH: u32 = 0x252525;
 pub(crate) const INSPECTOR_PATH: u32 = 0x3694eb;
 /// Sources card variables: surface, border, ink, secondary, subtle.
+// Surface and border are Figma variables with no user left in code; kept as
+// the token record.
+#[allow(dead_code)]
 pub(crate) const SOURCE_SURFACE: u32 = 0x11151b;
+#[allow(dead_code)]
 pub(crate) const SOURCE_BORDER: u32 = 0x323b47;
 pub(crate) const SOURCE_INK: u32 = 0xf0f3f7;
 pub(crate) const SOURCE_SECONDARY: u32 = 0xb3bdc9;
