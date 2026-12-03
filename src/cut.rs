@@ -606,6 +606,59 @@ impl Cut {
         true
     }
 
+    /// `B` / `E`: make the playhead the start (`head`) or the end of the clip
+    /// it is in, a split there (snapped as `S` snaps) with the part of the
+    /// clip before / after it removed, as one undo step. Returns the removed
+    /// range; None when the playhead is not inside a kept clip or the snapped
+    /// point is that clip's own edge, so there is nothing to remove.
+    pub fn trim_clip(&mut self, t: f64, head: bool) -> Option<(f64, f64)> {
+        // At a boundary the clip that starts there already begins at the
+        // playhead, and the one that ends there already ends at it.
+        let seg = self.segments().into_iter().find(|s| !s.cut
+            && if head { t >= s.start - EPS && t < s.end - EPS } else { t > s.start + EPS && t <= s.end + EPS })?;
+        let p = self.split_point(t).clamp(seg.start, seg.end);
+        let (a, b) = if head { (seg.start, p) } else { (p, seg.end) };
+        if b - a <= EPS { return None; }
+        self.undo.push(self.edit.clone());
+        let (mut a, mut b) = (a, b);
+        self.edit.cuts.retain(|c| {
+            let touches = c.0 <= b + EPS && c.1 >= a - EPS;
+            if touches { a = a.min(c.0); b = b.max(c.1); }
+            !touches
+        });
+        self.edit.cuts.push((a, b));
+        self.edit.cuts.sort_by(|x, y| x.0.total_cmp(&y.0));
+        self.edit.splits.retain(|s| *s <= a + EPS || *s >= b - EPS);
+        Some(if head { (seg.start, p) } else { (p, seg.end) })
+    }
+
+    /// The piece, kept or removed, the playhead is in.
+    fn piece_at(&self, t: f64) -> Option<Segment> {
+        let segs = self.segments();
+        segs.iter().find(|s| t >= s.start - EPS && t < s.end - EPS).or(segs.last()).cloned()
+    }
+
+    /// Where the clip under `t` starts.
+    pub fn clip_start(&self, t: f64) -> f64 {
+        self.piece_at(t).map_or(0.0, |s| s.start)
+    }
+
+    /// The last frame of the clip under `t` (`frame` is one frame period,
+    /// used until the scan has listed the frames).
+    pub fn clip_end(&self, t: f64, frame: f64) -> f64 {
+        let Some(seg) = self.piece_at(t) else { return t };
+        let i = self.frames.partition_point(|p| *p < seg.end - EPS);
+        match i.checked_sub(1).map(|i| self.frames[i]) {
+            Some(last) if last >= seg.start - EPS => last,
+            _ => (seg.end - frame).max(seg.start),
+        }
+    }
+
+    /// The start of the first kept clip that begins after `t`.
+    pub fn next_clip(&self, t: f64) -> Option<f64> {
+        self.segments().into_iter().find(|s| !s.cut && s.start > t + EPS).map(|s| s.start)
+    }
+
     /// The boundaries that joining `ranges` (kept pieces, as `segments`
     /// reports them) would remove: the splits where each piece ends and the
     /// next begins. None unless there are at least two pieces, every one is
@@ -1581,6 +1634,39 @@ mod tests {
         assert!(!cut.split(32.0), "inside a cut");
         assert_eq!(cut.segments().len(), 4);
         assert_eq!(cut.keeps(), [(0.0, 30.0), (34.0, 60.0)], "a split does not break the export's ranges");
+    }
+
+    #[test]
+    fn b_and_e_trim_the_clip_under_the_playhead_and_the_clip_keys_find_its_ends() {
+        let mut cut = model();
+        assert!(cut.split(20.0) && cut.split(40.0));
+        // B at 25.2 in the clip 20–40: the nearest keyframe is 26.
+        assert_eq!(cut.trim_clip(25.2, true), Some((20.0, 26.0)), "snaps like a split, removes the head");
+        assert_eq!(cut.keeps(), [(0.0, 20.0), (26.0, 60.0)]);
+        assert_eq!(cut.trim_clip(33.1, false), Some((34.0, 40.0)), "E removes the tail");
+        assert_eq!(cut.keeps(), [(0.0, 20.0), (26.0, 34.0), (40.0, 60.0)]);
+        assert_eq!(cut.trim_clip(26.0, true), None, "the clip already starts here");
+        assert_eq!(cut.trim_clip(40.0, false), None, "E on a clip's first frame does not remove the clip");
+        assert_eq!(cut.trim_clip(22.0, true), None, "inside a cut");
+        assert_eq!(cut.trim_clip(26.4, true), None, "the nearest keyframe is the clip's own start");
+        cut.snap = Snap::Frame;
+        cut.frames = (0..1500).map(|i| i as f64 / 25.0).collect();
+        assert_eq!(cut.trim_clip(26.4, true), Some((26.0, 26.4)), "frame snap trims where asked");
+        assert!(cut.undo() && cut.undo() && cut.undo());
+        assert_eq!(cut.keeps(), [(0.0, 60.0)], "each trim is one undo step");
+
+        assert_eq!(cut.clip_start(30.0), 20.0);
+        assert_eq!(cut.clip_end(30.0, 0.04), 39.96, "the clip's last frame");
+        assert_eq!(cut.clip_start(20.0), 20.0, "a boundary belongs to the clip it starts");
+        assert_eq!(cut.next_clip(30.0), Some(40.0));
+        assert_eq!(cut.next_clip(45.0), None, "no clip after the last");
+        cut.frames.clear();
+        assert_eq!(cut.clip_end(30.0, 0.04), 39.96, "without a frame list, one period before the end");
+        cut.set_in(40.0);
+        cut.set_out(50.0);
+        cut.snap = Snap::Keyframe;
+        cut.cut_selection();
+        assert_eq!(cut.next_clip(30.0), Some(50.0), "removed pieces are stepped over");
     }
 
     #[test]

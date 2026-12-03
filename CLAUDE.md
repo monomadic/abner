@@ -180,6 +180,12 @@ from one to the other, keeping its number.
   `Cut`, the others through that `Cut`'s keys when it is this clip's or `key_index`
   (read once per clip on a worker; presses made meanwhile are applied when it lands),
   Process through the panel's `seek`. A focused text field takes ⌥-arrow as a word move first.
+  **Timeline clip keys** (lib.rs maps them only while `App::timeline_keys()`): `B` / `E`
+  (`CutAction::Trim`, `Cut::trim_clip`) make the playhead the start / end of the clip it is
+  in, a split snapped as `S` snaps plus a cut of the part before / after, one undo step;
+  ⌘← or ⌃B / ⌘→ or ⌃E (`Key::ClipStart`/`ClipEnd`) go to the clip's start / last frame, ⌃W
+  (`Key::NextClip`) to the next kept clip's start, ⌘A (`Key::SelectAll`) picks every clip.
+  Bare `E` is no longer export there (⌘E, the footer button).
   ⌘⇧[ / ⌘⇧] (or ⌃⇧; `Key::PrevMode`/`NextMode`, matched in lib.rs on both the bracket
   and its shifted brace) walk the header tabs in `WorkspacePage::ORDER` without
   wrapping (`cycle_workspace_mode`). On the Process page `[`/`]` walk the

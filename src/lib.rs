@@ -1024,6 +1024,29 @@ impl ApplicationHandler for Runner {
                     if let Some(w)=&self.window {w.request_redraw();}
                     return;
                 }
+                // The timeline's own chords: ⌘← / ⌘→ and ⌃B / ⌃E the clip's
+                // start / end, ⌃W the next clip, ⌘A every clip. Off the
+                // timeline they stay what they were.
+                let bare = event.key_without_modifiers();
+                let timeline = match &bare {
+                    _ if !self.app.timeline_keys() || self.mods.shift_key() || self.mods.alt_key() => None,
+                    WinitKey::Named(NamedKey::ArrowLeft) if command && !control => Some(Key::ClipStart),
+                    WinitKey::Named(NamedKey::ArrowRight) if command && !control => Some(Key::ClipEnd),
+                    WinitKey::Character(s) if command && !control && s.eq_ignore_ascii_case("a") => Some(Key::SelectAll),
+                    WinitKey::Character(s) if control && !command => match s.to_ascii_lowercase().as_str() {
+                        "b" => Some(Key::ClipStart),
+                        "e" => Some(Key::ClipEnd),
+                        "w" => Some(Key::NextClip),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(key) = timeline {
+                    self.app.key(key);
+                    self.apply_cmds(event_loop);
+                    if let Some(w) = &self.window { w.request_redraw(); }
+                    return;
+                }
                 let key = match &event.logical_key {
                     // A ⌘-chord a `[keys]` binding names (keys.quit = "cmd+q").
                     WinitKey::Character(s)

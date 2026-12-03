@@ -199,7 +199,11 @@ chapters, the picture and sound as clips, subtitles and keyframes on one time ax
 | `K` | snap to keyframes (default) or to frames |
 | `⌘Z` | undo |
 | `←` `→` / `⇧←` `⇧→` | step a frame / a keyframe (`⌥←` `⌥→` step a keyframe on every page but Export) |
-| `E` | export `<name>.cut.<ext>` beside the source |
+| `B` / `E` | make the playhead the beginning / end of the clip it is in: a split there, with the part of the clip before / after it removed |
+| `⌘←` or `⌃B` / `⌘→` or `⌃E` | go to the start / last frame of the clip under the playhead |
+| `⌃W` | go to the start of the next clip, if there is one |
+| `⌘A` | pick every clip |
+| `⌘E` | export `<name>.cut.<ext>` beside the source |
 | `Esc` | clear the selection, then leave |
 
 With keyframe snap the in point moves back and the out point forward to keyframes,

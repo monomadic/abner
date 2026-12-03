@@ -74,6 +74,13 @@ pub enum Key {
     /// ⇧← / ⇧→: cut mode's previous / next keyframe. Plain arrows elsewhere.
     PreviousKeyframe,
     NextKeyframe,
+    /// The timeline's clip moves: ⌘← or ⌃B / ⌘→ or ⌃E to the start / end of
+    /// the clip under the playhead, ⌃W to the start of the next clip, ⌘A
+    /// picks every clip. lib.rs produces them on the timeline only.
+    ClipStart,
+    ClipEnd,
+    NextClip,
+    SelectAll,
     /// ⌥← / ⌥→: the focused clip's previous / next keyframe, on every page
     /// but Export.
     KeyframeBack,
@@ -2601,6 +2608,11 @@ impl App {
         self.processors.set_budget(self.preview_bytes);
     }
 
+    /// The timeline is up and takes its clip chords (⌘←, ⌃E, ⌘A, …).
+    pub fn timeline_keys(&self) -> bool {
+        self.cut_mode && self.ready() && self.editor.is_none()
+    }
+
     /// The bindable ⌘-chord for `c`, if a `[keys]` binding names one.
     pub fn bound_cmd(&self, c: char) -> Option<Key> {
         let k = Key::Cmd(c.to_ascii_lowercase());
@@ -2795,7 +2807,7 @@ impl App {
                 }
             }
             Key::Backspace => self.speed = 1.0,
-            Key::Up | Key::Down | Key::Close | Key::ActualSize | Key::CmdDigit(_) | Key::Undo | Key::Redo | Key::Render | Key::SaveProject | Key::PreviousKeyframe | Key::NextKeyframe | Key::KeyframeBack | Key::KeyframeForward | Key::DuplicateSources | Key::OpenFiles | Key::PrevMode | Key::NextMode | Key::Cmd(_) => {} // handled above
+            Key::Up | Key::Down | Key::Close | Key::ActualSize | Key::CmdDigit(_) | Key::Undo | Key::Redo | Key::Render | Key::SaveProject | Key::PreviousKeyframe | Key::NextKeyframe | Key::KeyframeBack | Key::KeyframeForward | Key::ClipStart | Key::ClipEnd | Key::NextClip | Key::SelectAll | Key::DuplicateSources | Key::OpenFiles | Key::PrevMode | Key::NextMode | Key::Cmd(_) => {} // handled above
             Key::Char('V') => self.mode = self.mode.cycle(-1),
             Key::Char(c @ '1'..='9') => {
                 let idx = c as usize - '1' as usize;
@@ -5937,7 +5949,14 @@ impl App {
             Key::Char('j' | 'J') => CutAction::Join,
             Key::Backspace if !self.cut_picks.is_empty() => CutAction::DeletePicked,
             Key::Char('x' | 'X') => CutAction::Apply,
-            Key::Char('e' | 'E') => CutAction::Export,
+            // B / E: the playhead becomes the clip's beginning / end. Export
+            // is ⌘E (File > Export) and the footer's button.
+            Key::Char('b' | 'B') => CutAction::Trim(true),
+            Key::Char('e' | 'E') => CutAction::Trim(false),
+            Key::ClipStart => CutAction::ClipEdge(-1),
+            Key::ClipEnd => CutAction::ClipEdge(1),
+            Key::NextClip => CutAction::NextClip,
+            Key::SelectAll => CutAction::SelectAll,
             Key::Render => CutAction::EncodeAll,
             Key::SaveProject => CutAction::SaveProject,
             Key::Undo | Key::Char('u' | 'U') => CutAction::Undo,
@@ -6002,9 +6021,27 @@ impl App {
             self.step(dir);
             return;
         }
-        if matches!(action, CutAction::Keyframe(_) | CutAction::Chapter(_)) {
+        if action == CutAction::SelectAll {
+            let Some(cut) = self.cut.as_ref() else { return };
+            // Both rows, as a band over everything would pick them.
+            let sound = self.cut_lanes().audio.is_some_and(|_| !(cut.wave.is_empty() && !cut.reading_wave()));
+            let segs = cut.segments();
+            let mut picks = Vec::new();
+            for audio in [false, true] {
+                if audio && !sound { continue; }
+                picks.extend(segs.iter().filter(|g| !g.cut).map(|g| (g.start, g.end, audio)));
+            }
+            self.split_tool = false;
+            self.cut_gop = false;
+            self.cut_picks = picks;
+            return;
+        }
+        if matches!(action, CutAction::Keyframe(_) | CutAction::Chapter(_) | CutAction::ClipEdge(_) | CutAction::NextClip) {
             let Some(cut) = self.cut.as_ref() else { return };
             let to = match action {
+                CutAction::ClipEdge(dir) if dir < 0 => Some(cut.clip_start(t)),
+                CutAction::ClipEdge(_) => Some(cut.clip_end(t, 1.0 / self.fps.max(1.0))),
+                CutAction::NextClip => cut.next_clip(t),
                 // All-intra: the buttons are dead (a keyframe step is a frame step).
                 CutAction::Keyframe(_) if cut.all_intra() => None,
                 CutAction::Keyframe(dir) => Some(cut.key_step(t, dir)),
@@ -6029,7 +6066,30 @@ impl App {
                         else { "Join needs adjacent clips: something lies between the picked ones".into() },
                 }
             }
-            CutAction::Step(_) | CutAction::Keyframe(_) | CutAction::Chapter(_) => {}
+            CutAction::Step(_) | CutAction::Keyframe(_) | CutAction::Chapter(_) | CutAction::ClipEdge(_) | CutAction::NextClip | CutAction::SelectAll => {}
+            CutAction::Trim(head) => {
+                match cut.trim_clip(t, head) {
+                    Some((a, b)) => {
+                        self.cut_picks.clear();
+                        cut.status = format!("Trimmed {:.2} s off the clip's {}", b - a, if head { "start" } else { "end" });
+                        // A start that snapped past the playhead left it in
+                        // removed material: put it on the clip's new first frame.
+                        if head && t < b - 1e-6 {
+                            let end = if self.wrap.is_finite() { (self.wrap - 0.05).max(0.0) } else { f64::MAX };
+                            self.playing = false;
+                            self.seek_all(b.min(end), true);
+                        }
+                    }
+                    None => {
+                        let side = if head { "start" } else { "end" };
+                        cut.status = if cut.snap == Snap::Keyframe {
+                            format!("Nothing to trim: no keyframe between the clip's {side} and the playhead · K snaps to frames")
+                        } else {
+                            format!("Nothing to trim: the playhead is at the clip's {side}, or in a cut")
+                        };
+                    }
+                }
+            }
             CutAction::Play | CutAction::TimeDisplay(_) | CutAction::FrameChanges(_) | CutAction::ToggleSplit | CutAction::TogglePosters => {}
             CutAction::Zoom(zoom_in) => {
                 let px = ((t - cut.t0) * cut.pps) as f32;
@@ -8448,6 +8508,10 @@ enum Action { LaunchEditor(bool), ResetEdit, ApplyEdit, CancelEdit, DetectRun, D
 enum CutAction { TogglePosters, FrameChanges(bool), TimeDisplay(bool),
     // Set in / out: no key or button reaches these while the feature is disabled.
     #[allow(dead_code)] In, #[allow(dead_code)] Out,
+    /// `B` (true) / `E`: trim the clip under the playhead to start / end there.
+    Trim(bool),
+    /// The start (-1) / end (1) of the clip under the playhead.
+    ClipEdge(i32), NextClip, SelectAll,
     Split, ToggleSplit, Join, Apply, DeletePicked, Undo, Export, SaveProject, EncodeAll, Encode(f64), Snap(Snap), Play, Zoom(bool), Step(i32), Keyframe(i32), Chapter(i32) }
 /// `hint` is the key cap a cut-mode button carries ("" for none).
 type Control = crate::canvas::Button<Action>;
@@ -12713,6 +12777,58 @@ mod tests {
         assert!(tick_until(&mut app, Duration::from_secs(10), |a| a.cut.as_ref().is_some_and(|c| !c.scanning())));
         app.key(Key::KeyframeForward);
         assert_eq!(app.t, 3.0);
+    }
+
+    /// The timeline's clip keys: B / E trim the clip under the playhead to
+    /// start / end there, the clip chords move to its ends and to the next
+    /// clip, and ⌘A picks every clip.
+    #[test]
+    fn timeline_clip_keys_trim_move_and_select() {
+        let Some(clip) = test_clip() else { return };
+        let mut app = mk_app(&clip, 1);
+        assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.started));
+        assert!(!app.timeline_keys());
+        app.key(Key::Char('t'));
+        assert!(tick_until(&mut app, Duration::from_secs(10), |a| a.cut.as_ref().is_some_and(|c| !c.scanning())));
+        assert!(app.timeline_keys());
+        app.key(Key::Space);
+        assert!(!app.playing);
+        let landed = |a: &App| !a.videos.iter().any(|v| v.seeking || v.pending);
+        // Keyframes every second over 4 s. B a little before 1 s: the clip
+        // starts on that keyframe, and the playhead moves onto it.
+        app.seek_all(0.9, true);
+        assert!(tick_until(&mut app, Duration::from_secs(5), landed));
+        app.key(Key::Char('b'));
+        assert_eq!(app.cut.as_ref().unwrap().cuts(), [(0.0, 1.0)]);
+        assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.t == 1.0 && landed(a)), "t = {}", app.t);
+        // E a little past 3 s: the clip ends there.
+        app.seek_all(3.1, true);
+        assert!(tick_until(&mut app, Duration::from_secs(5), landed));
+        app.key(Key::Char('e'));
+        assert_eq!(app.cut.as_ref().unwrap().cuts(), [(0.0, 1.0), (3.0, 4.0)]);
+        assert!(!app.cut.as_ref().unwrap().exporting(), "E no longer exports");
+        // A split at 2 s makes two clips, 1–2 and 2–3.
+        app.seek_all(2.0, true);
+        assert!(tick_until(&mut app, Duration::from_secs(5), landed));
+        app.key(Key::Char('s'));
+        app.seek_all(1.5, true);
+        assert!(tick_until(&mut app, Duration::from_secs(5), landed));
+        app.key(Key::ClipEnd);
+        assert!(tick_until(&mut app, Duration::from_secs(5), landed));
+        assert!(app.t < 2.0 && app.t > 2.0 - 1.5 / 30.0, "the clip's last frame: {}", app.t);
+        app.key(Key::ClipStart);
+        assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.t == 1.0 && landed(a)), "t = {}", app.t);
+        app.key(Key::NextClip);
+        assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.t == 2.0 && landed(a)), "t = {}", app.t);
+        app.key(Key::NextClip);
+        for _ in 0..5 { app.tick(0.01, (1280.0, 800.0), 2.0); }
+        assert_eq!(app.t, 2.0, "no clip after the last: nothing moves");
+        app.key(Key::SelectAll);
+        let picture: Vec<_> = app.cut_picks.iter().filter(|p| !p.2).map(|p| (p.0, p.1)).collect();
+        assert_eq!(picture, [(1.0, 2.0), (2.0, 3.0)]);
+        // One undo per edit: the split, E, B.
+        app.key(Key::Undo); app.key(Key::Undo); app.key(Key::Undo);
+        assert!(app.cut.as_ref().unwrap().cuts().is_empty());
     }
 
     /// The hover lift on a clip eases up over a few frames and back down after

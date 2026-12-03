@@ -1,5 +1,11 @@
 # abner — history
 
+## 2026-12-04 — Timeline clip keys: B / E trim, clip moves, ⌘A
+
+On the timeline `B` makes the playhead the beginning of the clip it is in and `E` its end: a split there, snapped as `S` snaps (the nearest keyframe, or the frame with frame snap), with the part of the clip before / after it removed, one undo step (`Cut::trim_clip`, `CutAction::Trim`). When the snapped start lands past the playhead, the playhead moves onto the clip's new first frame. A trim whose snapped point is the clip's own edge does nothing and the status line says why. `E` no longer exports; that is ⌘E and the footer's Export button.
+
+⌘← or ⌃B goes to the start of the clip under the playhead, ⌘→ or ⌃E to its last frame, ⌃W to the start of the next kept clip (nothing when there is none), and ⌘A picks every clip on both rows. lib.rs produces these keys only while the timeline is up (`App::timeline_keys`), so the chords mean what they did on the other pages.
+
 ## 2026-12-04 — ⌥← / ⌥→ step a keyframe
 
 On every page but Export, ⌥← and ⌥→ move the clock to the focused clip's previous or next keyframe, exactly, with every stream on that frame. The timeline steps through its own model (⇧← / ⇧→ still work there). The other pages use the kept `Cut`'s keyframes when it is this clip's, and otherwise read them once per clip on a worker (`App::key_index`, `cut::keyframes`); a press made during that read is applied when it lands. On Process the move goes through the panel's transport. A focused text field keeps ⌥-arrow as a word move.
