@@ -9854,7 +9854,10 @@ mod tests {
                 for item in frame.items {
                     match item {
                         Item::Clip(r) => clip = r,
-                        Item::Video { r, .. } if r.w == 44. && r.h == 25. => thumbnails += 1,
+                        Item::Video { a, r, .. } if r.w == 47. && r.h == 27. => {
+                            assert_eq!(a, app.active);
+                            thumbnails += 1;
+                        }
                         Item::Video { a, .. } => {
                             assert_eq!(a, app.active);
                             let r = clip.expect("preview clipped to this page's canvas");
