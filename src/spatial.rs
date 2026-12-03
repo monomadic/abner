@@ -18,7 +18,7 @@ pub(crate) struct ClipCrop {
     pub end: f64,
     pub crop: Crop,
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct JobInputs {
     pub bindings: abner_processor_api::ChainBindings,
     pub crops: Vec<ClipCrop>,

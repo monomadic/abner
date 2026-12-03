@@ -13,6 +13,7 @@ mod processing_source;
 mod resample;
 mod processor_presets;
 mod export_page;
+mod encode_recovery;
 mod text_edit;
 mod app;
 mod canvas;
@@ -602,6 +603,40 @@ impl Runner {
         }
     }
 
+    fn recover_encodes(&mut self) -> anyhow::Result<()> {
+        'jobs: for (record, mut recipe) in encode_recovery::pending()? {
+            let mut choose_output = match open::recover_encode(&recipe.source, &recipe.dest, record.finished_movie(&recipe.source).is_some()) {
+                open::RecoveryChoice::Later => continue,
+                open::RecoveryChoice::Discard => { record.remove(); continue; }
+                open::RecoveryChoice::ChooseOutput => true,
+                open::RecoveryChoice::Restart => false,
+            };
+            let info = loop {
+                if recipe.source.is_file() {
+                    match probe::probe(&recipe.source) {
+                        Ok(info) => break info,
+                        Err(e) => log::warn!("Could not open recovery source {}: {e}", recipe.source.display()),
+                    }
+                }
+                let Some(path) = open::locate_encode_source(&recipe.source) else { continue 'jobs };
+                recipe.source = path;
+            };
+            while choose_output || recipe.dest.exists() || !recipe.dest.parent().is_some_and(|p| p.is_dir()) {
+                let name = recipe.dest.file_name().unwrap_or_default().to_string_lossy();
+                let Some(mut path) = open::recovery_destination(&name, recipe.source.parent()) else { continue 'jobs };
+                if let Some(ext) = recipe.dest.extension() { path.set_extension(ext); }
+                recipe.dest = path;
+                choose_output = false;
+            }
+            if self.app.videos.is_empty() { self.files_dropped(vec![recipe.source.clone()], false); }
+            if !self.app.videos.is_empty() { self.app.select_workspace_mode(app::WorkspacePage::Export); }
+            if let Err(e) = self.app.recover_encode(info, recipe, &record) {
+                self.app.notify(format!("Could not restart encode: {e:#}"));
+            }
+        }
+        Ok(())
+    }
+
     fn files_dropped(&mut self, paths: Vec<PathBuf>, replace: bool) {
         self.app.set_drag_hover(false);
         let mut videos = Vec::new();
@@ -865,6 +900,7 @@ impl ApplicationHandler for Runner {
         self.app.set_plate(gpu.plate_size(), gpu.plate_horizon());
         self.window = Some(window);
         self.gpu = Some(gpu);
+        if let Err(e) = self.recover_encodes() { self.app.notify(format!("Could not read interrupted encodes: {e:#}")); }
         // Only arm once the window and GPU can service the event. A decoder
         // completion during initialization is retained and replayed by arm().
         let proxy = self.proxy.clone();

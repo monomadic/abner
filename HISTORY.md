@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-04 — Recover interrupted encodes
+
+Abner saves queued and running exports, crop encodes, timeline renders and GOP repairs before work starts. On launch, each interrupted job can be recovered, deferred or discarded. A missing source can be located again, and an unavailable or occupied output can be redirected. Matroska cut and packet-copy jobs can resume the final remux when the completed intermediate movie and source still match their checkpoint. Other jobs restart with their original settings.
+
 ## 2026-12-04 — Process source file indicator
 
 The Process sidebar shows the focused source in the striped clip card from Figma 962:10030. Its live thumbnail, filename, resolution, frame rate, codec and container follow the selected clip. Narrow panels show the format tags that fit.

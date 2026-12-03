@@ -347,8 +347,9 @@ char *ab_paste_text(void) {
 void ab_free_text(char *text) { free(text); }
 
 // The export page owns codec/container choices; this panel only chooses a destination.
-char *ab_export_destination(const char *name, const char *directory) {
+char *ab_export_destination(const char *name, const char *directory, bool recovery) {
     NSSavePanel *panel = [NSSavePanel savePanel];
+    if (recovery) panel.message = @"Choose an unused filename for the recovered encode.";
     panel.nameFieldStringValue = [NSString stringWithUTF8String:name];
     panel.directoryURL = [NSURL fileURLWithFileSystemRepresentation:directory isDirectory:YES relativeToURL:nil];
     panel.canCreateDirectories = YES;
@@ -385,4 +386,23 @@ char *ab_export_directory(const char *directory) {
     }
     if ([panel runModal] != NSModalResponseOK) return NULL;
     return strdup(panel.URL.path.UTF8String);
+}
+
+int ab_recover_encode(const char *detail, bool resume) {
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = resume ? @"Resume interrupted encode?" : @"Restart interrupted encode?";
+    alert.informativeText = [NSString stringWithUTF8String:detail];
+    [alert addButtonWithTitle:resume ? @"Resume" : @"Restart"];
+    [alert addButtonWithTitle:@"Choose output…"];
+    [alert addButtonWithTitle:@"Later"];
+    [alert addButtonWithTitle:@"Discard job"];
+    return (int)([alert runModal] - NSAlertFirstButtonReturn);
+}
+
+char *ab_locate_encode_source(const char *missing) {
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.message = [NSString stringWithFormat:@"Locate the source for %@", [NSString stringWithUTF8String:missing]];
+    panel.prompt = @"Use source";
+    if ([panel runModal] != NSModalResponseOK) return NULL;
+    return strdup(panel.URL.fileSystemRepresentation);
 }
