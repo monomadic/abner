@@ -3908,12 +3908,10 @@ impl Panel {
                             let rate = if self.preview_count > 0 && seconds > 0.0 {
                                 format!(" · {:.2} preview FPS", self.preview_count as f64 / seconds)
                             } else { String::new() };
-                            self.log_push(LogKind::Info, format!("{}{rate}", self.status));
                             // What the stage last said about its output stays readable.
-                            if let Some(note) = self.feedback.as_ref().map(|f| f.progress.phase.trim().to_owned())
-                                .filter(|note| !note.is_empty() && *note != self.log_phase.1) {
-                                self.log_push(LogKind::Info, note);
-                            }
+                            let note = self.feedback.as_ref().map(|f| f.progress.phase.trim())
+                                .filter(|note| !note.is_empty()).map_or_else(String::new, |note| format!(" · {note}"));
+                            self.log_push(LogKind::Info, format!("{}{note}{rate}", self.status));
                             // More than one frame, with Loop on: play it.
                             let id = self.rendering;
                             let mut mine = self.frames.iter().filter(|f| f.render == id);
