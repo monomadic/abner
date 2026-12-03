@@ -443,7 +443,7 @@ impl Panel {
             x: vp.0 - self.right(vp),
             y,
             w: self.right(vp),
-            h: (self.inspector_actions(vp)[0].y - y - 10.).max(1.),
+            h: (self.inspector_actions(vp)[0].y - 34. - y - 18.).max(1.),
         }
     }
     pub(super) fn finish_field_edit(&mut self) -> bool {
