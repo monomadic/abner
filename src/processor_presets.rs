@@ -35,6 +35,24 @@ fn filename(text: &str) -> String {
 fn folder(root: &Path, processor: &str) -> PathBuf {
     root.join(format!("processor-{}", filename(processor)))
 }
+pub(crate) fn is_starred(root: &Path, processor: &str) -> bool {
+    folder(root, processor).join("starred").is_file()
+}
+
+pub(crate) fn set_starred(root: &Path, processor: &str, starred: bool) -> std::io::Result<()> {
+    let dir = folder(root, processor);
+    let path = dir.join("starred");
+    if starred {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(path, [])
+    } else {
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+}
+
 fn read(path: &Path, processor: &str) -> Result<Document, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let d: Document = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;

@@ -3,12 +3,23 @@
 use super::*;
 use figleaf::{Shadow, StrokeAlign, Text, paint::Align as Place, text::TextTruncation};
 
-const CATALOG_PITCH: f32 = 45.0;
+const CATALOG_PITCH: f32 = 30.0;
 const SEARCH_ICON: usize = 13;
-const CATALOG_ICON: usize = 16;
+const ROW_SELECTED: usize = 23;
+const ROW_IDLE: usize = 24;
+const CHECKED: usize = 25;
+const STAR: usize = 26;
+const STAR_FILL: usize = 27;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum CatalogFilter {
+    All,
+    Starred,
+    Category(Category),
+}
 const PROCESSOR_GLYPH: usize = 17;
 const PRESET_ICONS: [usize; 4] = [18, 19, 20, 21];
-const HEADER_HEIGHT: f32 = 90.0;
+const HEADER_HEIGHT: f32 = 98.0;
 
 pub(super) struct Picker {
     pub(super) focus: usize,
@@ -28,6 +39,7 @@ pub(super) struct PickerLayout {
     pub(super) browser: RectPx,
     pub(super) search: RectPx,
     pub(super) list: RectPx,
+    detail: RectPx,
     pub(super) heading: RectPx,
     pub(super) settings: RectPx,
     pub(super) about: RectPx,
@@ -39,10 +51,10 @@ pub(super) struct PickerLayout {
 impl PickerLayout {
     pub(super) fn new(vp: (f32, f32), chip_bottom: f32) -> Self {
         let w = (vp.0 - 32.0).clamp(320.0, 880.0);
-        let h = (vp.1 - 72.0).clamp(300.0, 644.0);
+        let h = (vp.1 - 32.0).clamp(300.0, 688.0);
         let panel = RectPx {
             x: (vp.0 - w) / 2.0,
-            y: ((vp.1 - h) / 2.0 + 30.0).min(vp.1 - h - 16.0).max(16.0),
+            y: (vp.1 - h) / 2.0,
             w,
             h,
         };
@@ -50,9 +62,9 @@ impl PickerLayout {
             x: panel.x + 1.0,
             y: chip_bottom,
             w: w - 2.0,
-            h: (panel.y + h - 74.0 - chip_bottom).max(1.0),
+            h: (panel.y + h - 70.0 - chip_bottom).max(1.0),
         };
-        let bw = if w >= 820.0 { 300.0 } else { 220.0 };
+        let bw = if w >= 820.0 { 308.0 } else { 220.0 };
         let browser = RectPx { w: bw, ..body };
         let search = RectPx {
             x: browser.x + 20.0,
@@ -62,28 +74,34 @@ impl PickerLayout {
         };
         let list = RectPx {
             x: browser.x + 20.0,
-            y: search.y + 48.0,
+            y: search.y + 42.0,
             w: bw - 40.0,
-            h: (body.h - 88.0).clamp(1.0, 291.0),
+            h: (body.h - 82.0).max(1.0),
         };
         let short = h < 500.0;
+        let detail = RectPx {
+            x: browser.x + bw,
+            y: search.y,
+            w: w - bw - 22.0,
+            h: (body.h - 40.0).max(1.0),
+        };
         let heading = RectPx {
-            x: browser.x + bw + 24.0,
-            y: body.y + if short { 10.0 } else { 22.0 },
-            w: w - bw - 48.0,
-            h: if short { 72.0 } else { 84.0 },
+            x: detail.x + 20.0,
+            y: detail.y + if short { 8.0 } else { 20.0 },
+            w: detail.w - 40.0,
+            h: if short { 60.0 } else { 93.0 },
         };
         let sw = if w >= 820.0 {
             258.0
         } else {
             (heading.w * 0.53).max(160.0)
         };
-        let settings_y = heading.y + heading.h + if short { 6.0 } else { 21.0 };
+        let settings_y = heading.y + heading.h + if short { 6.0 } else { 10.0 };
         let settings = RectPx {
             x: heading.x,
             y: settings_y,
             w: sw,
-            h: (body.y + body.h - settings_y - if short { 4.0 } else { 10.0 }).max(1.0),
+            h: (detail.y + detail.h - settings_y - if short { 4.0 } else { 10.0 }).max(1.0),
         };
         let about = RectPx {
             x: settings.x + sw + 28.0,
@@ -99,8 +117,8 @@ impl PickerLayout {
             h: (settings.h - fields_top).max(1.0),
         };
         let add = RectPx {
-            x: panel.x + w - 172.0,
-            y: panel.y + h - 57.0,
+            x: panel.x + w - 169.0,
+            y: panel.y + h - 61.0,
             w: 148.0,
             h: 40.0,
         };
@@ -110,6 +128,7 @@ impl PickerLayout {
             browser,
             search,
             list,
+            detail,
             heading,
             settings,
             about,
@@ -122,18 +141,25 @@ impl PickerLayout {
             },
             close: RectPx {
                 x: panel.x + w - 55.0,
-                y: panel.y + 30.5,
+                y: panel.y + 39.0,
                 w: 30.0,
                 h: 30.0,
             },
         }
+    }
+    fn browser_add(self) -> RectPx {
+        let w = 174.0_f32.min(self.list.w - 24.0);
+        RectPx { x: self.list.x + (self.list.w - w) / 2.0, y: self.list.y + self.list.h - 44.0, w, h: 32.0 }
+    }
+    fn star(self) -> RectPx {
+        RectPx { x: self.heading.x + self.heading.w - 24.0, y: self.heading.y, w: 24.0, h: 24.0 }
     }
     fn list_content(self) -> RectPx {
         RectPx {
             x: self.list.x + 2.0,
             y: self.list.y + 12.0,
             w: self.list.w - 4.0,
-            h: (self.list.h - 24.0).max(1.0),
+            h: (self.list.h - 60.0).max(1.0),
         }
     }
 }
@@ -207,7 +233,7 @@ impl Panel {
         self.scrubbing = false;
         self.editing = None;
         self.preset_name = None;
-        self.filter = None;
+        self.filter = CatalogFilter::All;
         self.picker = Some(Picker {
             focus: self.selected,
             preset: self.preset,
@@ -253,7 +279,7 @@ impl Panel {
         let Some(p) = self.picker.take() else {
             return;
         };
-        self.filter = None;
+        self.filter = CatalogFilter::All;
         self.select(p.focus);
         self.preset = p.preset;
         self.scroll = p.scroll;
@@ -274,7 +300,7 @@ impl Panel {
         let settings = self.settings.clone();
         let index = self.selected;
         self.picker = None;
-        self.filter = None;
+        self.filter = CatalogFilter::All;
         self.saved[index] = settings;
         self.added[index] = true;
         self.enabled[index] = true;
@@ -314,9 +340,11 @@ impl Panel {
             .to_lowercase();
         (0..self.descriptors.len())
             .filter(|i| {
-                self.filter
-                    .as_ref()
-                    .is_none_or(|c| self.categories[*i].contains(c))
+                (match &self.filter {
+                    CatalogFilter::All => true,
+                    CatalogFilter::Starred => self.starred.contains(&self.descriptors[*i].id),
+                    CatalogFilter::Category(c) => self.categories[*i].contains(c),
+                })
                     && (query.is_empty()
                         || self.descriptors[*i].name.to_lowercase().contains(&query)
                         || self.descriptors[*i].id.to_lowercase().contains(&query)
@@ -337,7 +365,7 @@ impl Panel {
             self.pick_candidate(i);
         }
     }
-    pub(super) fn picker_chips(&self, vp: (f32, f32)) -> Vec<(RectPx, Option<Category>, String)> {
+    pub(super) fn picker_chips(&self, vp: (f32, f32)) -> Vec<(RectPx, CatalogFilter, String)> {
         if self.picker.is_none() {
             return vec![];
         }
@@ -347,13 +375,16 @@ impl Panel {
         let width = panel.w - 39.0;
         let mut tree = Tree::new(Node::row().gap(2.0).wrap(6.0));
         let root = tree.root();
-        let chips: Vec<_> = std::iter::once(None)
-            .chain(self.chip_categories().into_iter().map(Some))
+        let chips: Vec<_> = [CatalogFilter::All, CatalogFilter::Starred].into_iter()
+            .chain(self.chip_categories().into_iter().map(CatalogFilter::Category))
             .map(|category| {
-                let label = category
-                    .as_ref()
-                    .map_or("ALL".into(), |c| c.label().to_uppercase());
-                let w = (label.chars().count() as f32 * 6.7 + 20.0).clamp(53.0, width);
+                let label = match &category {
+                    CatalogFilter::All => "ALL".into(),
+                    CatalogFilter::Starred => "STARRED".into(),
+                    CatalogFilter::Category(c) => c.label().to_uppercase(),
+                };
+                let padding = if category == CatalogFilter::Starred { 33.0 } else { 20.0 };
+                let w = (label.chars().count() as f32 * 6.7 + padding).clamp(53.0, width);
                 (tree.add(root, Node::fixed([w, 18.0])), category, label)
             })
             .collect();
@@ -387,7 +418,7 @@ impl Panel {
     pub(super) fn picker_pitch(&self, i: usize) -> f32 {
         match self.fields[i].kind {
             Kind::Spatial { .. } => 104.0,
-            Kind::Number { .. } => 44.0,
+            Kind::Number { .. } => 38.0,
             _ => 28.0,
         }
     }
@@ -487,7 +518,7 @@ impl Panel {
         let l = self.picker_layout(vp);
         if hit(l.browser, cursor.0, cursor.1) {
             let max =
-                (self.catalog_visible().len() as f32 * CATALOG_PITCH + 21.0 - l.list.h).max(0.0);
+                (self.catalog_visible().len() as f32 * CATALOG_PITCH + 3.0 - l.list_content().h).max(0.0);
             let p = self.picker.as_mut().unwrap();
             p.list_scroll = (p.list_scroll - dy).clamp(0.0, max);
         } else if hit(l.fields, cursor.0, cursor.1) {
@@ -508,7 +539,7 @@ impl Panel {
         if !hit(l.panel, x, y) {
             return true;
         }
-        if hit(l.add, x, y) {
+        if hit(l.add, x, y) || hit(l.browser_add(), x, y) {
             self.add_candidate();
             return true;
         }
@@ -547,15 +578,32 @@ impl Panel {
         if !self.catalog_visible().contains(&self.selected) {
             return true;
         }
+        if hit(l.star(), x, y) {
+            let id = &self.descriptors[self.selected].id;
+            let starred = !self.starred.contains(id);
+            if let Some(root) = &self.preset_dir
+                && let Err(error) = crate::processor_presets::set_starred(root, id, starred)
+            {
+                self.picker.as_mut().unwrap().message = format!("Could not save favorite: {error}");
+                return true;
+            }
+            if starred {
+                self.starred.insert(id.clone());
+            } else {
+                self.starred.remove(id);
+            }
+            self.search_changed();
+            return true;
+        }
         self.settings_click(x, y, vp)
     }
     pub(super) fn catalog_row(&self, n: usize, r: RectPx) -> RectPx {
         RectPx {
             x: r.x + 12.0,
-            y: r.y + 12.0 + n as f32 * CATALOG_PITCH
+            y: r.y + 17.0 + n as f32 * CATALOG_PITCH
                 - self.picker.as_ref().map_or(0.0, |p| p.list_scroll),
             w: r.w - 22.0,
-            h: 42.0,
+            h: CATALOG_PITCH,
         }
     }
 
@@ -661,16 +709,16 @@ impl Panel {
             [0.0, 0.0, 0.0, 0.72],
         )));
         items.push(Item::Shape(
-            ui_shape(r, hex_color(0x171717)).radius(14.0).stroke(
+            ui_shape(r, hex_color(0x000000)).radius(14.0).stroke(
                 1.0,
-                hex_color(0x303234),
+                hex_color(0x5c5c5c),
                 StrokeAlign::Inside,
             ),
         ));
         picker_text(
             items,
             r.x + 25.0,
-            r.y + 22.0,
+            r.y + 32.0,
             22.0,
             "Add processor",
             hex_color(0xd6d6d6),
@@ -679,7 +727,7 @@ impl Panel {
         interface_text(
             items,
             r.x + 25.0,
-            r.y + 56.0,
+            r.y + 63.0,
             12.0,
             "Choose a processor, configure it, then add it to your chain.",
             0x999999,
@@ -697,7 +745,7 @@ impl Panel {
             w: r.w - 2.0,
             h: l.body.y - r.y - HEADER_HEIGHT,
         };
-        items.push(Item::Shape(ui_shape(category_bar, hex_color(0x232323))));
+
         for y in [category_bar.y, l.body.y - 1.0] {
             items.push(Item::Shape(ui_shape(
                 RectPx {
@@ -717,17 +765,21 @@ impl Panel {
                     StrokeAlign::Inside,
                 )));
             }
+            let label_rect = if c == CatalogFilter::Starred {
+                items.push(Item::FrameIcon { x: r.x + 10., y: r.y + 5., index: STAR_FILL });
+                RectPx { x: r.x + 13., w: r.w - 13., ..r }
+            } else { r };
             let ink = hex_color(if selected { 0xf0f0f0 } else { 0xc8c8c8 });
             items.push(Item::Label(
-                label(name, r, 9.5, ink, MONO_FONT)
+                label(name, label_rect, 9.5, ink, MONO_FONT)
                     .letter_spacing(1.0)
                     .align(Place::Center, Place::Center),
             ));
         }
-        items.push(Item::Shape(ui_shape(l.browser, hex_color(0x0f0f0f))));
+
         items.push(Item::Shape(
             ui_shape(l.search, hex_color(0x9fa89f))
-                .radius(17.0)
+                .radius(7.0)
                 .shadow(Shadow::inner([0.0, 0.0, 0.0, 1.0], [0.0, 3.0], 9.0).spread(-1.0))
                 .stroke(2.0, [1.0, 1.0, 1.0, 0.62], StrokeAlign::Inside),
         ));
@@ -763,9 +815,9 @@ impl Panel {
             ));
         }
         items.push(Item::Shape(
-            ui_shape(l.list, hex_color(0x121212)).radius(14.0).stroke(
+            ui_shape(l.list, hex_color(0x9fa89f)).radius(7.0).stroke(
                 2.0,
-                hex_color(0x787878),
+                hex_color(0xdadeda),
                 StrokeAlign::Inside,
             ),
         ));
@@ -776,42 +828,23 @@ impl Panel {
             if row.y + row.h < l.list.y || row.y > l.list.y + l.list.h {
                 continue;
             }
-            if i == self.selected {
-                items.push(Item::Shape(
-                    ui_shape(row, hex_color(0x030303)).radius(7.0).stroke(
-                        2.0,
-                        hex_color(SOURCE_RING),
-                        StrokeAlign::Inside,
-                    ),
-                ));
+            let focused = i == self.selected;
+            if focused {
+                items.push(Item::Shape(ui_shape(row, hex_color(0x8c938c)).radius(7.)
+                    .stroke(1., ink, StrokeAlign::Inside)));
             }
-            items.push(Item::FrameIcon {
-                x: row.x + 12.0,
-                y: row.y + 7.0,
-                index: CATALOG_ICON,
-            });
-            let name = RectPx {
-                x: row.x + 43.0,
-                y: row.y + 6.0,
-                w: row.w - 49.0,
-                h: 15.0,
-            };
-            items.push(Item::Label(label(
-                &self.descriptors[i].name,
-                name,
-                11.0,
-                hex_color(0xf0f0f0),
-                0, // JetBrains Mono Medium, the bundled heavier face.
-            )));
-            picker_text(
-                items,
-                name.x,
-                row.y + 20.0,
-                11.0,
-                &category_label(&self.categories[i]),
-                hex_color(0xff8d28),
-                name.w,
-            );
+            items.push(Item::FrameIcon { x: row.x + 5., y: row.y + 6.,
+                index: if focused { ROW_SELECTED } else { ROW_IDLE } });
+            let name = RectPx { x: row.x + 31., w: row.w - 60., ..row };
+            items.push(Item::Label(label(&self.descriptors[i].name, name, 10., ink, MONO_FONT)
+                .align(Place::Start, Place::Center)));
+            let check = RectPx { x: row.x + row.w - 21., y: row.y + 7., w: 16., h: 16. };
+            if focused {
+                items.push(Item::FrameIcon { x: check.x, y: check.y, index: CHECKED });
+            } else {
+                items.push(Item::Shape(ui_shape(check, hex_color(0x8c938c)).radius(4.)
+                    .stroke(1., ink, StrokeAlign::Inside)));
+            }
         }
         if visible.is_empty() {
             interface_text(
@@ -824,11 +857,17 @@ impl Panel {
                 } else {
                     "No matching processors."
                 },
-                0x999999,
+                0x3c3a3a,
                 l.list.w - 30.0,
             );
         }
         items.push(Item::Clip(None));
+        let enabled = visible.contains(&self.selected) && !self.added[self.selected];
+        let add = l.browser_add();
+        items.push(Item::Shape(ui_shape(add, [0.; 4]).radius(7.).stroke(1., ink, StrokeAlign::Inside)));
+        picker_center(items, add, "+ Add Processor", 10., if enabled { 0x3c3a3a } else { 0x686868 }, MONO_FONT);
+        items.push(Item::Shape(ui_shape(l.detail, hex_color(0x121212)).radius(9.)
+            .stroke(1., hex_color(0x505050), StrokeAlign::Inside)));
         if visible.contains(&self.selected) {
             let d = &self.descriptors[self.selected];
             let h = l.heading;
@@ -844,17 +883,24 @@ impl Panel {
                 18.0,
                 &d.name,
                 hex_color(0xd6d6d6),
-                h.w - 23.0,
+                h.w - 51.0,
             );
-            interface_text(
-                items,
-                h.x,
-                h.y + 31.0,
-                12.0,
-                &category_label(&self.categories[self.selected]),
-                0xff8d28,
-                h.w,
-            );
+            let star = l.star();
+            if self.starred.contains(&d.id) {
+                items.push(Item::Shape(ui_shape(star, hex_color(0x895900)).radius(4.)));
+            }
+            items.push(Item::FrameIcon { x: star.x + 2., y: star.y + 2., index: STAR });
+            let mut x = h.x;
+            for category in &self.categories[self.selected] {
+                let name = category.label().to_uppercase();
+                let width = (name.chars().count() as f32 * 6. + 12.).min(h.x + h.w - x);
+                if width < 16. { break; }
+                let tag = RectPx { x, y: h.y + 27., w: width, h: 15. };
+                items.push(Item::Shape(ui_shape(tag, hex_color(0x291900)).radius(2.)
+                    .stroke(1., hex_color(0xff8800), StrokeAlign::Inside)));
+                picker_center(items, tag, &name, 9.5, 0xff8800, MONO_FONT);
+                x += width + 5.;
+            }
             // Older SeedVR2 adapters omit the description shown in the catalog design.
             let description = self.info_description().or(match d.id.as_str() {
                 "bytedance.seedvr2-research" => {
@@ -863,7 +909,7 @@ impl Panel {
                 _ => None,
             });
             if let Some(description) = description {
-                interface_text(items, h.x, h.y + 51.0, 12.0, description, 0xa0a0a0, h.w);
+                interface_text(items, h.x, h.y + if l.panel.h < 500. { 43. } else { 58. }, 12.0, description, 0xa0a0a0, h.w);
             }
             items.push(Item::Shape(ui_shape(
                 RectPx {
@@ -928,7 +974,7 @@ impl Panel {
                         RectPx {
                             x: l.about.x + 65.0,
                             y: l.about.y + 27.0 + n as f32 * 20.0,
-                            w: l.about.w - 65.0 - if l.panel.w >= 820.0 { 20.0 } else { 0.0 },
+                            w: l.about.w - 65.0,
                             h: 13.0,
                         },
                         10.0,
@@ -982,23 +1028,10 @@ impl Panel {
         }
         let footer = RectPx {
             x: r.x + 1.0,
-            y: r.y + r.h - 74.0,
+            y: r.y + r.h - 70.0,
             w: r.w - 2.0,
             h: 73.0,
         };
-        items.push(Item::Shape(
-            ui_shape(footer, hex_color(0x242424)).radius(14.0),
-        ));
-        items.push(Item::Shape(ui_shape(
-            RectPx { h: 20.0, ..footer },
-            hex_color(0x242424),
-        )));
-        items.push(Item::Shape(ui_shape(
-            RectPx { h: 1.0, ..footer },
-            hex_color(0x454545),
-        )));
-        let enabled = visible.contains(&self.selected)
-            && !self.added.get(self.selected).copied().unwrap_or(false);
         items.push(Item::Shape(
             ui_shape(l.add, hex_color(if enabled { 0x0059ff } else { 0x303238 })).radius(7.0),
         ));
@@ -1443,6 +1476,30 @@ mod tests {
         p.click(r.x + r.w / 2.0, r.y + r.h / 2.0, PageViewport::new(vp, true));
         assert_eq!(&p.filter, category);
         assert_eq!(p.catalog_visible().len(), 1);
+    }
+
+    #[test]
+    fn starred_filter_and_list_add_use_the_current_candidate() {
+        let mut p = catalog();
+        let vp = (1280., 800.);
+        p.open_picker();
+        p.pick_candidate(2);
+        let layout = p.picker_layout(vp);
+        let star = layout.star();
+        p.picker_click(star.x + 5., star.y + 5., vp);
+        p.cancel_picker();
+        p.open_picker();
+        p.set_filter(CatalogFilter::Starred);
+        assert_eq!(p.catalog_visible(), [2]);
+        assert!(p.chain().is_empty());
+        p.picker_click(star.x + 5., star.y + 5., vp);
+        assert!(p.catalog_visible().is_empty());
+        let add = layout.browser_add();
+        p.picker_click(add.x + 5., add.y + 5., vp);
+        assert!(p.modal_open());
+        p.set_filter(CatalogFilter::All);
+        p.picker_click(add.x + 5., add.y + 5., vp);
+        assert_eq!(p.chain()[0].0, "example.c");
     }
 
     #[test]

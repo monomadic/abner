@@ -1351,8 +1351,9 @@ pub struct Panel {
     source: usize,
     source_dims: [u32; 2],
     list_scroll: f32,
-    /// The category chip picked above the list; `None` is ALL.
-    filter: Option<Category>,
+    /// The active catalog chip.
+    filter: picker::CatalogFilter,
+    starred: std::collections::BTreeSet<String>,
     scrubbing: bool,
     filename: String,
     source_codec: String,
@@ -1467,7 +1468,8 @@ impl Default for Panel {
             source: 0,
             source_dims: [16, 9],
             list_scroll: 0.0,
-            filter: None,
+            filter: picker::CatalogFilter::All,
+            starred: Default::default(),
             scrubbing: false,
             filename: String::new(),
             source_codec: String::new(),
@@ -1578,6 +1580,12 @@ impl Panel {
         let registry = Arc::new(Mutex::new(registry));
         let worker = (!descriptors.is_empty()).then(|| Worker::new(registry.clone()));
         let mut s = Self::default();
+        if let Some(root) = &preset_dir {
+            s.starred = descriptors.iter()
+                .filter(|d| crate::processor_presets::is_starred(root, &d.id))
+                .map(|d| d.id.clone())
+                .collect();
+        }
         s.preset_dir = preset_dir;
         s.user_presets = user_presets;
         s.declarations = declarations;
@@ -2244,7 +2252,7 @@ impl Panel {
         }
         let at = self.descriptors.iter().position(|d| d.id == focus).unwrap_or(self.selected);
         if !self.visible().contains(&at) {
-            self.filter = None;
+            self.filter = picker::CatalogFilter::All;
             self.list_scroll = 0.0;
         }
         self.select(at);
@@ -2382,10 +2390,10 @@ impl Panel {
     /// The chip row (ALL, then each category), wrapped to the rail's width:
     /// one geometry for drawing and hit testing.
     #[cfg(test)]
-    fn chips(&self, vp: (f32, f32)) -> Vec<(RectPx, Option<Category>, String)> {
+    fn chips(&self, vp: (f32, f32)) -> Vec<(RectPx, picker::CatalogFilter, String)> {
         self.picker_chips(vp)
     }
-    fn set_filter(&mut self, filter: Option<Category>) {
+    fn set_filter(&mut self, filter: picker::CatalogFilter) {
         self.filter = filter;
         if let Some(p) = &mut self.picker { p.list_scroll = 0.0; }
         if let Some(&first) = self.catalog_visible().first()
@@ -2963,7 +2971,7 @@ impl Panel {
         };
         let in_picker = self.picker.is_some();
         let ink = hex_color(if in_picker { 0xd1d1d1 } else { 0xe6e6e6 });
-        let blue = hex_color(0x007be5);
+        let blue = hex_color(if in_picker { 0x0059ff } else { 0x007be5 });
         items.push(Item::Clip(Some(clip)));
         for (i, f) in self.fields.iter().enumerate() {
             let row = if self.picker.is_some() {
@@ -3059,7 +3067,7 @@ impl Panel {
                 self.draw_field_value(items, value_rect, &shown, ink, 2.0, focused);
                 let amount =
                     ((value.as_f64().unwrap_or(min) - min) / (max - min)).clamp(0., 1.) as f32;
-                let track_height = if in_picker { 2.0 } else { 4.0 };
+                let track_height = if in_picker { 8.0 } else { 4.0 };
                 let track = RectPx {
                     x: row.x,
                     y: row.y + 28.0 - track_height / 2.0,
@@ -3071,6 +3079,11 @@ impl Panel {
                 ));
                 let (start, width) = slider_span(row);
                 let cx = start + width * amount;
+                if in_picker {
+                    let thumb = RectPx { x: cx - 7., w: 14., ..track };
+                    items.push(Item::Shape(ui_shape(thumb, blue).radius(2.)));
+                    continue;
+                }
                 if hovered || focused || self.dragging == Some(i) {
                     items.push(Item::Shape(
                         ui_shape(
@@ -5336,11 +5349,11 @@ mod tests {
         let vp = (1280.0, 800.0);
         let viewport = PageViewport::new(vp, true);
         let chips = p.chips(vp);
-        assert_eq!(chips.iter().map(|(_,_,l)|l.as_str()).collect::<Vec<_>>(), ["ALL", "INTERPOLATION", "DENOISING"]);
+        assert_eq!(chips.iter().map(|(_,_,l)|l.as_str()).collect::<Vec<_>>(), ["ALL", "STARRED", "INTERPOLATION", "DENOISING"]);
         p.pick_candidate(1);
-        let (chip, ..) = chips[2];
+        let (chip, ..) = chips[3];
         p.click(chip.x + chip.w / 2.0, chip.y + chip.h / 2.0, viewport);
-        assert_eq!(p.filter, Some(Category::Denoising));
+        assert_eq!(p.filter, picker::CatalogFilter::Category(Category::Denoising));
         assert_eq!(p.catalog_visible(), [0,2]);
         assert_eq!(p.selected, 0);
         assert!(p.visible().is_empty(), "filtering the catalog never populates the chain");
