@@ -649,6 +649,21 @@ impl StageFeedback {
         }
     }
 }
+/// One row of the progress panel's log.
+struct LogLine {
+    /// Seconds into its render.
+    at: f64,
+    kind: LogKind,
+    text: String,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum LogKind { Start, Info, Error }
+/// The log's rows, and how the panel is built around them: a 32px control
+/// row, the progress bars, then `LOG_ROWS` rows of `LOG_PITCH`.
+const LOG_ROWS: usize = 4;
+const LOG_PITCH: f32 = 14.0;
+const LOG_KEPT: usize = 400;
+const PROGRESS_H: f32 = 48.0 + LOG_ROWS as f32 * LOG_PITCH + 8.0;
 enum Event {
     Frame(u64, Preview),
     Progress(u64, usize, usize),
@@ -1417,6 +1432,14 @@ pub struct Panel {
     /// panel until the next render or settings change, and turns its Render
     /// button into Redo.
     render_error: Option<String>,
+    /// The progress panel's log: what the renders of this session reported,
+    /// oldest first. The panel stays hidden until a preview is asked for.
+    log: Vec<LogLine>,
+    log_shown: bool,
+    /// How far the log is scrolled back from its newest line, in px.
+    log_scroll: f32,
+    /// The stage and phase last logged, so a phase is logged once.
+    log_phase: (String, String),
     show_rendered: bool,
     /// `--processor-render`: a Render press waiting for the first tick.
     render_queued: bool,
@@ -1529,6 +1552,10 @@ impl Default for Panel {
             feedback: None,
             render_result: None,
             render_error: None,
+            log: vec![],
+            log_shown: false,
+            log_scroll: 0.0,
+            log_phase: Default::default(),
             show_rendered: true,
             render_queued: false,
             render_elapsed: Duration::ZERO,
@@ -2056,6 +2083,7 @@ impl Panel {
     }
     fn request_preview(&mut self) {
         if self.picker.is_some() { return; }
+        self.log_shown = true;
         self.render_segment = false;
         if self.span_frames() > 1 {
             self.loop_preview = true;
@@ -2117,6 +2145,9 @@ impl Panel {
         self.preview_count = 0;
         self.changed_count = 0;
         self.status = job.status.clone();
+        self.log_phase = Default::default();
+        self.log_scroll = 0.0;
+        self.log_push(LogKind::Start, job.status.trim_end_matches('…'));
         self.running = Some(job);
     }
     fn cancel_preview(&mut self) {
@@ -2139,6 +2170,7 @@ impl Panel {
         self.render_result = Some(false);
         self.render_error = None;
         self.status = "Frame preview cancelled".into();
+        self.log_push(LogKind::Info, "Cancelled");
     }
     /// One frame back or forward on the chain's OUTPUT grid (the source's
     /// unless a stage retimes), clamped to the clip.
@@ -2806,7 +2838,8 @@ impl Panel {
         let x=viewport.sidebar_width;
         let width = Canvas::column_width(vp.0, x, self.right(vp));
         Canvas::layout(RectPx{x,y:HEADER_H,w:width,h:(Self::bottom(vp)-HEADER_H).max(0.)}, Some(BarPosition::Below),
-            Some(TimelineAttachment{x,width,transport_height:165.,lanes_height:0.}))
+            Some(TimelineAttachment{x,width,lanes_height:0.,
+                transport_height:86.+if self.log_shown {PROGRESS_H+12.} else {0.}}))
     }
     pub(crate) fn viewer(&self, viewport: PageViewport) -> RectPx { self.canvas_layout(viewport).r }
     /// The part of the viewer the picture fits into: all of it, or below the
@@ -2841,19 +2874,52 @@ impl Panel {
     fn progress_panel(&self, viewport: PageViewport) -> RectPx {
         let vp = viewport.size;
         let (l, r) = (viewport.sidebar_width, self.right(vp));
-        RectPx { x: l + 16.0, y: Self::bottom(vp) - 79.0,
-            w: (vp.0 - l - r - 32.0).max(1.0), h: 67.0 }
+        // Not there at all until a preview is asked for: the picture has the room.
+        if !self.log_shown {
+            return RectPx { x: l + 16.0, y: Self::bottom(vp), w: 0.0, h: 0.0 };
+        }
+        RectPx { x: l + 16.0, y: Self::bottom(vp) - 12.0 - PROGRESS_H,
+            w: (vp.0 - l - r - 32.0).max(1.0), h: PROGRESS_H }
+    }
+    /// The log's rows inside the panel, the same rect drawn and scrolled.
+    fn log_area(&self, viewport: PageViewport) -> RectPx {
+        let r = self.progress_panel(viewport);
+        if r.h <= 0.0 { return r; }
+        RectPx { x: r.x + 12.0, y: r.y + 48.0, w: (r.w - 24.0).max(1.0), h: LOG_ROWS as f32 * LOG_PITCH }
+    }
+    /// Rows on screen: the log, plus the live line while a render runs.
+    fn log_rows(&self) -> usize {
+        self.log.len() + self.busy as usize
+    }
+    fn log_overflow(&self) -> f32 {
+        (self.log_rows() as f32 - LOG_ROWS as f32).max(0.0) * LOG_PITCH
+    }
+    fn log_push(&mut self, kind: LogKind, text: impl AsRef<str>) {
+        let at = if kind == LogKind::Start { 0.0 }
+            else if self.busy { self.busy_since.elapsed().as_secs_f64() }
+            else { self.render_elapsed.as_secs_f64() };
+        for line in text.as_ref().lines().filter(|l| !l.trim().is_empty()) {
+            self.log.push(LogLine { at, kind, text: line.trim_end().into() });
+            // Reading back through the log: the rows on screen stay put.
+            if self.log_scroll > 0.0 { self.log_scroll += LOG_PITCH; }
+        }
+        let extra = self.log.len().saturating_sub(LOG_KEPT);
+        self.log.drain(..extra);
+        self.log_scroll = self.log_scroll.min(self.log_overflow());
     }
     fn progress_button(&self, viewport: PageViewport) -> RectPx {
         let r = self.progress_panel(viewport);
+        if r.h <= 0.0 { return r; }
         RectPx { x: r.x + r.w - 103.0, y: r.y + 5.0, w: 91.0, h: 22.0 }
     }
     fn length_button(&self, viewport: PageViewport, i: usize) -> RectPx {
         let b = self.progress_button(viewport);
+        if b.h <= 0.0 { return b; }
         RectPx { x: b.x - 10.0 - (LENGTHS.len() - i) as f32 * 34.0, w: 34.0, ..b }
     }
     fn loop_button(&self, viewport: PageViewport) -> RectPx {
         let first = self.length_button(viewport, 0);
+        if first.h <= 0.0 { return first; }
         RectPx { x: first.x - 58.0, w: 50.0, ..first }
     }
     fn info_description(&self) -> Option<&str> {
@@ -3472,6 +3538,11 @@ impl Panel {
                 if self.card_drag.is_some() { self.pointer(cursor.0, cursor.1, viewport); }
                 return true;
             }
+            if hit(self.log_area(viewport), cursor.0, cursor.1) {
+                // Scrolled from its newest line: wheel up reads back.
+                self.log_scroll = (self.log_scroll + dy).clamp(0.0, self.log_overflow());
+                return true;
+            }
             if cursor.0 < vp.0 - self.right(vp) {
                 // Over the canvas the app pans a zoomed picture, as on the
                 // timeline; the rest of the middle column swallows it.
@@ -3769,6 +3840,7 @@ impl Panel {
                                 entry.1.remove(0);
                             }
                             self.status = format!("Rendered {:.3}s · {:.2}s processing", f.pts, f.elapsed);
+                            self.log_push(LogKind::Info, self.status.clone());
                             entry.1.push(f);
                             entry.1.sort_by(|a, b| a.pts.total_cmp(&b.pts));
                             let held = Self::frame_bytes(&entry.1);
@@ -3793,6 +3865,7 @@ impl Panel {
                         }
                         self.status =
                             format!("Rendered {:.3}s · {:.2}s processing", f.pts, f.elapsed);
+                        self.log_push(LogKind::Info, self.status.clone());
                         self.frames.push(f);
                         self.frames.sort_by(|a, b| a.pts.total_cmp(&b.pts));
                     }
@@ -3817,6 +3890,7 @@ impl Panel {
                         if let Err(e) = result {
                             self.feedback = None;
                             self.render_error = Some(e.clone());
+                            self.log_push(LogKind::Error, &e);
                             self.status = e;
                         } else {
                             self.status = if self.changed_count == 0 && self.preview_count > 0 {
@@ -3829,6 +3903,16 @@ impl Panel {
                             let latest = worker.live.lock().unwrap().take();
                             if let Some((g, feedback)) = latest && g == self.generation {
                                 self.feedback = Some(feedback);
+                            }
+                            let seconds = self.render_elapsed.as_secs_f64();
+                            let rate = if self.preview_count > 0 && seconds > 0.0 {
+                                format!(" · {:.2} preview FPS", self.preview_count as f64 / seconds)
+                            } else { String::new() };
+                            self.log_push(LogKind::Info, format!("{}{rate}", self.status));
+                            // What the stage last said about its output stays readable.
+                            if let Some(note) = self.feedback.as_ref().map(|f| f.progress.phase.trim().to_owned())
+                                .filter(|note| !note.is_empty() && *note != self.log_phase.1) {
+                                self.log_push(LogKind::Info, note);
                             }
                             // More than one frame, with Loop on: play it.
                             let id = self.rendering;
@@ -3845,6 +3929,12 @@ impl Panel {
             if let Some((g, feedback)) = worker.live.lock().unwrap().take()
                 && g == self.generation && self.busy {
                 self.status = feedback.status();
+                let phase = feedback.frame.as_ref().map_or(feedback.progress.phase.as_str(), |f| f.phase.as_str()).trim();
+                let now = (feedback.name.clone(), if phase.is_empty() { "Processing".to_owned() } else { phase.to_owned() });
+                if now != self.log_phase {
+                    self.log_push(LogKind::Info, format!("{}/{} · {} · {}", feedback.index + 1, feedback.count, now.0, now.1));
+                    self.log_phase = now;
+                }
                 self.feedback = Some(feedback);
             }
         }
@@ -3891,6 +3981,7 @@ impl Panel {
             let chain = self.chain();
             if chain.is_empty() && !self.descriptors.is_empty() {
                 self.status = "Nothing enabled · switch a processor on to run it".into();
+                self.log_push(LogKind::Error, "Nothing enabled · switch a processor on to run it");
             } else if self
                 .descriptors
                 .iter()
@@ -3899,6 +3990,7 @@ impl Panel {
                 .any(|(i, _)| self.enabled[i] && !self.supported[i])
             {
                 self.status = "An enabled processor does not support frame previews.".into();
+                self.log_push(LogKind::Error, "An enabled processor does not support frame previews.");
             } else if self.worker.is_some() {
                 // 0 is the whole segment; 1 an isolated frame; more, that
                 // many source frames from the playhead as one stream.
@@ -3934,6 +4026,7 @@ impl Panel {
                 });
             } else {
                 self.status = "No processors installed in this build.".into();
+                self.log_push(LogKind::Error, "No processors installed in this build.");
             }
         }
         self.collect();
@@ -4449,6 +4542,7 @@ impl Panel {
 
     fn draw_progress(&self, items: &mut Vec<Item>, viewport: PageViewport) {
         let r = self.progress_panel(viewport);
+        if r.h <= 0.0 { return; }
         let ink = hex_color(0xededed);
         let secondary = hex_color(0xa4a7ad);
         let accent = hex_color(CUT_HEADER_BLUE);
@@ -4483,14 +4577,9 @@ impl Panel {
                 };
                 format!("{}/{} · {work}", f.index + 1, f.count)
             })
-        } else if self.render_result.is_some() {
-            self.feedback.as_ref().filter(|f| !f.progress.phase.trim().is_empty())
-                .map_or_else(|| self.status.clone(), |f| format!("{} · {}", self.status, f.progress.phase))
-        } else {
-            format!("Render {} to preview the enabled chain", LENGTHS[self.length].1)
-        };
-        // A failure is the panel's whole message: red outline and title, the
-        // error itself in place of the phase line and the bar.
+        } else { String::new() };
+        // A failure reads at a glance: red outline and title, its message in
+        // the log below, and the button offers the render again.
         let error = self.render_error.as_deref().filter(|_| !self.busy);
         let ink = if error.is_some() { hex_color(RENDER_ERROR) } else { ink };
         items.push(Item::Rect(RectItem { radius: 7.0, border_w: 1.0,
@@ -4528,12 +4617,6 @@ impl Panel {
         ui_label(items, control.x + control.w / 2.0, control.y + control.h / 2.0, 11.0,
             control_ink, if self.busy { "Cancel" } else if error.is_some() { "Redo" } else { "Render" },
             Align::Center, control.w - 12.0);
-        if let Some(error) = error {
-            // Two wrapped rows under the controls; the panel's clip ends a longer one.
-            items.push(Item::Text(TextItem { interface: true, wrap: Some((r.w - 24.0).max(1.0)),
-                ..TextItem::new(r.x + 12.0, r.y + 33.0, 10.0, hex_color(0xffb4b6), error) }));
-            return;
-        }
         let mut line = phase;
         if many {
             let at = self.preview_count as usize + 1;
@@ -4542,8 +4625,7 @@ impl Panel {
             } else { format!("Frame {at} · {line}") };
         }
         if let Some(fraction) = fraction {
-            line = format!("{line} · {}", if !self.busy { "100%".into() }
-                else if self.expected > 1 { format!("{:.0}% overall", (fraction * 100.0).floor()) }
+            line = format!("{line} · {}", if self.expected > 1 { format!("{:.0}% overall", (fraction * 100.0).floor()) }
                 else { format!("{:.0}%", (fraction * 100.0).floor()) });
         }
         let metrics = if self.busy {
@@ -4562,22 +4644,17 @@ impl Panel {
                     } else { "Stage ETA estimating…".into() }
                 }, |seconds| format!("Stage ETA ~{}", remaining_label(seconds))) };
             format!("{fps} · {eta}")
-        } else if self.preview_count > 0 && self.render_elapsed.as_secs_f64() > 0.0 {
-            format!("{:.2} preview FPS · {}", self.preview_count as f64 / self.render_elapsed.as_secs_f64(),
-                if self.render_result == Some(true) { "Remaining 0s" } else { "Stopped" })
         } else { String::new() };
         // One secondary row: the phase, then the rates while there are any.
         if !metrics.is_empty() {
             line = format!("{line} · {metrics}");
         }
-        // Its own row under the controls, so a long line never runs into them.
-        ui_label(items, r.x + 12.0, r.y + 39.0, 10.0, secondary, &line, Align::Left, (r.w - 24.0).max(1.0));
         // The total bar; with a frame bar, the two share its strip.
         let frame_bar = self.frame_bar();
         let track = if frame_bar.is_some() {
-            RectPx { x: r.x + 12.0, y: r.y + 50.0, w: (r.w - 24.0).max(1.0), h: 5.0 }
+            RectPx { x: r.x + 12.0, y: r.y + 33.0, w: (r.w - 24.0).max(1.0), h: 5.0 }
         } else {
-            RectPx { x: r.x + 12.0, y: r.y + 53.0, w: (r.w - 24.0).max(1.0), h: 6.0 }
+            RectPx { x: r.x + 12.0, y: r.y + 35.0, w: (r.w - 24.0).max(1.0), h: 6.0 }
         };
         if let Some(step) = frame_bar {
             let lane = RectPx { y: track.y + track.h + 3.0, h: 3.0, ..track };
@@ -4597,6 +4674,46 @@ impl Panel {
         } else { None };
         if let Some(fill) = fill && fill.w > 0.0 {
             items.push(Item::Rect(RectItem { radius: 3.0, ..RectItem::new(fill, accent) }));
+        }
+        // The log: newest at the bottom, the live line last while rendering,
+        // stepped a whole row at a time so no row is ever cut by the edge.
+        let area = self.log_area(viewport);
+        let rows = self.log_rows();
+        let back = (self.log_scroll / LOG_PITCH).round() as usize;
+        let last = rows.saturating_sub(back);
+        let first = last.saturating_sub(LOG_ROWS);
+        let stamp = 46.0;
+        let mut tip = None;
+        for (n, i) in (first..last).enumerate() {
+            let cy = area.y + (n as f32 + 0.5) * LOG_PITCH;
+            let (at, color, text) = match self.log.get(i) {
+                Some(l) => (l.at, match l.kind {
+                    LogKind::Start => hex_color(0xededed),
+                    LogKind::Info => secondary,
+                    LogKind::Error => hex_color(0xff8a8d),
+                }, l.text.as_str()),
+                None => (elapsed.as_secs_f64(), accent, line.as_str()),
+            };
+            ui_label(items, area.x + stamp - 10.0, cy, 10.0, hex_color(0x6b6e73), format!("{at:.1}s"), Align::Right, stamp);
+            ui_label(items, area.x + stamp, cy, 10.0, color, text, Align::Left, (area.w - stamp - 10.0).max(1.0));
+            let row = RectPx { y: area.y + n as f32 * LOG_PITCH, h: LOG_PITCH, ..area };
+            // Short lines are whole already; an error is worth reading large.
+            let long = text.chars().count() > 70 || self.log.get(i).is_some_and(|l| l.kind == LogKind::Error);
+            if long && hit(row, self.cursor.0, self.cursor.1) { tip = Some((row, text)); }
+        }
+        if rows > LOG_ROWS {
+            let h = (area.h * LOG_ROWS as f32 / rows as f32).max(8.0);
+            let y = area.y + (area.h - h) * first as f32 / (rows - LOG_ROWS) as f32;
+            items.push(Item::Rect(RectItem { radius: 1.5,
+                ..RectItem::new(RectPx { x: area.x + area.w - 3.0, y, w: 3.0, h }, hex_color(0x4a4d52)) }));
+        }
+        // A row is one line, ellipsized; the pointer brings up all of it.
+        if let Some((row, text)) = tip {
+            items.push(Item::Text(TextItem { interface: true, tooltip: true, valign: VAlign::Bottom,
+                wrap: Some((area.w - stamp - 20.0).clamp(120.0, 560.0)),
+                bg: Some(TextBg { radius: 5.0, pad_x: 10.0, pad_y: 8.0, shadow: [0., 0., 0., 0.65], shadow_dy: 3.,
+                    ..TextBg::new(hex_color(0xf4f0dd)) }),
+                ..TextItem::new(area.x + stamp, row.y - 10.0, 11.0, hex_color(0x161a1d), text) }));
         }
     }
     fn draw_transport(&self, items: &mut Vec<Item>, viewport: PageViewport) {
@@ -5301,6 +5418,14 @@ mod tests {
         assert!(p.click(rendered.x + 5.0, rendered.y + 5.0, viewport));
         assert!(p.show_rendered);
         assert!(p.seek.is_none() && p.dirty.is_none(), "the switch neither seeks nor renders");
+        // The progress panel is not there until a preview is asked for: the
+        // footer's Render frame brings it up, with its own Render button.
+        assert_eq!(p.progress_panel(viewport).h, 0.0);
+        let before = p.viewer(viewport);
+        let footer = Panel::render_button(viewport.size);
+        p.click(footer.x + 5.0, footer.y + 5.0, viewport);
+        assert!(p.dirty.take().is_some() && p.log_shown);
+        assert!(p.viewer(viewport).h < before.h, "the picture gives the panel its room");
         let button = p.progress_button(viewport);
         p.click(button.x + 5.0, button.y + 5.0, viewport);
         assert!(p.dirty.is_some(), "the panel's Render button requests a preview");
@@ -6606,10 +6731,33 @@ mod tests {
         assert_eq!(panel.render_result, Some(false), "a failed preview is never 100% complete");
         assert_eq!(panel.render_error.as_deref(), Some("example failure"));
         let mut items = vec![];
-        panel.draw_progress(&mut items, PageViewport::new((1280.0, 720.0), true));
+        let viewport = PageViewport::new((1280.0, 720.0), true);
+        panel.draw_progress(&mut items, viewport);
+        assert!(items.is_empty(), "no panel before a preview was asked for");
+        panel.log_shown = true;
+        panel.draw_progress(&mut items, viewport);
         let has = |items: &[Item], s: &str| items.iter().any(|i| matches!(i, Item::Text(t) if t.text == s));
         assert!(has(&items, "example failure") && has(&items, "Redo") && !has(&items, "Render"),
             "a failure shows its message and offers Redo");
+        // More lines than the panel has rows: the wheel reads back, a new
+        // line leaves the rows on screen where they are.
+        for n in 0..10 { panel.log_push(LogKind::Info, format!("line {n}")); }
+        let area = panel.log_area(viewport);
+        let over = (area.x + 20.0, area.y + 5.0);
+        assert!(panel.scroll(LOG_PITCH * 3.0, over, viewport));
+        assert_eq!(panel.log_scroll, LOG_PITCH * 3.0);
+        let mut items = vec![];
+        panel.draw_progress(&mut items, viewport);
+        assert!(has(&items, "line 6") && !has(&items, "line 9") && !has(&items, "line 2"));
+        panel.log_push(LogKind::Info, "later");
+        let mut items = vec![];
+        panel.draw_progress(&mut items, viewport);
+        assert!(has(&items, "line 6") && !has(&items, "later"));
+        assert!(panel.scroll(-1e4, over, viewport));
+        assert_eq!(panel.log_scroll, 0.0);
+        assert!(panel.scroll(1e4, over, viewport));
+        assert_eq!(panel.log_scroll, panel.log_overflow());
+        panel.log_scroll = 0.0;
         assert!(!panel.busy);
         panel.request_preview();
         assert!(panel.feedback.is_none() && panel.render_result.is_none());
@@ -6997,8 +7145,10 @@ mod tests {
     }
     #[test]
     fn process_canvas_meets_columns_and_header() {
-        let p = Panel::default();
-        for vp in [(720.0, 480.0), (1280.0, 900.0), (1920.0, 1080.0)] {
+        let mut p = Panel::default();
+        for (vp, log) in [(720.0, 480.0), (1280.0, 900.0), (1920.0, 1080.0)].into_iter()
+            .flat_map(|vp| [(vp, false), (vp, true)]) {
+            p.log_shown = log;
         let viewport = PageViewport::new(vp, true);
             let canvas = p.viewer(viewport);
             assert_eq!(canvas.x, viewport.sidebar_width);
@@ -7023,8 +7173,13 @@ mod tests {
             assert_eq!(track.y + track.h / 2., first.y + first.h / 2.);
             assert!(track.w >= 100.0);
             assert!(track.x + track.w <= canvas.x + canvas.w);
-            assert!(track.y + 37.0 < info.y);
-            assert!(info.y + info.h < Panel::bottom(vp));
+            if log {
+                assert!(track.y + 37.0 < info.y);
+                assert!(info.y + info.h < Panel::bottom(vp));
+            } else {
+                assert_eq!(info.h, 0.0, "no log pane until a preview is asked for");
+                assert!(track.y + 37.0 < Panel::bottom(vp));
+            }
         }
     }
     #[test]
