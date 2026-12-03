@@ -3119,7 +3119,9 @@ impl App {
     }
 
     pub fn scroll(&mut self, dx: f32, dy: f32) {
-        if self.export_page.open { if self.export_page.scroll(dy,self.cursor,self.page_viewport()) { return; }
+        if self.export_page.open && !self.show_ui && self.ready()
+            && self.export_page.scroll_fullscreen(dy, self.cursor, self.vp, &self.videos[self.active].info) { return; }
+        if self.export_page.open { if self.show_ui && self.export_page.scroll(dy,self.cursor,self.page_viewport()) { return; }
             if self.ready() { self.pan_canvas(dx,dy); } return; }
         if self.show_ui && self.processors.scroll(dy, self.cursor, self.page_viewport()) { return; }
         if !self.show_ui && self.processors.scroll_fullscreen(dy, self.cursor, self.vp) { return; }

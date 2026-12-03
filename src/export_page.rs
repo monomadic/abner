@@ -8,6 +8,7 @@ use crate::{
     render::{Align, Item, RectItem, RectPx, Upload, VideoMode},
 };
 use crate::text_edit::{Cursor, Edit};
+use crate::render_log::{Kind as LogKind, RenderLog};
 use abner_processor_api::{Cancellation, Registry};
 use std::{
     collections::VecDeque,
@@ -70,6 +71,7 @@ pub(crate) enum Action {
     ChooseDirectory,
     Seek(f64),
     Reveal,
+    CloseLog,
 }
 
 struct ExportControl {
@@ -215,6 +217,12 @@ pub(crate) struct Page {
     review: Option<crate::player::Player>,
     review_pending: bool,
     review_fps: f64,
+    /// The Render Log pane for this job: what rendering and encoding
+    /// reported. Hidden until an export starts; closing it keeps the lines.
+    log: RenderLog,
+    /// The status and the stage phase last logged, so each is logged once.
+    logged: (String, String),
+    failed: bool,
 }
 impl Default for Page {
     fn default() -> Self {
@@ -226,7 +234,7 @@ impl Default for Page {
             prores: false,
             lossless: false,
             copy_unavailable: None,
-            container: Container::Mp4,
+            container: Container::Mkv,
             following: true,
             original: false,
             keeps: Vec::new(),
@@ -258,6 +266,9 @@ impl Default for Page {
             review: None,
             review_pending: false,
             review_fps: 30.,
+            log: RenderLog::default(),
+            logged: Default::default(),
+            failed: false,
         }
     }
 }
@@ -274,10 +285,19 @@ pub(crate) struct Layout {
     pub transport: RectPx,
     pub footer: RectPx,
     pub seek: RectPx,
+    /// The Render Log pane; zero-high until an export has started.
+    pub log: RectPx,
 }
 impl Layout {
+    #[cfg(test)]
     pub fn new(viewport: PageViewport) -> Self {
+        Self::with_log(viewport, false)
+    }
+    /// With the Render Log pane under the job card: five rows, three in a
+    /// short window. Its room comes out of the picture's, not the card's.
+    pub fn with_log(viewport: PageViewport, log: bool) -> Self {
         let vp = viewport.size;
+        let log_h = if log { crate::render_log::height(if vp.1 >= 760. { 5 } else { 3 }) } else { 0. };
         let edge = viewport.sidebar_width;
         let footer = RectPx {
             x: 0., y: vp.1 - crate::app::CUT_STATUS_H,
@@ -291,7 +311,7 @@ impl Layout {
             x: edge + 20., y: sidebar.y,
             w: Canvas::column_width(vp.0, edge + 20., 0.), h: sidebar.h,
         };
-        let attachment_h = (vp.1 * 0.325).clamp(176., 263.);
+        let attachment_h = (vp.1 * 0.325).clamp(176., 263.) + if log { log_h + 10. } else { 0. };
         let canvas = Canvas::layout(bounds, Some(BarPosition::Below), Some(TimelineAttachment {
             x: bounds.x, width: bounds.w, transport_height: attachment_h, lanes_height: 0.,
         }));
@@ -300,13 +320,15 @@ impl Layout {
             x: transport.x + 22., y: transport.y + 66.,
             w: transport.w - 44., h: 4.,
         };
-        Self { sidebar, video: canvas.r, canvas, transport, seek, footer }
+        let log = RectPx { x: transport.x, y: transport.y + transport.h - log_h - if log { 10. } else { 0. },
+            w: transport.w, h: log_h };
+        Self { sidebar, video: canvas.r, canvas, transport, seek, footer, log }
     }
 
     fn job_card(&self) -> RectPx {
         RectPx {
             x: self.transport.x, y: self.transport.y + 95.,
-            w: self.transport.w, h: self.transport.h - 105.,
+            w: self.transport.w, h: self.transport.h - 105. - if self.log.h > 0. { self.log.h + 10. } else { 0. },
         }
     }
 
@@ -416,6 +438,64 @@ impl Page {
         std::mem::swap(&mut self.original, &mut other.original);
         std::mem::swap(&mut self.record, &mut other.record);
         std::mem::swap(&mut self.preview_source, &mut other.preview_source);
+        std::mem::swap(&mut self.log, &mut other.log);
+        std::mem::swap(&mut self.logged, &mut other.logged);
+        std::mem::swap(&mut self.failed, &mut other.failed);
+    }
+    /// The layout as it stands: the Render Log has room once an export started.
+    fn layout(&self, viewport: PageViewport) -> Layout {
+        Layout::with_log(viewport, self.log.shown)
+    }
+    fn log_push(&mut self, kind: LogKind, text: &str) {
+        let at = if kind == LogKind::Start { 0. } else if self.busy() { self.active_elapsed() } else { self.elapsed };
+        self.log.push(kind, at, text);
+    }
+    /// Log the status line when it says something new.
+    fn log_status(&mut self, kind: LogKind) {
+        if self.status != self.logged.0 {
+            self.logged.0 = self.status.clone();
+            let status = self.status.clone();
+            self.log_push(kind, &status);
+        }
+    }
+    /// What the Render Log's header says now, and the job's live line.
+    fn log_head(&self, closable: bool) -> crate::render_log::Head {
+        use crate::render_log::{AMBER, GREEN, GREY, IDLE};
+        let queued = self.job.as_ref().is_some_and(|j| j.launch.is_some());
+        let paused = self.paused_at().is_some();
+        let running = self.busy() && !queued;
+        let done = if self.busy() { self.total_fraction() } else { (self.rendered_time / self.duration.max(0.001)).clamp(0., 1.) };
+        let elapsed = if self.busy() { self.active_elapsed() } else { self.elapsed };
+        let (lamp, state) = if paused { (GREY, "Paused".to_owned()) }
+            else if queued { (GREY, "Queued".to_owned()) }
+            else if running { (AMBER, format!("{:.0}% · {}", (done * 100.).floor(), remaining(elapsed))) }
+            else if self.path.is_some() { (GREEN, format!("Complete · {}", remaining(elapsed))) }
+            else if self.failed { (0xff5a5f, "Failed".to_owned()) }
+            else if self.record.is_some() { (GREY, "Stopped".to_owned()) }
+            else { (IDLE, String::new()) };
+        let live = (running && !paused).then(|| (elapsed, render_line(done, self.count,
+            self.frames.back().map(|f| f.frame_duration), self.duration, elapsed,
+            self.job.as_ref().and_then(|j| j.stage.lock().ok().and_then(|s| s.clone())).as_ref(),
+            self.frame_report().as_ref())));
+        let started = self.count > 0 || done > 0.;
+        crate::render_log::Head { lamp, state, failed: self.failed && !self.busy(),
+            fraction: if self.path.is_some() { Some(1.) } else if running && !started { None } else if self.record.is_some() { Some(done as f32) } else { None },
+            step: None, live, closable, tools: 0. }
+    }
+    /// Fullscreen while an export runs: the picture's area and the log's.
+    fn fullscreen_split(&self, vp: (f32, f32), dims: (u32, u32)) -> Option<(RectPx, RectPx)> {
+        (self.busy() && !self.job.as_ref().is_some_and(|j| j.launch.is_some()))
+            .then(|| crate::render_log::fullscreen_split(vp, dims))
+    }
+    fn shown_dims(&self) -> Option<(u32, u32)> {
+        self.current().filter(|_| !self.original).map(|f| (f.dims[0], f.dims[1]))
+    }
+    /// The wheel over the fullscreen log.
+    pub(crate) fn scroll_fullscreen(&mut self, dy: f32, cursor: (f32, f32), vp: (f32, f32), info: &VideoInfo) -> bool {
+        let Some((_, panel)) = self.fullscreen_split(vp, self.display_dims(info)) else { return false };
+        if !hit(RenderLog::body(panel), cursor.0, cursor.1) { return false; }
+        self.log.wheel(dy, panel, true);
+        true
     }
     fn archive(&mut self) {
         if self.record.is_none() && self.job.is_none() { return; }
@@ -432,7 +512,13 @@ impl Page {
         RectPx { y, h: (l.footer.y - y - 6.).max(0.), ..l.sidebar }
     }
     pub fn scroll(&mut self, dy: f32, cursor: (f32,f32), viewport: PageViewport) -> bool {
-        if !viewport.panel_visible() || !hit(crate::app::sidebar_section_body(self.queue_rect(Layout::new(viewport))), cursor.0, cursor.1) { return false; }
+        let log = self.layout(viewport).log;
+        if log.h > 0. && hit(RenderLog::body(log), cursor.0, cursor.1) {
+            let live = self.busy();
+            self.log.wheel(dy, log, live);
+            return true;
+        }
+        if !viewport.panel_visible() || !hit(crate::app::sidebar_section_body(self.queue_rect(self.layout(viewport))), cursor.0, cursor.1) { return false; }
         let total = self.history.len() + usize::from(self.record.is_some());
         if dy < 0. { self.queue_scroll = (self.queue_scroll+1).min(total.saturating_sub(1)); }
         else if dy > 0. { self.queue_scroll = self.queue_scroll.saturating_sub(1); }
@@ -551,6 +637,7 @@ impl Page {
         if self.job.as_ref().is_some_and(|j|j.launch.is_some()) {
             self.job = None;
             self.status = "Export cancelled".into();
+            self.log_status(LogKind::Info);
             return;
         }
         if let Some(j) = &self.job {
@@ -612,6 +699,12 @@ impl Page {
         }
         self.archive();
         self.record = Some(dest.clone());
+        self.failed = false;
+        self.logged = Default::default();
+        self.log.shown = true;
+        self.log.scroll = 0.;
+        let name = dest.file_name().map_or_else(|| dest.display().to_string(), |n| n.to_string_lossy().into_owned());
+        self.log_push(LogKind::Start, &format!("Export {name}"));
         self.export_lossless = self.lossless && self.container != Container::Webp;
         self.preview_source = Some(info.path.clone());
         self.frames.clear();
@@ -631,6 +724,7 @@ impl Page {
         self.started = Instant::now();
         self.elapsed = 0.;
         self.status = if self.export_lossless { "Copying compressed media…" } else { "Preparing pipeline…" }.into();
+        self.log_status(LogKind::Info);
         let cancel = Cancellation::default();
         let latest = Arc::new(Mutex::new(None));
         let (tx, done) = mpsc::sync_channel(1);
@@ -804,6 +898,21 @@ impl Page {
                 }
                 .into();
             }
+        if self.job.as_ref().is_some_and(|j| j.launch.is_none()) {
+            self.log_status(LogKind::Info);
+            // The working stage and its phase, once each.
+            let stage = self.frame_report().map(|(name, _, _, f)| (name, f.phase))
+                .or_else(|| self.job.as_ref().and_then(|j| j.stage.lock().ok().and_then(|s| s.clone()))
+                    .map(|(name, p)| (name, p.phase)));
+            if let Some((name, phase)) = stage {
+                let phase = if phase.trim().is_empty() { "Processing" } else { phase.trim() };
+                let line = format!("{name} · {phase}");
+                if line != self.logged.1 {
+                    self.logged.1 = line.clone();
+                    self.log_push(LogKind::Info, &line);
+                }
+            }
+        }
         let result = self.job.as_ref().and_then(|j| match j.done.try_recv() {
             Ok(r) => Some(r),
             Err(mpsc::TryRecvError::Disconnected) => Some(Err("Export worker stopped".into())),
@@ -816,8 +925,15 @@ impl Page {
                 Ok(path) => {
                     self.status = format!("Exported {}", path.display());
                     self.path = Some(path);
+                    self.log_status(LogKind::Info);
                 }
-                Err(e) => self.status = format!("Export stopped: {e}"),
+                Err(e) => {
+                    // A cancel is the user's own doing, not a failure.
+                    let cancelled = self.logged.0.starts_with("Cancelling");
+                    self.failed = !cancelled;
+                    self.status = format!("Export stopped: {e}");
+                    self.log_status(if cancelled { LogKind::Info } else { LogKind::Error });
+                }
             }
         }
         if !self.open {
@@ -998,7 +1114,7 @@ impl Page {
     }
 
     fn actions(&self, viewport: PageViewport) -> Vec<ExportControl> {
-        let l = Layout::new(viewport);
+        let l = self.layout(viewport);
         let mut actions = if !viewport.panel_visible() { Vec::new() } else { self.sidebar_actions(l) };
         let bar = l.canvas.button_bar.unwrap();
         actions.push(self.control(bar.trailing(148.), "Export", false, Action::Export));
@@ -1017,6 +1133,9 @@ impl Page {
             actions.push(self.control(rect, label, false, action));
         }
         actions.push(self.control(RectPx{x:l.transport.x+l.transport.w-176.,y:cy,w:154.,h:34.},"Follow latest frame",self.following,Action::Follow));
+        if l.log.h > 0. {
+            actions.push(self.control(RenderLog::close_rect(l.log), "Close log", false, Action::CloseLog));
+        }
         let card = l.job_card();
         let job_button = RectPx {
             x: card.x + card.w - 146.,
@@ -1040,7 +1159,7 @@ impl Page {
     }
 
     pub fn click(&self, viewport: PageViewport, x: f32, y: f32) -> Option<Action> {
-        let l = Layout::new(viewport);
+        let l = self.layout(viewport);
         if hit(
             RectPx {
                 y: l.seek.y - 12.,
@@ -1062,6 +1181,7 @@ impl Page {
     pub fn apply(&mut self, a: Action) -> Option<PathBuf> {
         if !matches!(a, Action::EditFilename) && !self.finish_filename() { return None; }
         match a {
+            Action::CloseLog => self.log.shown = false,
             Action::OpenExport(index) => {
                 if index < self.history.len() {
                     let mut page = self.history.remove(index);
@@ -1143,7 +1263,10 @@ impl Page {
     }
     pub(crate) fn canvas(&self,viewport: PageViewport,show_ui:bool) -> Canvas {
         let vp = viewport.size;
-        if show_ui { Layout::new(viewport).canvas } else { Canvas::new(RectPx{x:0.,y:0.,w:vp.0,h:vp.1}) }
+        if show_ui { return self.layout(viewport).canvas; }
+        // Fullscreen while an export runs: the log has part of the window.
+        let full = RectPx{x:0.,y:0.,w:vp.0,h:vp.1};
+        Canvas::new(self.shown_dims().and_then(|dims| self.fullscreen_split(vp, dims)).map_or(full, |(area, _)| area))
     }
     pub(crate) fn display_dims(&self, info:&VideoInfo)->(u32,u32) {
         self.current().filter(|_| !self.original).map_or((info.width,info.height),|f|(f.dims[0],f.dims[1]))
@@ -1260,13 +1383,20 @@ impl Page {
             } else {
                 source
             };
-            let r = RectPx {
+            let full = RectPx {
                 x: 0.,
                 y: 0.,
                 w: vp.0,
                 h: vp.1,
             };
-            items.push(Item::Rect(RectItem::new(r, hex_color(0x0c0d0d))));
+            items.push(Item::Rect(RectItem::new(full, hex_color(0x0c0d0d))));
+            // While the export runs its log takes the black bars' place.
+            let split = self.fullscreen_split(vp, dims);
+            let r = split.map_or(full, |(area, _)| area);
+            if let Some((_, panel)) = split {
+                self.log.draw(items, panel, cursor, &self.log_head(false), None);
+                items.push(Item::Clip(Some(r)));
+            }
             if !self.original
                 || f.is_none_or(|f| (f.source_pts - shown_pts).abs() <= 0.51 / info.fps.max(1.))
             {
@@ -1280,10 +1410,11 @@ impl Page {
                     p1: 0.,
                 });
             }
+            if split.is_some() { items.push(Item::Clip(None)); }
             return;
         }
         use crate::render::{TextItem, VAlign};
-        let l = Layout::new(viewport);
+        let l = self.layout(viewport);
         let field_ink = hex_color(0x324738);
         let ink = hex_color(0xf4f3ed);
         let dim = hex_color(0xc6c8c0);
@@ -1341,6 +1472,7 @@ impl Page {
             if self.record.is_none() { break; }
             export_label(items,RectPx{x:card.x+20.+i as f32*third,y:stats_y,w:third,h:20.},&text,if card.w<600.{9.}else{12.},dim,false,align);
         }
+        if l.log.h > 0. { self.log.draw(items, l.log, cursor, &self.log_head(true), None); }
         let time = current.map_or_else(|| crate::cut::output_time(&self.keeps, shown_pts), Self::frame_time);
         let (time_width, time_size) = if l.transport.w < 560. { (90., 12.) } else { (132., 16.) };
         let time_rect = RectPx { x: l.seek.x, y: l.seek.y - 48., w: time_width, h: 34. };
@@ -1373,6 +1505,8 @@ impl Page {
                 Action::Pause|Action::Resume|Action::Reveal|Action::OpenAsSource=>{
                     ButtonBar::primary(items,r,t,hovered,false);
                 }
+                // Drawn with its pane.
+                Action::CloseLog=>{},
                 Action::Follow=>{
                     export_label(items,RectPx{w:r.w-42.,..r},t,12.,ink,false,Align::Right);
                     let switch=RectPx{x:r.x+r.w-32.,y:r.y+9.,w:32.,h:16.};
@@ -1668,6 +1802,8 @@ mod tests {
         page.set_copy_unavailable(None);
         page.apply(Action::Lossless);
         assert!(page.lossless);
+        assert_eq!(page.container, Container::Mkv, "Matroska is the default container");
+        page.apply(Action::Container(Container::Mp4));
         page.apply(Action::Preset(true));
         assert!(!page.lossless);
         assert!(page.prores);
@@ -1856,23 +1992,23 @@ mod tests {
         p.source = Some(PathBuf::from("/clips/source.mp4"));
         p.apply(Action::EditFilename);
         p.text_input(" extra");
-        assert_eq!(p.filename_edit.as_deref(), Some("source.export.mp4 extra"));
+        assert_eq!(p.filename_edit.as_deref(), Some("source.export.mkv extra"));
         p.edit_text(Edit::SelectAll);
         p.text_input("My render.mp4");
         p.key(Key::Enter);
-        assert_eq!(p.destination, Some(PathBuf::from("/clips/My render.mp4")));
+        assert_eq!(p.destination, Some(PathBuf::from("/clips/My render.mkv")));
         p.apply(Action::EditFilename);
         p.edit_text(Edit::SelectAll);
         p.text_input("discard");
         p.key(Key::Escape);
-        assert_eq!(p.destination_name(), "My render.mp4");
+        assert_eq!(p.destination_name(), "My render.mkv");
         p.apply(Action::EditFilename);
         p.edit_text(Edit::SelectAll);
         p.key(Key::Backspace);
         assert!(!p.finish_filename());
         p.text_input("final");
         p.key(Key::Tab);
-        assert_eq!(p.destination_name(), "final.mp4");
+        assert_eq!(p.destination_name(), "final.mkv");
         let actions = p.actions(PageViewport::new((720., 480.), true));
         let field = actions.iter().find(|c| c.action == Action::EditFilename).unwrap().rect;
         let chooser = actions.iter().find(|c| c.action == Action::ChooseDirectory).unwrap().rect;
