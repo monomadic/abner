@@ -275,6 +275,8 @@ pub struct App {
     crop_drag: Option<(CropGrab, (f32, f32))>,
     /// When and where the last marquee press landed, for double-click.
     last_click: Option<(std::time::Instant, (f32, f32))>,
+    /// The same for a press on the player, where a double-click is fullscreen.
+    canvas_click: Option<(std::time::Instant, (f32, f32))>,
     /// Index into `ASPECTS` (`A` cycles): the marquee's locked ratio, 0 for
     /// free. A tool setting, so it outlives hiding the marquee.
     aspect: usize,
@@ -786,6 +788,7 @@ impl App {
             crop: None,
             crop_drag: None,
             last_click: None,
+            canvas_click: None,
             aspect: 0,
             cut: None,
             cut_video: 0,
@@ -2849,6 +2852,10 @@ impl App {
     pub fn mouse_down(&mut self, x: f32, y: f32) {
         if self.processors.modal_open() { self.processors.click(x, y, self.page_viewport()); return; }
         if self.detection_press(x,y) {return;}
+        if self.canvas_double_click(x, y) {
+            self.toggle_video_fullscreen();
+            return;
+        }
 
         if self.ready() && self.show_ui && y < HEADER_H {
             if self.export_page.open && !self.export_page.finish_filename() { return; }
@@ -3011,6 +3018,24 @@ impl App {
             }
             self.drag = Some((x, y));
         }
+    }
+
+    /// Whether this press is the second of a double-click on the player: the
+    /// canvas with a clip in it, while nothing there takes presses of its own
+    /// (a mask or crop being edited, a brush). Enter's fullscreen, by pointer.
+    fn canvas_double_click(&mut self, x: f32, y: f32) -> bool {
+        let on_player = self.ready() && self.editor.is_none() && !self.mask_mode && self.crop.is_none()
+            && !self.brush_cursor_visible() && (!self.show_ui || y >= HEADER_H) && contains(self.canvas(), x, y);
+        if !on_player {
+            self.canvas_click = None;
+            return false;
+        }
+        let now = std::time::Instant::now();
+        let double = self.canvas_click.is_some_and(|(t, (lx, ly))| {
+            now - t < DOUBLE_CLICK && (x - lx).abs() < 4.0 && (y - ly).abs() < 4.0
+        });
+        self.canvas_click = (!double).then_some((now, (x, y)));
+        double
     }
 
     /// A press on the timeline takes the playhead and holds it: the clock
@@ -10616,6 +10641,25 @@ mod tests {
             assert!(app.fullscreen && !app.show_ui, "{page:?}");
             app.key(Key::Enter);
             assert!(!app.fullscreen && app.show_ui, "{page:?}");
+            assert_eq!(app.workspace_mode(), page);
+            // A double-click on the player does the same, and undoes it.
+            let c = app.canvas();
+            let (x, y) = (c.x + c.w / 2., c.y + c.h / 2.);
+            app.mouse_down(x, y);
+            app.mouse_up();
+            assert!(!app.fullscreen && app.show_ui, "one click is not fullscreen ({page:?})");
+            app.mouse_down(x + 40., y);
+            app.mouse_up();
+            assert!(!app.fullscreen, "a second click elsewhere is not a double-click ({page:?})");
+            app.mouse_down(x + 40., y);
+            assert!(app.fullscreen && !app.show_ui, "{page:?}");
+            app.mouse_up();
+            app.mouse_down(x, y);
+            app.mouse_up();
+            assert!(app.fullscreen, "{page:?}");
+            app.mouse_down(x, y);
+            assert!(!app.fullscreen && app.show_ui, "{page:?}");
+            app.mouse_up();
             assert_eq!(app.workspace_mode(), page);
         }
     }
