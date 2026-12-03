@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-04 — Render Pipeline picker
+
+The Add Processor dialog follows Figma frame 955:9385. Click a row to inspect its settings and use its checkbox to include or remove it. Keep applies the checked processors and their settings together. New stages append in the order checked. Revert, Escape and the close button discard the draft.
+
 ## 2026-12-04 — Clear the Renders and Export Queue lists
 
 Both sidebar headings carry a Clear button left of the count pill (`app::sidebar_clear`, one rectangle drawn and hit). On Process it deletes every finished render of the focused source, saved previews included (`Panel::clear_renders`). On Export it drops every finished, failed or stopped job from the queue, the shown one too, and touches no file (`Page::clear_queue`). A running or queued job stays in both lists; it keeps its own cancel.

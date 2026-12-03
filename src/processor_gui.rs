@@ -2505,11 +2505,14 @@ impl Panel {
             return;
         }
         self.saved[self.selected] = self.settings.clone();
+        self.shift_processor(self.selected, to);
+        self.select(to);
+    }
+    fn shift_processor(&mut self, from: usize, to: usize) {
         fn shift<T>(v: &mut Vec<T>, from: usize, to: usize) {
             let item = v.remove(from);
             v.insert(to, item);
         }
-        let from = self.selected;
         shift(&mut self.descriptors, from, to);
         shift(&mut self.saved, from, to);
         shift(&mut self.enabled, from, to);
@@ -2519,7 +2522,6 @@ impl Panel {
         shift(&mut self.capabilities, from, to);
         shift(&mut self.categories, from, to);
         shift(&mut self.scales, from, to);
-        self.select(to);
     }
     /// Descriptor indices the category filter shows, in chain order.
     fn visible(&self) -> Vec<usize> {

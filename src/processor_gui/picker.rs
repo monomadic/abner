@@ -8,6 +8,7 @@ const SEARCH_ICON: usize = 13;
 const ROW_SELECTED: usize = 23;
 const ROW_IDLE: usize = 24;
 const CHECKED: usize = 25;
+const CHECKED_IDLE: usize = 28;
 const STAR: usize = 26;
 const STAR_FILL: usize = 27;
 
@@ -22,6 +23,7 @@ const PRESET_ICONS: [usize; 4] = [18, 19, 20, 21];
 const HEADER_HEIGHT: f32 = 98.0;
 
 pub(super) struct Picker {
+    members: Vec<String>,
     pub(super) focus: usize,
     pub(super) preset: usize,
     pub(super) scroll: f32,
@@ -117,9 +119,9 @@ impl PickerLayout {
             h: (settings.h - fields_top).max(1.0),
         };
         let add = RectPx {
-            x: panel.x + w - 169.0,
+            x: panel.x + w - 109.0,
             y: panel.y + h - 61.0,
-            w: 148.0,
+            w: 88.0,
             h: 40.0,
         };
         Self {
@@ -147,9 +149,8 @@ impl PickerLayout {
             },
         }
     }
-    fn browser_add(self) -> RectPx {
-        let w = 174.0_f32.min(self.list.w - 24.0);
-        RectPx { x: self.list.x + (self.list.w - w) / 2.0, y: self.list.y + self.list.h - 44.0, w, h: 32.0 }
+    fn checkbox(row: RectPx) -> RectPx {
+        RectPx { x: row.x + row.w - 21.0, y: row.y + 7.0, w: 16.0, h: 16.0 }
     }
     fn star(self) -> RectPx {
         RectPx { x: self.heading.x + self.heading.w - 24.0, y: self.heading.y, w: 24.0, h: 24.0 }
@@ -159,7 +160,7 @@ impl PickerLayout {
             x: self.list.x + 2.0,
             y: self.list.y + 12.0,
             w: self.list.w - 4.0,
-            h: (self.list.h - 60.0).max(1.0),
+            h: (self.list.h - 24.0).max(1.0),
         }
     }
 }
@@ -235,6 +236,7 @@ impl Panel {
         self.preset_name = None;
         self.filter = CatalogFilter::All;
         self.picker = Some(Picker {
+            members: self.visible().iter().map(|&i| self.descriptors[i].id.clone()).collect(),
             focus: self.selected,
             preset: self.preset,
             scroll: self.scroll,
@@ -287,36 +289,42 @@ impl Panel {
         self.preset_name = None;
         self.dragging = None;
     }
-    pub(super) fn add_candidate(&mut self) {
-        if self.picker.is_none()
-            || !self.catalog_visible().contains(&self.selected)
-            || self.added[self.selected]
-        {
+    fn toggle_candidate(&mut self) {
+        let id = &self.descriptors[self.selected].id;
+        let members = &mut self.picker.as_mut().unwrap().members;
+        if let Some(i) = members.iter().position(|member| member == id) {
+            members.remove(i);
+        } else {
+            members.push(id.clone());
+        }
+    }
+
+    fn keep_picker(&mut self) {
+        if self.descriptors.is_empty() || !self.finish_field_edit() {
             return;
         }
-        if !self.finish_field_edit() {
-            return;
+        let mut draft = self.picker.take().unwrap();
+        let focus = self.descriptors[self.selected].id.clone();
+        draft.drafts.insert(focus.clone(), self.settings.clone());
+        for (i, d) in self.descriptors.iter().enumerate() {
+            let member = draft.members.contains(&d.id);
+            self.enabled[i] = member && (!self.added[i] || self.enabled[i]);
+            self.added[i] = member;
+            if member && let Some(settings) = draft.drafts.remove(&d.id) {
+                self.saved[i] = settings;
+            }
         }
-        let settings = self.settings.clone();
-        let index = self.selected;
-        self.picker = None;
+        // Keep existing stages in order and append new ones in checkbox order.
+        for (to, id) in draft.members.iter().enumerate() {
+            let from = self.descriptors.iter().position(|d| &d.id == id).unwrap();
+            if from != to {
+                self.shift_processor(from, to);
+            }
+        }
         self.filter = CatalogFilter::All;
-        self.saved[index] = settings;
-        self.added[index] = true;
-        self.enabled[index] = true;
-        // New steps append after all existing members, even when catalog order differs.
-        let to = self
-            .added
-            .iter()
-            .enumerate()
-            .filter(|(i, v)| **v && *i != index)
-            .map(|(i, _)| i)
-            .max()
-            .map_or(0, |last| if index < last { last } else { last + 1 });
-        self.move_selected_to(to);
-        // Restore spatial controls even when appending did not reorder the catalog.
-        self.select(self.selected);
-        self.changed();
+        let selected = draft.members.iter().position(|id| id == &focus)
+            .unwrap_or(draft.members.len().saturating_sub(1));
+        self.select(selected);
         self.list_scroll = 0.0;
     }
     pub(super) fn remove_selected(&mut self) {
@@ -477,7 +485,10 @@ impl Panel {
     pub(super) fn picker_key(&mut self, key: Key) -> bool {
         match key {
             Key::Escape => self.cancel_picker(),
-            Key::Enter => self.add_candidate(),
+            Key::Enter => self.keep_picker(),
+            Key::Space if !self.search_focused() && self.catalog_visible().contains(&self.selected) => {
+                self.toggle_candidate();
+            }
             Key::Up | Key::Down => {
                 let rows = self.catalog_visible();
                 if !rows.is_empty() {
@@ -539,8 +550,8 @@ impl Panel {
         if !hit(l.panel, x, y) {
             return true;
         }
-        if hit(l.add, x, y) || hit(l.browser_add(), x, y) {
-            self.add_candidate();
+        if hit(l.add, x, y) {
+            self.keep_picker();
             return true;
         }
         if let Some((i, _)) = self.editing.as_ref()
@@ -568,8 +579,12 @@ impl Panel {
         }
         if hit(l.list_content(), x, y) {
             for (n, i) in self.catalog_visible().into_iter().enumerate() {
-                if hit(self.catalog_row(n, l.list), x, y) {
+                let row = self.catalog_row(n, l.list);
+                if hit(row, x, y) {
                     self.pick_candidate(i);
+                    if hit(PickerLayout::checkbox(row), x, y) {
+                        self.toggle_candidate();
+                    }
                     return true;
                 }
             }
@@ -720,7 +735,7 @@ impl Panel {
             r.x + 25.0,
             r.y + 32.0,
             22.0,
-            "Add processor",
+            "Render Pipeline",
             hex_color(0xd6d6d6),
             r.w - 80.0,
         );
@@ -836,11 +851,11 @@ impl Panel {
             items.push(Item::FrameIcon { x: row.x + 5., y: row.y + 6.,
                 index: if focused { ROW_SELECTED } else { ROW_IDLE } });
             let name = RectPx { x: row.x + 31., w: row.w - 60., ..row };
-            items.push(Item::Label(label(&self.descriptors[i].name, name, 10., ink, MONO_FONT)
+            items.push(Item::Label(label(&self.descriptors[i].name, name, 11., ink, MONO_FONT)
                 .align(Place::Start, Place::Center)));
-            let check = RectPx { x: row.x + row.w - 21., y: row.y + 7., w: 16., h: 16. };
-            if focused {
-                items.push(Item::FrameIcon { x: check.x, y: check.y, index: CHECKED });
+            let check = PickerLayout::checkbox(row);
+            if p.members.contains(&self.descriptors[i].id) {
+                items.push(Item::FrameIcon { x: check.x, y: check.y, index: if focused { CHECKED } else { CHECKED_IDLE } });
             } else {
                 items.push(Item::Shape(ui_shape(check, hex_color(0x8c938c)).radius(4.)
                     .stroke(1., ink, StrokeAlign::Inside)));
@@ -862,10 +877,7 @@ impl Panel {
             );
         }
         items.push(Item::Clip(None));
-        let enabled = visible.contains(&self.selected) && !self.added[self.selected];
-        let add = l.browser_add();
-        items.push(Item::Shape(ui_shape(add, [0.; 4]).radius(7.).stroke(1., ink, StrokeAlign::Inside)));
-        picker_center(items, add, "+ Add Processor", 10., if enabled { 0x3c3a3a } else { 0x686868 }, MONO_FONT);
+        let enabled = !self.descriptors.is_empty();
         items.push(Item::Shape(ui_shape(l.detail, hex_color(0x121212)).radius(9.)
             .stroke(1., hex_color(0x505050), StrokeAlign::Inside)));
         if visible.contains(&self.selected) {
@@ -1005,11 +1017,7 @@ impl Panel {
                     l.about.w,
                 );
             }
-            let note = if self.added[self.selected] {
-                "Already in your chain. Select its row in the workspace to edit it."
-            } else {
-                "Adds one step to your chain. You can change these settings after adding it."
-            };
+            let note = "Adds one step to your chain. You can change these settings after adding it.";
             let note_y = l.about.y + if status.is_some() { 170.0 } else { 151.0 };
             let note_box = RectPx {
                 y: note_y,
@@ -1038,15 +1046,11 @@ impl Panel {
         interface_center(
             items,
             l.add,
-            if self.added.get(self.selected).copied().unwrap_or(false) {
-                "Already added"
-            } else {
-                "Add Processor"
-            },
+            "Keep",
             13.0,
             if enabled { 0xffffff } else { 0x888888 },
         );
-        interface_center(items, l.cancel, "Cancel", 13.0, 0xd6d6d6);
+        interface_center(items, l.cancel, "Revert", 13.0, 0xd6d6d6);
         let message = if p.message.is_empty() {
             self.status.as_str()
         } else {
@@ -1336,7 +1340,8 @@ mod tests {
         p.pick_candidate(2);
         p.settings["amount"] = json!(0.8);
         p.changed();
-        p.add_candidate();
+        p.toggle_candidate();
+        p.keep_picker();
         assert_eq!(
             p.chain()[0],
             ("example.c".into(), json!({"amount":0.8,"mode":"a"}))
@@ -1360,7 +1365,8 @@ mod tests {
             .position(|d| d.id == "example.a")
             .unwrap();
         p.pick_candidate(i);
-        p.add_candidate();
+        p.toggle_candidate();
+        p.keep_picker();
         assert_eq!(
             p.chain().iter().map(|s| s.0.as_str()).collect::<Vec<_>>(),
             ["example.c", "example.a"]
@@ -1382,8 +1388,6 @@ mod tests {
         p.key(Key::Char('r'));
         assert!(p.dirty.is_none());
         assert!(p.catalog_visible().is_empty());
-        p.key(Key::Enter);
-        assert!(p.modal_open());
         assert!(p.chain().is_empty());
         p.edit_text(crate::text_edit::Edit::SelectAll);
         p.text_input("example");
@@ -1401,11 +1405,12 @@ mod tests {
         p.open_picker();
         let i = p.fields.iter().position(|f| f.key == "amount").unwrap();
         p.editing = Some((i, "not a number".into()));
-        p.add_candidate();
+        p.toggle_candidate();
+        p.keep_picker();
         assert!(p.modal_open());
         assert!(p.chain().is_empty());
         p.editing = Some((i, "0.25".into()));
-        p.add_candidate();
+        p.keep_picker();
         assert!(!p.modal_open());
         assert_eq!(p.chain()[0].1["amount"], json!(0.25));
     }
@@ -1413,13 +1418,15 @@ mod tests {
     fn restoring_a_render_restores_membership_as_well_as_bypass() {
         let mut p = catalog();
         p.open_picker();
-        p.add_candidate();
+        p.toggle_candidate();
+        p.keep_picker();
         p.toggle_enabled(0);
         p.begin_render(0.0, "frame");
         let render = p.rendering;
         p.open_picker();
         p.pick_candidate(1);
-        p.add_candidate();
+        p.toggle_candidate();
+        p.keep_picker();
         assert_eq!(p.visible().len(), 2);
         p.open_render(render);
         assert_eq!(p.visible().len(), 1);
@@ -1449,7 +1456,7 @@ mod tests {
             assert!(
                 items
                     .iter()
-                    .any(|i| matches!(i,Item::Label(t) if t.string=="Add Processor"))
+                    .any(|i| matches!(i,Item::Label(t) if t.string=="Render Pipeline"))
             );
         }
     }
@@ -1479,7 +1486,7 @@ mod tests {
     }
 
     #[test]
-    fn starred_filter_and_list_add_use_the_current_candidate() {
+    fn checked_rows_survive_filtering_and_commit_in_checkbox_order() {
         let mut p = catalog();
         let vp = (1280., 800.);
         p.open_picker();
@@ -1494,12 +1501,26 @@ mod tests {
         assert!(p.chain().is_empty());
         p.picker_click(star.x + 5., star.y + 5., vp);
         assert!(p.catalog_visible().is_empty());
-        let add = layout.browser_add();
-        p.picker_click(add.x + 5., add.y + 5., vp);
-        assert!(p.modal_open());
         p.set_filter(CatalogFilter::All);
-        p.picker_click(add.x + 5., add.y + 5., vp);
-        assert_eq!(p.chain()[0].0, "example.c");
+        for i in [2, 0] {
+            let checkbox = PickerLayout::checkbox(p.catalog_row(i, layout.list));
+            p.picker_click(checkbox.x + 5., checkbox.y + 5., vp);
+        }
+        p.set_filter(CatalogFilter::Starred);
+        assert!(p.chain().is_empty());
+        p.picker_click(layout.add.x + 5., layout.add.y + 5., vp);
+        assert_eq!(p.chain().iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["example.c", "example.a"]);
+        p.open_picker();
+        p.pick_candidate(0);
+        p.toggle_candidate();
+        p.cancel_picker();
+        assert_eq!(p.chain().len(), 2);
+        p.open_picker();
+        p.pick_candidate(0);
+        p.toggle_candidate();
+        p.keep_picker();
+        assert_eq!(p.chain()[0].0, "example.a");
+        assert_eq!(p.chain().len(), 1);
     }
 
     #[test]

@@ -9440,6 +9440,8 @@ mod tests {
         app.set_processors(registry);
         app.activate(Action::Tool(WorkspacePage::Process));
         app.open_processor_picker();
+        app.key(Key::Tab); // move focus from search to the processor list
+        app.key(Key::Space); // check the processor
         app.key(Key::Enter);
         let frame = app.tick(0., (1280.,800.), 1.);
         let warnings: Vec<_> = frame.items.iter().filter_map(|item| match item {
