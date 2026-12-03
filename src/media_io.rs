@@ -908,6 +908,14 @@ fn pending(dest: &Path) -> Result<Pending> {
         .open(&p)?;
     Ok(Pending(p))
 }
+/// Legacy editor encoders may replace their output. Stage a recovered export
+/// beside its chosen target and publish exclusively, including on network volumes.
+pub(crate) fn write_new_export(dest: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let staged = ExportOutput::new(dest)?;
+    write(&staged.0)?;
+    staged.publish(dest, None)
+}
+
 /// Export bytes survive cancellation, errors, unwinding and process termination.
 /// Only a successfully published export removes its working file.
 struct ExportOutput(PathBuf);
@@ -2005,6 +2013,14 @@ pub(crate) fn copy_source_file(path: &Path) -> Result<PathBuf> {
     copy_sibling(path, "copy")
 }
 
+pub(crate) fn next_render_path(path: &Path) -> Result<PathBuf> {
+    for n in 1u64.. {
+        let dest = sibling_path(path, "render", n)?;
+        if !dest.try_exists()? { return Ok(dest); }
+    }
+    unreachable!()
+}
+
 fn sibling_path(path: &Path, suffix: &str, n: u64) -> Result<PathBuf> {
     let mut name = path.file_stem().context("source has no filename")?.to_os_string();
     name.push(".");
@@ -2043,16 +2059,30 @@ fn copy_sibling(path: &Path, suffix: &str) -> Result<PathBuf> {
 
 /// Snapshot the focused timeline. A split at an existing keyframe has no
 /// on-disk effect. Preserve the entire container whenever that is possible.
+#[cfg(test)]
 pub(crate) fn render_timeline_file(path: &Path, keeps: Vec<(f64, f64)>,
     chapters: Option<Vec<crate::cut::Chapter>>, trimmed: bool) -> Result<PathBuf> {
+    render_timeline_to(path, keeps, chapters, trimmed, None, None)
+}
+
+pub(crate) fn render_timeline_to(path: &Path, keeps: Vec<(f64, f64)>,
+    chapters: Option<Vec<crate::cut::Chapter>>, trimmed: bool, target: Option<&Path>, record: Option<&crate::encode_recovery::Record>) -> Result<PathBuf> {
+    let copy = || -> Result<PathBuf> {
+        let Some(dest) = target else { return copy_sibling(path, "render"); };
+        write_new_export(dest, |stage| {
+            std::fs::copy(path, stage)?;
+            Ok(())
+        })?;
+        Ok(dest.to_owned())
+    };
     validate_ranges(&keeps)?;
     let only_splits = !trimmed && chapters.is_none();
     if only_splits && keeps.len() == 1 {
-        return copy_sibling(path, "render");
+        return copy();
     }
     let input = Input::open(path)?;
     if only_splits && trim_regions(&input, &keeps)?.is_empty() {
-        return copy_sibling(path, "render");
+        return copy();
     }
     ensure!(input.tracks.iter().filter(|t| t.kind == Kind::Video).count() == 1,
         "Timeline Render cannot preserve additional video tracks in an edited file");
@@ -2077,9 +2107,13 @@ pub(crate) fn render_timeline_file(path: &Path, keeps: Vec<(f64, f64)>,
             .map(|timeline| timeline.chapters).unwrap_or_default(),
     };
     let chapters = crate::cut::output_chapters(&chapters, &keeps);
-    let work = ExportOutput::new(path)?;
+    let work = ExportOutput::new(target.unwrap_or(path))?;
     let staged = Pending(work.0);
-    export_input(input, path, &staged.0, &keeps, false, &chapters, None, &AtomicBool::new(false), &|| {})?;
+    export_input(input, path, &staged.0, &keeps, false, &chapters, None, &AtomicBool::new(false), &|| {}, record)?;
+    if let Some(dest) = target {
+        publish_by_rename(&staged.0, dest)?;
+        return Ok(dest.to_owned());
+    }
     for n in 1u64.. {
         let dest = sibling_path(path, "render", n)?;
         match publish_by_rename(&staged.0, &dest) {
@@ -2111,7 +2145,7 @@ pub(crate) fn export_with_cancel(
     crop: Option<(u32, u32, u32, u32)>,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    export_with_checkpoint(path, dest, keeps, copy, chapters, crop, cancel, &|| {})
+    export_with_checkpoint(path, dest, keeps, copy, chapters, crop, cancel, &|| {}, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2124,14 +2158,15 @@ pub(crate) fn export_with_checkpoint(
     crop: Option<(u32, u32, u32, u32)>,
     cancel: &AtomicBool,
     checkpoint: &impl Fn(),
+    record: Option<&crate::encode_recovery::Record>,
 ) -> Result<()> {
-    export_input(Input::open(path)?, path, dest, keeps, copy, chapters, crop, cancel, checkpoint)
+    export_input(Input::open(path)?, path, dest, keeps, copy, chapters, crop, cancel, checkpoint, record)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn export_input(input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], copy: bool,
     chapters: &[ExportChapter], crop: Option<(u32, u32, u32, u32)>, cancel: &AtomicBool,
-    checkpoint: &impl Fn()) -> Result<()> {
+    checkpoint: &impl Fn(), record: Option<&crate::encode_recovery::Record>) -> Result<()> {
     let check = || {
         checkpoint();
         cancelled(cancel)
@@ -2168,13 +2203,19 @@ fn export_input(input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], co
             .filter(|p| p.projection_type == 0 && p.yaw == 0. && p.pitch == 0.).map(|p| p.roll)
     } else { None };
     let meta = source_meta(&input, path);
+    if mkv && let Some(movie) = record.and_then(|r| r.finished_movie(path)) {
+        check()?;
+        remux_mkv(&movie, dest, chapters, &meta, &subs, source_rotation)?;
+        ExportOutput(movie).published();
+        return Ok(());
+    }
     // Pixel edits always encode every kept frame. Exact trims without pixel
     // edits repair only intersected GOPs, then use the existing lossless muxer.
     // Unsupported smart-encoding formats fail explicitly; never silently fall
     // back to a full transcode.
     let repaired = if !copy && crop.is_none() {
         let regions = trim_regions(&input, keeps)?;
-        if regions.is_empty() { None } else { Some(Pending(smart_work(path, &regions, cancel, false)?)) }
+        if regions.is_empty() { None } else { Some(Pending(smart_work(path, &regions, cancel, false, None)?)) }
     } else { None };
     let input = if let Some(work) = &repaired { Input::open(&work.0)? } else { input };
     let copy = crop.is_none();
@@ -2199,6 +2240,9 @@ fn export_input(input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], co
     }
     let tags: &[(String, String)] = if mp4_brand(dest) { &meta.mp4 } else { &[] };
     finish_mp4(&temp.0, chapters, !mkv, tags, native)?;
+    if mkv && let Some(record) = record && let Err(error) = record.mark_movie(path, &temp.0) {
+        log::warn!("Could not save remux checkpoint: {error:#}");
+    }
     check()?;
     if mkv
     {
@@ -2753,18 +2797,31 @@ fn mp4_brand(dest: &Path) -> bool {
 const ROLL: [f64; 4] = [0., -90., 180., 90.];
 
 /// Copy untouched coded pictures; validate before publishing.
+#[cfg(test)]
 pub(crate) fn smart(
     path: &Path,
     regions: &[crate::smart::Region],
     cancel: &AtomicBool,
 ) -> Result<std::path::PathBuf> {
-    smart_work(path, regions, cancel, true)
+    smart_work(path, regions, cancel, true, None)
+}
+
+pub(crate) fn repair_destination(path: &Path) -> Result<PathBuf> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let stem = stem
+        .rsplit_once(".encoded-")
+        .filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit()))
+        .map_or(stem.as_ref(), |(s, _)| s);
+    Ok(path.with_file_name(format!("{stem}.encoded-{stamp}.mp4")))
 }
 
 // Final exports read subtitles from the original container. The intermediate
 // MP4 only needs video and audio, including when the source has ASS or PGS.
-fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: &AtomicBool,
-    carry_subtitles: bool) -> Result<PathBuf> {
+pub(crate) fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: &AtomicBool,
+    carry_subtitles: bool, target: Option<&Path>) -> Result<PathBuf> {
     cancelled(cancel)?;
     ensure!(!regions.is_empty(), "No GOPs need encoding");
     let input = Input::open(path)?;
@@ -2839,15 +2896,7 @@ fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: &AtomicBool
             );
         }
     }
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_nanos();
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let stem = stem
-        .rsplit_once(".encoded-")
-        .filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit()))
-        .map_or(stem.as_ref(), |(s, _)| s);
-    let dest = path.with_file_name(format!("{stem}.encoded-{stamp}.mp4"));
+    let dest = match target { Some(path) => path.to_owned(), None => repair_destination(path)? };
     let temp = pending(&dest)?;
     let mut mux = new_mux(&source_meta(&input, path), &temp.0, &dest)?;
     let scale = match &input.container {
@@ -3074,7 +3123,7 @@ fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: &AtomicBool
     );
     inspect(&temp.0, cancel, |_| true)?;
     cancelled(cancel)?;
-    std::fs::rename(&temp.0, &dest)?;
+    publish_by_rename(&temp.0, &dest)?;
     Ok(dest)
 }
 

@@ -14,7 +14,7 @@ pub struct SpatialInputDescriptor {
     pub kind: SpatialInputKind,
     pub required: bool,
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct SpatialBinding {
     /// Display-oriented dimensions in which the editor authored these values.
     pub dimensions: [usize; 2],

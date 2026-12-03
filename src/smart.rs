@@ -1,11 +1,13 @@
 //! Selective H.264 GOP rendering. Originals are never overwritten. A verified
 //! working file is published only after all requested regions succeed.
+#[cfg(test)]
 use std::{path::{Path, PathBuf}, sync::atomic::AtomicBool};
 #[cfg(test)]
 use std::{process::{Command, Stdio}, sync::atomic::Ordering, time::{Duration, Instant}};
 #[cfg(test)]
 use anyhow::ensure;
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Region { pub start: f64, pub encode_start: f64, pub end: f64, pub boundaries: Vec<f64> }
 #[cfg(test)]
 struct Work(PathBuf);
@@ -48,6 +50,7 @@ fn frames(v: &serde_json::Value) -> Vec<f64> {
     pts.sort_by(f64::total_cmp); pts
 }
 
+#[cfg(test)]
 pub fn encode(source: &Path, regions: &[Region], cancel: &AtomicBool) -> anyhow::Result<PathBuf> {
     crate::media_io::smart(source, regions, cancel)
 }

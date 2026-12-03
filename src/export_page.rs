@@ -1,5 +1,6 @@
 //! Minimal export workspace. Workers publish a bounded latest-frame mailbox; no GUI waits for rendering.
 use crate::app::PageViewport;
+use crate::encode_recovery::{Recipe, Record, Export, Operation};
 use crate::canvas::{BarAction, BarPosition, CanvasVideo, Canvas, ButtonBar, PreviewButton, PreviewTransport, TimelineAttachment};
 use crate::{
     app::{Key, hex_color},
@@ -32,7 +33,7 @@ impl Rendered {
         !self.pixels.is_empty()
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Container {
     Mp4,
     Mov,
@@ -135,6 +136,8 @@ fn render_line(done: f64, count: u64, frame_duration: Option<f64>, duration: f64
 }
 #[derive(Default)]
 struct PauseGate {
+    /// Native editor repairs can be held in the queue but have no live pause callback.
+    queued_only: bool,
     paused_at: Mutex<Option<Instant>>,
     resumed: Condvar,
 }
@@ -606,9 +609,26 @@ impl Page {
             self.status = "An export is already writing this filename.".into();
             return;
         }
+        let export = Export {
+            keeps, chapters: self.chapters.clone(), inputs: self.inputs.clone(), chain,
+            container: self.container, prores: self.prores, lossless: self.lossless,
+            bitrate_mbps: self.bitrate_mbps, crop: self.crop,
+        };
+        let result = Recipe::new(&info.path, &dest, Operation::Export(export))
+            .and_then(|recipe| self.enqueue(info, recipe, registry, None));
+        if let Err(error) = result { self.status = format!("Could not queue export: {error:#}"); }
+    }
+
+    pub(crate) fn enqueue(&mut self, info: VideoInfo, recipe: Recipe,
+        registry: Arc<Mutex<Registry>>, previous: Option<&Record>) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.history.iter().chain(std::iter::once(&*self))
+            .any(|page| page.busy() && page.record.as_ref() == Some(&recipe.dest)), "Output is already queued");
+        let record = Record::save(&recipe, previous)?;
+        let recovered = previous.is_some();
+        let Recipe { dest, operation, .. } = recipe;
         self.archive();
         self.record = Some(dest.clone());
-        self.export_lossless = self.lossless && self.container != Container::Webp;
+        self.export_lossless = matches!(&operation, Operation::Export(e) if e.lossless && e.container != Container::Webp);
         self.preview_source = Some(info.path.clone());
         self.frames.clear();
         self.held = None;
@@ -619,7 +639,10 @@ impl Page {
         self.path = None;
         self.following = true;
         self.original = false;
-        self.duration = keeps.iter().map(|(a, b)| b - a).sum();
+        self.duration = match &operation {
+            Operation::Export(e) => e.keeps.iter().map(|(a,b)| b-a).sum(),
+            _ => info.duration,
+        };
         // The source's rate until the output's first frame says otherwise: the
         // total bar sizes an in-flight call's frames by it, and 30 fps read a
         // 24 fps clip's first batch a fifth short.
@@ -646,22 +669,32 @@ impl Page {
             })
         };
         let stop = cancel.clone();
-        let inputs = self.inputs.clone();
-        let chapters = self.chapters.clone();
-        let prores = self.prores && self.container != Container::Webp;
-        let bitrate_kbps = self.bitrate_mbps * 1000;
         let lossless = self.export_lossless;
-        let crop = self.crop;
         let active = Arc::new(Mutex::new(Vec::new()));
         let worker_active = active.clone();
         let copy_cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_copy_cancel = copy_cancel.clone();
-        let pause = Arc::new(PauseGate::default());
+        let pause = Arc::new(PauseGate { queued_only: !matches!(operation, Operation::Export(_)), ..Default::default() });
         let worker_pause = pause.clone();
         let launch: Box<dyn FnOnce() + Send> = Box::new(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 worker_pause.wait();
                 stop.check().map_err(|e| e.to_string())?;
+                let export = match operation {
+                    Operation::Export(export) => export,
+                    native => {
+                        match native {
+                            Operation::Crop { .. } | Operation::Cut { .. } =>
+                                crate::media_io::write_new_export(&dest, |stage| native.run_native(&info.path, stage, &worker_copy_cancel, record.as_ref())),
+                            _ => native.run_native(&info.path, &dest, &worker_copy_cancel, record.as_ref()),
+                        }
+                            .map_err(|e| format!("{e:#}"))?;
+                        return Ok(dest);
+                    }
+                };
+                let Export { keeps, chapters, inputs, chain, container, prores, bitrate_mbps, crop, .. } = export;
+                let prores = prores && container != Container::Webp;
+                let bitrate_kbps = bitrate_mbps * 1000;
                 let chapters = match chapters {
                     Some(list) => list,
                     None => crate::media_metadata::timeline(&info.path)?
@@ -671,8 +704,8 @@ impl Page {
                 let chapters = crate::cut::output_chapters(&chapters, &keeps);
                 if lossless {
                     stop.check().map_err(|e| e.to_string())?;
-                    crate::media_io::export_with_checkpoint(&info.path, &dest, &keeps, true, &chapters, None,
-                        &worker_copy_cancel, &|| worker_pause.wait())
+                    crate::media_io::write_new_export(&dest, |stage| crate::media_io::export_with_checkpoint(&info.path, stage, &keeps, true, &chapters, None,
+                        &worker_copy_cancel, &|| worker_pause.wait(), record.as_ref()))
                         .map_err(|e| e.to_string())?;
                     return Ok(dest);
                 }
@@ -708,6 +741,9 @@ impl Page {
                 Ok(dest)
             }))
             .unwrap_or_else(|_| Err("Export worker panicked".into()));
+            if (result.is_ok() || (!recovered && stop.check().is_ok())) && let Some(record) = record {
+                record.remove();
+            }
             let _ = tx.send(result);
         });
         self.job = Some(Job {
@@ -721,6 +757,7 @@ impl Page {
             active,
             copy_cancel,
         });
+        Ok(())
     }
     pub fn poll(&mut self, uploads: &mut Vec<Upload>, slot: usize) {
         let running = std::iter::once(&*self).chain(self.history.iter())
@@ -1020,7 +1057,7 @@ impl Page {
             w: 130.,
             h: if card.h < 110. { 30. } else { 38. },
         };
-        if self.busy() {
+        if self.job.as_ref().is_some_and(|j| j.launch.is_some() || !j.pause.queued_only) {
             let (label, action) = if self.paused_at().is_some() {
                 ("Resume", Action::Resume)
             } else {

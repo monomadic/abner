@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-04 — Recover interrupted encodes
+
+Abner saves queued and running exports, crop encodes, timeline renders and GOP repairs before work starts. On launch, each interrupted job can be recovered, deferred or discarded. A missing source can be located again, and an unavailable or occupied output can be redirected. Matroska cut and packet-copy jobs can resume the final remux when the completed intermediate movie and source still match their checkpoint. Other jobs restart with their original settings.
+
 ## 2026-12-02 — Timeline Render and fullscreen footer
 
 Timeline Render writes a numbered sibling and focuses it in Sources. It keeps the

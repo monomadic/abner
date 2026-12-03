@@ -14,6 +14,7 @@ use crate::cut::{Cut, Snap};
 use crate::player::Player;
 use crate::mask::{self, Corner, Crop, Edge, Mask};
 use crate::probe::VideoInfo;
+use crate::encode_recovery::{Operation, Recipe};
 use crate::recent;
 use crate::render::{
     Align, FrameDesc, Item, RectItem, RectPx, TextBg, TextItem, ThumbUpload, Upload, VAlign,
@@ -1559,12 +1560,16 @@ impl App {
         let (_, _, w, h) = mask::even_rect(rect);
         let source = self.videos[self.active].info.path.clone();
         let dest = mask::crop_video_path(&source);
+        let job = match Recipe::new(&source, &dest, Operation::Crop { rect }).and_then(Recipe::prepare) {
+            Ok(job) => job,
+            Err(error) => { self.mask_status = format!("Could not save encode: {error:#}"); return; }
+        };
         let (sender, receiver) = std::sync::mpsc::channel();
         self.crop_export = Some(receiver);
         self.mask_status = format!("Exporting {} ({w}×{h})…", name_of(&dest));
         std::thread::spawn(move || {
-            let result = mask::export_prores(&source, &dest, rect)
-                .map(|()| format!("{} ({w}×{h} ProRes Proxy)", name_of(&dest)))
+            let result = job.run(&Default::default())
+                .map(|_| format!("{} ({w}×{h} ProRes Proxy)", name_of(&dest)))
                 .map_err(|e| e.to_string());
             let _ = sender.send(result);
         });
@@ -2118,17 +2123,23 @@ impl App {
             self.notify("Use Export to render crop edits".into());
             return;
         }
-        let render = timeline.map(|cut| {
+        let render = if let Some(cut) = timeline {
             let keeps = cut.segments().into_iter().filter(|s| !s.cut).map(|s| (s.start, s.end)).collect();
             let chapters = cut.chapters_edited.then(|| cut.chapters.clone());
-            (keeps, chapters, !cut.cuts().is_empty())
-        });
+            let op = Operation::Timeline { keeps, chapters, trimmed: !cut.cuts().is_empty() };
+            let job = crate::media_io::next_render_path(&path)
+                .and_then(|dest| Recipe::new(&path, &dest, op)).and_then(Recipe::prepare);
+            match job {
+                Ok(job) => Some(job),
+                Err(error) => { self.notify(format!("Could not save encode: {error:#}")); return; }
+            }
+        } else { None };
         let (tx, rx) = std::sync::mpsc::channel();
         self.source_copy = Some(rx);
         self.notify(if render.is_some() { "Rendering timeline…" } else { "Copying source…" }.into());
         std::thread::spawn(move || {
             let result = match render {
-                Some((keeps, chapters, trimmed)) => crate::media_io::render_timeline_file(&path, keeps, chapters, trimmed).map(Cmd::OpenExportAsSource),
+                Some(job) => job.run(&Default::default()).map(Cmd::OpenExportAsSource),
                 None => crate::media_io::copy_source_file(&path).map(Cmd::OpenCopiedSource),
             }.map_err(|error| format!("{error:#}"));
             let _ = tx.send(result);
@@ -2172,6 +2183,12 @@ impl App {
         // The preview's kept sessions would hold a second copy of each model.
         self.processors.release_sessions();
         self.export_page.start(info, keeps, registry, chain);
+    }
+
+    pub(crate) fn recover_encode(&mut self, info: VideoInfo, recipe: crate::encode_recovery::Recipe,
+        previous: &crate::encode_recovery::Record) -> anyhow::Result<()> {
+        let (registry, _) = self.processors.export_setup();
+        self.export_page.enqueue(info, recipe, registry, Some(previous))
     }
 
     fn export_action(&mut self, action: crate::export_page::Action) {

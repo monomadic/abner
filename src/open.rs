@@ -238,20 +238,28 @@ pub struct Opened {
 pub use imp::{paste_text, choose_files, copy_file, copy_pathname, copy_text, copy_png, drain, install, reveal, sync_menus, take_menu_requests, take_view_request};
 
 pub(crate) fn export_destination(name: &str, directory: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    destination_panel(name, directory, false)
+}
+
+pub(crate) fn recovery_destination(name: &str, directory: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    destination_panel(name, directory, true)
+}
+
+fn destination_panel(name: &str, directory: Option<&std::path::Path>, recovery: bool) -> Option<std::path::PathBuf> {
     let directory = directory.filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| std::path::Path::new("."));
     #[cfg(target_os="macos")]
     unsafe {
-        unsafe extern "C" { fn ab_export_destination(name:*const std::ffi::c_char, directory:*const std::ffi::c_char)->*mut std::ffi::c_char; fn ab_free_text(text:*mut std::ffi::c_char); }
+        unsafe extern "C" { fn ab_export_destination(name:*const std::ffi::c_char, directory:*const std::ffi::c_char, recovery:bool)->*mut std::ffi::c_char; fn ab_free_text(text:*mut std::ffi::c_char); }
         let name=std::ffi::CString::new(name).ok()?;
         let directory = std::ffi::CString::new(directory.as_os_str().as_encoded_bytes()).ok()?;
-        let path=ab_export_destination(name.as_ptr(), directory.as_ptr());
+        let path=ab_export_destination(name.as_ptr(), directory.as_ptr(), recovery);
         if path.is_null(){return None;}
         let value=std::path::PathBuf::from(std::ffi::CStr::from_ptr(path).to_string_lossy().into_owned());
         ab_free_text(path);Some(value)
     }
     #[cfg(not(target_os="macos"))]
-    { Some(directory.join(name)) }
+    { (!recovery).then(|| directory.join(name)) }
 }
 
 #[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
@@ -353,4 +361,42 @@ mod finder_tests {
         launcher.reuse_window = true;
         assert_eq!(launcher.command(&paths).get_args().next().unwrap(), "--reuse-window");
     }
+}
+
+pub(crate) enum RecoveryChoice { Restart, ChooseOutput, Later, Discard }
+
+pub(crate) fn recover_encode(source: &std::path::Path, dest: &std::path::Path, resume: bool) -> RecoveryChoice {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        unsafe extern "C" { fn ab_recover_encode(detail: *const std::ffi::c_char, resume: bool) -> i32; }
+        let action = if resume { "Finish writing the container using the completed intermediate movie." } else { "Restart from the beginning with the saved settings." };
+        let detail = format!("Source: {}\nOutput: {}\n\n{action} Choose Later to keep this job for another launch.", source.display(), dest.display());
+        if let Ok(detail) = std::ffi::CString::new(detail) {
+            return match ab_recover_encode(detail.as_ptr(), resume) {
+                0 => RecoveryChoice::Restart, 1 => RecoveryChoice::ChooseOutput,
+                3 => RecoveryChoice::Discard, _ => RecoveryChoice::Later,
+            };
+        }
+    }
+    let _ = (source, dest, resume);
+    RecoveryChoice::Later
+}
+
+pub(crate) fn locate_encode_source(missing: &std::path::Path) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use std::os::unix::ffi::OsStrExt;
+        unsafe extern "C" {
+            fn ab_locate_encode_source(missing: *const std::ffi::c_char) -> *mut std::ffi::c_char;
+            fn ab_free_text(text: *mut std::ffi::c_char);
+        }
+        let missing = std::ffi::CString::new(missing.to_string_lossy().as_bytes()).ok()?;
+        let path = ab_locate_encode_source(missing.as_ptr());
+        if path.is_null() { return None; }
+        let value = std::ffi::OsStr::from_bytes(std::ffi::CStr::from_ptr(path).to_bytes()).into();
+        ab_free_text(path);
+        Some(value)
+    }
+    #[cfg(not(target_os = "macos"))]
+    { let _ = missing; None }
 }

@@ -980,8 +980,16 @@ impl Cut {
         if regions.is_empty() { self.status = "No split GOPs need encoding".into(); return; }
         self.status = format!("Encoding {} GOPs…", regions.len());
         let path = self.path.clone(); let cancel = self.cancel.clone();
+        let job = crate::media_io::repair_destination(&path)
+            .and_then(|dest| crate::encode_recovery::Recipe::new(&path, &dest,
+                crate::encode_recovery::Operation::Repair { regions }))
+            .and_then(crate::encode_recovery::Recipe::prepare);
+        let job = match job {
+            Ok(job) => job,
+            Err(error) => { self.status = format!("Could not save encode: {error:#}"); return; }
+        };
         let (tx, rx) = channel(); self.encode = Some(rx);
-        std::thread::spawn(move || { let _ = tx.send(crate::smart::encode(&path, &regions, &cancel).map_err(|e| e.to_string())); });
+        std::thread::spawn(move || { let _ = tx.send(job.run(&cancel).map_err(|e| e.to_string())); });
     }
 
     // ---- export ----
@@ -1010,13 +1018,20 @@ impl Cut {
         let chapters = self.chapters.clone();
         let name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned();
         self.status = format!("Exporting {name}…");
+        let segments = keeps.len();
+        let op = crate::encode_recovery::Operation::Cut { keeps, snap, chapters };
+        let job = match crate::encode_recovery::Recipe::new(&source, &dest, op)
+            .and_then(crate::encode_recovery::Recipe::prepare) {
+            Ok(job) => job,
+            Err(error) => { self.status = format!("Could not save encode: {error:#}"); return; }
+        };
         let (tx, rx) = channel();
         self.export = Some(rx);
         std::thread::spawn(move || {
             let how = if snap == Snap::Keyframe { "stream copy" } else { "partial GOPs encoded; remaining video copied" };
             let _ = tx.send(
-                export(&source, &dest, &keeps, snap, &chapters)
-                    .map(|()| format!("{name} ({} segments, {how})", keeps.len()))
+                job.run(&Default::default())
+                    .map(|_| format!("{name} ({segments} segments, {how})"))
                     .map_err(|e| e.to_string()),
             );
         });
@@ -1318,6 +1333,7 @@ fn ffmetadata(chapters: &[crate::media_io::ExportChapter]) -> String {
 
 /// Native Filmcraft export. Keyframe mode copies coded packets; frame mode repairs
 /// boundary GOPs as H.264 and copies audio. Publish only a completed temporary.
+#[cfg(test)]
 pub fn export(source: &Path, dest: &Path, keeps: &[(f64, f64)], snap: Snap, chapters: &[Chapter]) -> anyhow::Result<()> {
     crate::media_io::export(source, dest, keeps, snap == Snap::Keyframe, &output_chapters(chapters, keeps), None)
 }
