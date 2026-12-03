@@ -616,7 +616,7 @@ Counts, scroll bounds, clicks, deletion and keyboard cycling share that filter.
 rate; it cannot switch source files. `viewing_frames` resolves selected pixels in
 the active cache or stash, so earlier spatial inputs remain reviewable during a
 new job. Output at overlapping timestamps keeps separate render IDs within the
-shared cache budget. Fully evicted renders leave the list (`prune_renders`).
+shared cache budget. Completed snapshots persist in the per-source disk cache (`processor_gui/preview_disk.rs`). Reopening a clip restores the thumbnails, and selecting a row loads its retained output pixels. `prune_renders` keeps disk-backed rows after RAM eviction.
 Changing settings clears the review selection but does not cancel running work.
 A job keeps its input snapshot and publishes under `render_key`. Another Render
 press preempts it and queues it to restart; Cancel, deletion or abandoning the

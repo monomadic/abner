@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-03 — Persistent processor preview history
+
+Reopening a source restores its completed frame and segment renders in the Process pane. Each snapshot keeps its thumbnail, timestamps, processed pixels, chain and settings. Deleting a render also removes the saved copy. On macOS the files live under `~/Library/Caches/abner/processor-previews/v1`; each source retains up to 24 renders within its preview cache budget.
+
 ## 2026-12-03 — Add processor dialog
 
 The catalog uses compact selectable rows beside a card with the processor’s settings, category tags and metadata. Stars are saved per processor and the Starred chip filters the catalog. Both Add Processor buttons commit the current draft to the chain.

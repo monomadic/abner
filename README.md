@@ -387,12 +387,16 @@ including previews made before spatial inputs changed. New output at the same ti
 keeps separate render identities, and job completion does not take over another
 selected preview. A running row can show frames already received.
 
-The shared `processors.preview_cache_mb` budget (1024 MB by default) bounds the
-paired before/after preview images across sources and configurations; it excludes
-model/session memory. A render disappears once all its frames are evicted, unless
-it is still running or queued. Previews are session-local memory, not saved media
-files. Changing settings or inputs switches the active cache; it does not cancel
-an in-flight job. A new render takes priority and queues the interrupted job to
+Completed renders reappear when you reopen the same source in Process. Abner
+loads their thumbnails first and reads the saved pixels when you select a row.
+Deleting a row also deletes its saved render. Moving or modifying the source
+starts a new history. On macOS the cache lives under
+`~/Library/Caches/abner/processor-previews/v1`.
+
+`processors.preview_cache_mb` (1024 MB by default) limits processed pixels in
+memory across sources and sets the disk budget for each source. Abner retains
+up to 24 completed renders per source, keeping the newest even when its thumbnail
+and metadata take it just over budget. A new render takes priority and queues the interrupted job to
 restart afterward. Cancel explicitly stops the current render; leaving Process
 does not stop it.
 
