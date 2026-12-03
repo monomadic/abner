@@ -55,6 +55,8 @@ brush_size = 64.0
 # section and retained across the timeline (only the output is kept: the source
 # side is the player's own frame). A 2× output of 1080p is ~33 MB a frame, of 4K
 # ~133 MB. It excludes the plugin's own model and session memory.
+# The same budget limits saved preview history per source. The newest render
+# is always kept, including its thumbnail and settings.
 preview_cache_mb = 1024
 
 [keys]

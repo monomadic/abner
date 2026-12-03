@@ -1,6 +1,7 @@
 //! Runtime-schema controls and cancellable, bounded display previews.
 //! No processor identity or implementation belongs in this module.
 mod picker;
+mod preview_disk;
 use crate::app::PageViewport;
 use picker::Picker;
 use crate::canvas::{BarAction, BarPosition, CanvasVideo, Canvas, ButtonBar, PreviewButton, PreviewTransport, TimelineAttachment};
@@ -179,10 +180,14 @@ const RENDER_ROW: f32 = 44.0;
 const RENDER_PITCH: f32 = 48.0;
 /// One Render press, kept in the renders pane: where it was made and the
 /// whole chain as it stood, so a click puts the page back there. Its frames
-/// stay in the preview cache, tagged with `id`; a render whose frames have
-/// all been evicted leaves the list, unless it is running or
-/// waiting in the queue.
+/// are tagged with `id` in RAM. Completed snapshots can also be opened from disk.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Render {
+    #[serde(skip)]
+    archive: Option<std::path::PathBuf>,
+    #[serde(skip)]
+    archived_frames: usize,
+    #[serde(skip)]
     id: u64,
     /// The first rendered frame's time (the playhead until one arrives).
     time: f64,
@@ -192,13 +197,17 @@ struct Render {
     stages: Vec<(String, bool, Value)>,
     focus: String,
     /// The source it was rendered from (`Panel::input_owner`).
+    #[serde(skip)]
     owner: usize,
     /// The enabled stages' names, and what was asked for ("5 frames").
     chain: String,
-    what: &'static str,
+    what: String,
     /// Its cell among the atlas's `RENDER_THUMBS`, and whether it is filled.
+    #[serde(skip)]
     slot: usize,
+    #[serde(skip)]
     thumbed: bool,
+    #[serde(skip)]
     frames: usize,
     elapsed: Option<Duration>,
 }
@@ -511,7 +520,7 @@ struct Job {
     status: String,
 }
 struct Mailbox {
-    pending: Option<Request>,
+    pending: Option<(Request, Option<Render>)>,
     stop: bool,
     /// Drop the sessions kept from the last render (`Worker::release`).
     release: bool,
@@ -640,6 +649,7 @@ impl StageFeedback {
 enum Event {
     Frame(u64, Preview),
     Progress(u64, usize, usize),
+    Archived(u64, preview_disk::Writer),
     Done(u64, Result<(), String>),
 }
 fn stage_status(name: &str, progress: &Progress) -> String {
@@ -769,9 +779,11 @@ impl Session for ReportingSession {
         self.inner.progress()
     }
 }
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Preview {
     /// The processed picture. The original is not kept: the Source view
     /// shows the display player's own frame (audit P6).
+    #[serde(skip)]
     after: Rgba,
     /// Its pixels or size differ from the original it was paired with.
     changed: bool,
@@ -787,6 +799,7 @@ struct Preview {
     source_pts: f64,
     elapsed: f64,
     /// The `Render` it belongs to; the panel stamps it on arrival.
+    #[serde(skip)]
     render: u64,
 }
 impl Worker {
@@ -812,7 +825,7 @@ impl Worker {
             // the thread that made them, so this is the worker's own).
             let mut kept = Kept::default();
             loop {
-                let request = {
+                let (request, archive) = {
                     let (lock, cv) = &*shared;
                     let mut m = lock.lock().unwrap();
                     while m.pending.is_none() && !m.stop && !m.release {
@@ -827,6 +840,7 @@ impl Worker {
                     let Some(request) = m.pending.take() else { continue };
                     request
                 };
+                kept.writer = archive.and_then(|r| preview_disk::warn(preview_disk::Writer::new(r)));
                 let generation = request.generation;
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     render_with(&*registry, &request, &tx, Some(&active_worker), Some(&live_worker), &mut kept)
@@ -835,6 +849,12 @@ impl Worker {
                     kept.clear();
                     Err("Processor panicked; preview stopped".into())
                 });
+                if let Some(mut writer) = kept.writer.take()
+                    && result.is_ok() && request.cancel.check().is_ok()
+                    && preview_disk::warn(writer.finish()).is_some()
+                {
+                    let _ = tx.send(Event::Archived(generation, writer));
+                }
                 active_worker.lock().unwrap().clear();
                 if tx.send(Event::Done(generation, result)).is_err() {
                     break;
@@ -860,9 +880,9 @@ impl Worker {
         lock.lock().unwrap().release = true;
         cv.notify_one();
     }
-    fn submit(&self, request: Request) {
+    fn submit(&self, request: Request, archive: Option<Render>) {
         let (lock, cv) = &*self.mailbox;
-        lock.lock().unwrap().pending = Some(request);
+        lock.lock().unwrap().pending = Some((request, archive));
         cv.notify_one();
     }
 }
@@ -889,6 +909,7 @@ fn render(
 /// (audit P3) and the host decoder (P4), each reused only when it matches.
 #[derive(Default)]
 struct Kept {
+    writer: Option<preview_disk::Writer>,
     sessions: abner_processing::reuse::Pool,
     decoder: Option<crate::processing_source::NativeSource>,
 }
@@ -1110,25 +1131,28 @@ fn render_inner(
             // output using the old history-replay timestamp filter.
             received.set(received.get() + 1);
             delivered = true;
-            tx.send(Event::Frame(
-                r.generation,
-                Preview {
-                    changed: before.is_none_or(|b| *b != *rgba),
-                    after: rgba,
-                    downsized,
-                    output: [ow as u32, oh as u32],
-                    // Keep an isolated, timestamp-preserving preview attached
-                    // to the playhead position that requested it. source_pts
-                    // still records the actual decoded frame for inspection.
-                    pts: if retimed { frame.pts as f64 / 1e6 }
-                        else { r.target.unwrap_or(frame.pts as f64 / 1e6) },
-                    duration: frame.duration as f64 / 1e6,
-                    source_pts,
-                    elapsed: started.elapsed().as_secs_f64(),
-                    render: 0,
-                },
-            ))
-            .map_err(|_| "Preview closed")?;
+            let preview = Preview {
+                changed: before.is_none_or(|b| *b != *rgba),
+                after: rgba,
+                downsized,
+                output: [ow as u32, oh as u32],
+                // Keep an isolated, timestamp-preserving preview attached
+                // to the playhead position that requested it. source_pts
+                // still records the actual decoded frame for inspection.
+                pts: if retimed { frame.pts as f64 / 1e6 }
+                    else { r.target.unwrap_or(frame.pts as f64 / 1e6) },
+                duration: frame.duration as f64 / 1e6,
+                source_pts,
+                elapsed: started.elapsed().as_secs_f64(),
+                render: 0,
+            };
+            if let Some(writer) = &mut kept.writer
+                && preview_disk::warn(writer.frame(&preview)).is_none()
+            {
+                kept.writer = None;
+            }
+            tx.send(Event::Frame(r.generation, preview))
+                .map_err(|_| "Preview closed")?;
         }
         Ok(delivered)
     };
@@ -1409,6 +1433,7 @@ pub struct Panel {
     /// lists them newest first); `rendering` is the one in flight and
     /// `current` the one on screen, ringed in the pane.
     renders: Vec<Render>,
+    disk: preview_disk::Cache,
     next_render: u64,
     rendering: u64,
     /// `frames_key` as it stood when that render was submitted: where its
@@ -1510,6 +1535,7 @@ impl Default for Panel {
             preset: usize::MAX,
             text_cursor: Default::default(),
             renders: vec![],
+            disk: Default::default(),
             next_render: 1,
             rendering: 0,
             render_key: String::new(),
@@ -1527,7 +1553,11 @@ impl Default for Panel {
 }
 impl Panel {
     pub fn new(registry: Registry) -> Self {
-        Self::with_presets(registry, crate::processor_presets::directory())
+        let mut panel = Self::with_presets(registry, crate::processor_presets::directory());
+        if !cfg!(test) {
+            panel.disk.root = preview_disk::directory();
+        }
+        panel
     }
     fn with_presets(registry: Registry, preset_dir: Option<std::path::PathBuf>) -> Self {
         let mut descriptors = registry.descriptors();
@@ -2032,7 +2062,7 @@ impl Panel {
             end: job.end,
             cancel: self.cancel.clone(),
             budget: self.budget,
-        });
+        }, self.renders.iter().find(|r| r.id == job.id && r.archive.is_some()).cloned());
         self.busy = true;
         self.busy_since = Instant::now();
         self.render_floor.set(0.0);
@@ -2176,7 +2206,9 @@ impl Panel {
             focus: self.descriptors.get(self.selected).map_or_else(String::new, |d| d.id.clone()),
             owner: self.input_owner,
             chain: names.join(" → "),
-            what,
+            what: what.into(),
+            archive: self.disk.new_path(),
+            archived_frames: 0,
             slot,
             thumbed: false,
             frames: 0,
@@ -2204,7 +2236,7 @@ impl Panel {
         let live = self.busy.then_some(self.rendering);
         let queue = &self.queue;
         self.renders.retain_mut(|r| {
-            r.frames = counts.get(&r.id).copied().unwrap_or(0);
+            r.frames = counts.get(&r.id).copied().unwrap_or(0).max(r.archived_frames);
             r.frames > 0 || live == Some(r.id) || queue.iter().any(|j| j.id == r.id)
         });
         if let Some(id) = self.current
@@ -2215,6 +2247,19 @@ impl Panel {
         }
     }
     fn delete_render(&mut self, id: u64) {
+        if let Some(path) = self.renders.iter().find(|r| r.id == id && r.archived_frames > 0)
+            .and_then(|r| r.archive.clone())
+        {
+            if let Err(e) = std::fs::remove_file(&path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                self.status = format!("Could not delete saved preview: {e}");
+                return;
+            }
+            for r in &mut self.renders {
+                if r.archive.as_ref() == Some(&path) { r.archived_frames = 0; }
+            }
+        }
         if self.busy && self.rendering == id {
             self.cancel_preview();
         }
@@ -2234,6 +2279,7 @@ impl Panel {
     /// stages were on, every setting, the focused processor, the source and
     /// the playhead. Its frames come back with the chain.
     fn open_render(&mut self, id: u64) {
+        if !self.load_saved_frames(id) { return; }
         let Some(r) = self.visible_renders().find(|r| r.id == id) else { return };
         let (stages, focus, time, rate, many) =
             (r.stages.clone(), r.focus.clone(), r.time, r.rate, r.frames > 1);
@@ -3607,6 +3653,12 @@ impl Panel {
     /// sessions (a model load can take seconds), so this only tries; a busy
     /// registry keeps the old rate until the next tick.
     fn update_rate(&mut self, info: &VideoInfo) {
+        // A saved render can outlive a processor or a change to its declared rate.
+        if self.dirty.is_none()
+            && self.current.is_some_and(|id| self.renders.iter().any(|r| r.id == id && r.archived_frames > 0))
+        {
+            return;
+        }
         let chain = self.chain();
         let key = format!("{}|{chain:?}", info.fps);
         if key == self.rate_key {
@@ -3706,6 +3758,9 @@ impl Panel {
                         self.feedback = None;
                         self.status = format!("Preparing temporal context · {done}/{total} frames");
                     }
+                    Event::Archived(g, writer) if g == self.generation => {
+                        self.publish_render(writer);
+                    }
                     Event::Done(g, result) if g == self.generation => {
                         self.busy = false;
                         self.running = None;
@@ -3763,6 +3818,7 @@ impl Panel {
             self.prune_renders();
             return;
         }
+        self.restore_render_history(&info.path);
         self.time = start;
         self.filename = info
             .path
@@ -4766,6 +4822,93 @@ mod tests {
         assert!(p.renders.is_empty());
     }
     #[test]
+    fn reopening_a_clip_restores_saved_previews_and_deletion_survives_restart() {
+        let fixture = crate::native_decode_tests::Fixture::new();
+        let info = crate::probe::probe(&fixture.path).unwrap();
+        let open = |owner| {
+            let mut p = Panel::with_presets(registry(), None);
+            p.disk.root = Some(fixture.dir.join("cache"));
+            p.input_owner(owner);
+            p.enter();
+            p.tick(&info, 0., None, &mut vec![], 1);
+            p
+        };
+        let mut p = open(11);
+        p.added[0] = true;
+        p.toggle_enabled(0);
+        p.settings["strength"] = json!(0.75);
+        p.changed();
+        p.length = 1; // five source frames
+        p.render_frame();
+        p.tick(&info, 0., None, &mut vec![], 1);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while p.busy && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+            p.tick(&info, 0., None, &mut vec![], 1);
+        }
+        assert_eq!(p.render_result, Some(true), "{}", p.status);
+        let original: Vec<_> = p.frames.iter().map(|f| (f.pts, f.after.clone())).collect();
+        assert_eq!(original.len(), 5);
+        drop(p);
+        let mut p = open(203);
+        let r = p.visible_renders().next().unwrap();
+        assert_eq!(r.frames, 5);
+        assert!(r.thumbed && !p.thumb_uploads.is_empty());
+        assert!(p.frames.is_empty() && p.stash.is_empty());
+        let id = r.id;
+        p.open_render(id);
+        assert_eq!(p.current, Some(id));
+        assert_eq!(p.settings["strength"], json!(0.75));
+        for (pts, pixels) in original {
+            p.time = pts;
+            assert_eq!(p.shown().unwrap().after, pixels);
+        }
+        std::fs::create_dir(fixture.dir.join("other")).unwrap();
+        let copy = fixture.dir.join("other/gradient.mov");
+        std::fs::copy(&fixture.path, &copy).unwrap();
+        p.input_owner(204);
+        p.restore_render_history(&copy);
+        assert_eq!(p.visible_renders().count(), 0);
+        p.input_owner(203);
+        p.restore_render_history(&fixture.path);
+        assert_eq!(p.visible_renders().count(), 1);
+        p.delete_render(id);
+        drop(p);
+        assert_eq!(open(501).visible_renders().count(), 0);
+    }
+
+    #[test]
+    fn preview_archives_ignore_partial_writes_corruption_and_replaced_sources() {
+        let fixture = crate::native_decode_tests::Fixture::new();
+        let mut p = Panel::default();
+        p.disk.root = Some(fixture.dir.join("previews"));
+        p.restore_render_history(&fixture.path);
+        p.begin_render(0., "frame");
+        let snapshot = p.renders[0].clone();
+        let path = snapshot.archive.clone().unwrap();
+        {
+            let mut writer = preview_disk::Writer::new(snapshot.clone()).unwrap();
+            writer.frame(&mark(0.)).unwrap();
+            assert!(!path.exists());
+        }
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 0);
+        let mut writer = preview_disk::Writer::new(snapshot).unwrap();
+        writer.frame(&mark(0.)).unwrap();
+        writer.finish().unwrap();
+        p.publish_render(writer);
+        assert!(path.is_file());
+        std::fs::write(path.with_file_name("invalid.preview"), b"truncated").unwrap();
+        let mut fresh = Panel::default();
+        fresh.disk.root = p.disk.root.clone();
+        fresh.restore_render_history(&fixture.path);
+        assert_eq!(fresh.visible_renders().count(), 1);
+        std::fs::write(&fixture.path, b"replacement").unwrap();
+        fresh.input_owner(2);
+        fresh.restore_render_history(&fixture.path);
+        assert_eq!(fresh.visible_renders().count(), 0);
+    }
+
+    #[test]
     fn render_history_only_lists_and_opens_the_focused_source() {
         let mut registry = Registry::default();
         registry.register(Box::new(Named("example.a"))).unwrap();
@@ -4977,7 +5120,7 @@ mod tests {
         p.tick(&info, 0.2, None, &mut uploads, 1);
         assert!(p.busy && p.rendering == first && p.queue.is_empty());
         assert_eq!(p.renders.iter().map(|r| r.id).collect::<Vec<_>>(), [first, third]);
-        let request = p.worker.as_ref().unwrap().mailbox.0.lock().unwrap().pending.take().unwrap();
+        let (request, _) = p.worker.as_ref().unwrap().mailbox.0.lock().unwrap().pending.take().unwrap();
         assert_eq!((request.generation, request.target), (p.generation, Some(0.0)),
             "it is submitted again as it was first asked for");
     }
