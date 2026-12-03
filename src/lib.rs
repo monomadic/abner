@@ -34,6 +34,7 @@ mod media_io;
 mod animated_webp;
 mod recent;
 mod render;
+mod render_log;
 mod schedule;
 mod text;
 mod waker;

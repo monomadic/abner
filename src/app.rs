@@ -3122,6 +3122,7 @@ impl App {
         if self.export_page.open { if self.export_page.scroll(dy,self.cursor,self.page_viewport()) { return; }
             if self.ready() { self.pan_canvas(dx,dy); } return; }
         if self.show_ui && self.processors.scroll(dy, self.cursor, self.page_viewport()) { return; }
+        if !self.show_ui && self.processors.scroll_fullscreen(dy, self.cursor, self.vp) { return; }
         self.stroke_last = None;
         if !self.ready() { return; }
         if self.processors.open { return self.pan_canvas(dx, dy); }
@@ -3290,7 +3291,10 @@ impl App {
     /// the workspace canvas otherwise.
     fn canvas(&self) -> RectPx {
         if self.export_page.open { return self.export_page.canvas(self.page_viewport(),self.show_ui).r; }
-        if self.processors.open && self.show_ui { self.processors.viewer(self.page_viewport()) } else { self.workspace().canvas }
+        if self.processors.open && self.show_ui { return self.processors.viewer(self.page_viewport()); }
+        // Fullscreen while a render runs: the log has part of the window.
+        if self.processors.open && let Some((area, _)) = self.processors.fullscreen_split(self.vp) { return area; }
+        self.workspace().canvas
     }
 
     /// Zoom and pan as the processors viewer draws them.
