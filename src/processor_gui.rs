@@ -2,6 +2,7 @@
 //! No processor identity or implementation belongs in this module.
 mod picker;
 mod preview_disk;
+mod source_indicator;
 use crate::app::PageViewport;
 use picker::Picker;
 use crate::canvas::{BarAction, BarPosition, CanvasVideo, Canvas, ButtonBar, PreviewButton, PreviewTransport, TimelineAttachment};
@@ -44,7 +45,7 @@ const BLUE: [f32; 4] = [0.04, 0.33, 0.7, 1.0];
 const CARD_PITCH: f32 = 33.0;
 const ROW_H: f32 = 30.0;
 const GROUP_PAD: f32 = 7.0;
-const SOURCE_SUMMARY_H: f32 = 53.0;
+const SOURCE_SUMMARY_H: f32 = 63.0;
 /// The rail's auto-layout padding in the Process frame: every section is
 /// inset this far from the rail's edges.
 const RAIL_PAD_X: f32 = 10.0;
@@ -3942,32 +3943,7 @@ impl Panel {
     fn draw_chain_heading(&self, items: &mut Vec<Item>, viewport: PageViewport) {
         let x = viewport.panel_x + RAIL_PAD_X;
         let w = viewport.panel_width - 2. * RAIL_PAD_X;
-        let card = RectPx { x, y: HEADER_H + 10., w, h: 33. };
-        items.push(Item::Shape(picker::ui_shape(card, hex_color(0x92ab9a)).radius(5.)
-            .shadow(figleaf::Shadow::inner([0., 0., 0., 0.52], [1., 2.], 1.9))));
-        let thumb = RectPx { x: x + 11., y: card.y + 4., w: 44., h: 25. };
-        let aspect = self.source_dims[0].max(1) as f32 / self.source_dims[1].max(1) as f32;
-        let u = (thumb.w / thumb.h / aspect).min(1.);
-        let v = (aspect * thumb.h / thumb.w).min(1.);
-        items.push(Item::Clip(Some(card)));
-        items.push(Item::Video { a: self.source, b: self.source, r: thumb,
-            uv: [(1.-u)/2., (1.-v)/2., (1.+u)/2., (1.+v)/2.], mode: VideoMode::Tex, p0: 3., p1: 0. });
-        let ink = hex_color(0x414936);
-        let mut tx = thumb.x + thumb.w + 6.;
-        ui_label(items, tx, card.y + 10., 10., ink, self.filename.to_uppercase(), Align::Left, x + w - tx - 6.);
-        let ext = std::path::Path::new(&self.filename).extension().unwrap_or_default().to_string_lossy();
-        for label in [format!("{}P", self.source_dims[1]), format!("{}FPS", fps_label(self.fps)),
-            self.source_codec.to_uppercase(), ext.to_uppercase()] {
-            let width = 7. + 5.8 * label.chars().count() as f32;
-            if tx + width > x + w - 4. { break; }
-            if label.is_empty() { continue; }
-            let badge = RectPx { x: tx, y: card.y + 17., w: width, h: 12. };
-            items.push(Item::Rect(RectItem { radius: 3., border_w: 1., border_color: ink,
-                ..RectItem::new(badge, hex_color(0x92ab9a)) }));
-            ui_label(items, tx + width / 2., badge.y + 6., 9., ink, label, Align::Center, width - 2.);
-            tx += width + 3.;
-        }
-        items.push(Item::Clip(None));
+        self.draw_source_indicator(items, RectPx { x, y: HEADER_H + 10., w, h: 42. });
         items.push(Item::Rect(RectItem::new(RectPx { x: viewport.panel_x, y: HEADER_H + SOURCE_SUMMARY_H - 1.,
             w: viewport.panel_width, h: 1. }, hex_color(0x373737))));
         let add = Self::heading_add(viewport);
