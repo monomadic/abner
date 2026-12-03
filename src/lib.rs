@@ -1178,6 +1178,7 @@ impl ApplicationHandler for Runner {
                     Some(app::CropCursor::NsResize) => CursorIcon::NsResize,
                     Some(app::CropCursor::EwResize) => CursorIcon::EwResize,
                     Some(app::CropCursor::Pointer) => CursorIcon::Pointer,
+                    Some(app::CropCursor::Text) => CursorIcon::Text,
                     None => CursorIcon::Default,
                 });
                 gpu.render(&desc, vp);

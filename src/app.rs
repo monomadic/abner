@@ -154,6 +154,7 @@ pub enum CropCursor {
     EwResize,
     /// Over a recent tile on the launch window: it opens on click.
     Pointer,
+    Text,
 }
 
 /// How long a seek may stay "in flight" before the app stops waiting on
@@ -1162,6 +1163,17 @@ impl App {
     }
 
     pub fn crop_cursor(&self) -> Option<CropCursor> {
+        let (x, y) = self.cursor;
+        if self.show_ui && self.cursor_inside && self.leave_prompt.is_none() {
+            if self.processors.modal_open() {
+                return self.processors.text_field_at(self.vp, x, y).then_some(CropCursor::Text);
+            }
+            if self.export_page.open && self.export_page.text_field_at(self.page_viewport(), x, y)
+                || self.processors.open && !self.inplace_mask() && self.processors.text_field_at(self.vp, x, y)
+            {
+                return Some(CropCursor::Text);
+            }
+        }
         if self.source_resize.is_some() || (self.cursor_inside && self.source_resize_hit(self.cursor.0, self.cursor.1)) {
             return Some(CropCursor::EwResize);
         }

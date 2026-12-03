@@ -3440,16 +3440,7 @@ impl Panel {
                     if on { 1. } else { 0. },
                 );
             } else {
-                let r = if self.picker.is_some() {
-                    slider_value(row)
-                } else {
-                    RectPx {
-                        x: row.x,
-                        y: row.y + 16.0,
-                        w: row.w,
-                        h: 20.0,
-                    }
-                };
+                let r = self.value_box(row);
                 let hovered = hit(r, self.cursor.0, self.cursor.1);
                 let focused = editing.is_some();
                 items.push(Item::Shape(
@@ -3475,6 +3466,34 @@ impl Panel {
 
         self.draw_tooltip(items, viewport, clip);
     }
+    fn value_box(&self, row: RectPx) -> RectPx {
+        if self.picker.is_some() {
+            slider_value(row)
+        } else {
+            RectPx { y: row.y + 16., h: 20., ..row }
+        }
+    }
+
+    pub(crate) fn text_field_at(&self, vp: (f32, f32), x: f32, y: f32) -> bool {
+        let clip = if self.modal_open() {
+            let layout = self.picker_layout(vp);
+            if hit(layout.search, x, y) { return true; }
+            if !hit(layout.settings, x, y) && !hit(layout.fields, x, y) { return false; }
+            if !self.catalog_visible().contains(&self.selected) { return false; }
+            layout.fields
+        } else {
+            if self.right(vp) == 0. || x < vp.0 - self.right(vp) { return false; }
+            self.fields_clip(vp)
+        };
+        if self.preset_name.is_some() && hit(self.preset_buttons(vp)[0], x, y) { return true; }
+        hit(clip, x, y) && self.fields.iter().enumerate().any(|(i, field)| {
+            if !matches!(field.kind, Kind::Text | Kind::Number { .. }) { return false; }
+            let row = if self.modal_open() { self.picker_row_in(i, clip) } else { self.row(i, vp) };
+            let value = if matches!(field.kind, Kind::Text) { self.value_box(row) } else { slider_value(row) };
+            hit(value, x, y)
+        })
+    }
+
     fn draw_field_value(
         &self,
         items: &mut Vec<Item>,
@@ -6099,6 +6118,8 @@ mod tests {
         assert!(panel.release());
         // The compact value chip edits without starting a track drag.
         let value=slider_value(row);
+        assert!(panel.text_field_at(vp, value.x + value.w / 2., value.y + 10.));
+        assert!(!panel.text_field_at(vp, start + width / 2., row.y + 25.));
         panel.click(value.x+value.w/2.,value.y+10.,viewport);
         assert!(panel.editing.is_some() && panel.dragging.is_none());
         panel.edit_text(crate::text_edit::Edit::SelectAll);panel.text_input("0.25");panel.key(Key::Enter);
@@ -6111,6 +6132,7 @@ mod tests {
         assert_eq!(panel.settings["mode"], json!("b"));
         let i = panel.fields.iter().position(|f| f.key == "path").unwrap();
         let row = panel.row(i, vp);
+        assert!(panel.text_field_at(vp, row.x + 20., row.y + 25.));
         panel.click(row.x + 20.0, row.y + 25.0, viewport);
         assert!(panel.text_input("/tmp/example"));
         panel.key(Key::Enter);

@@ -1232,6 +1232,10 @@ impl Page {
         actions
     }
 
+    pub(crate) fn text_field_at(&self, viewport: PageViewport, x: f32, y: f32) -> bool {
+        viewport.panel_visible() && hit(self.settings(self.layout(viewport)).filename, x, y)
+    }
+
     pub fn click(&self, viewport: PageViewport, x: f32, y: f32) -> Option<Action> {
         let l = self.layout(viewport);
         if hit(
