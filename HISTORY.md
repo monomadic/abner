@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-03 — Add processor dialog
+
+The catalog uses compact selectable rows beside a card with the processor’s settings, category tags and metadata. Stars are saved per processor and the Starred chip filters the catalog. Both Add Processor buttons commit the current draft to the chain.
+
 ## 2026-12-03 — Process and Export take the timeline's output
 
 A timeline edit used to reach Export only as the ranges its job wrote; the
