@@ -3633,6 +3633,8 @@ impl App {
             &mut uploads,
             n,
         );
+        // The mask editor borrows the settings column, so it stays while one is up.
+        self.processors.settings_hidden = !self.show_inspector && !self.inplace_mask() && self.vp.0 >= CUT_COLUMNS_MIN_W;
         self.processors.active_editor = self.editor.as_ref().and_then(|editor| match &editor.owner {
             crate::spatial::Owner::Plugin {id,key} => Some((id.clone(),key.clone(),self.crop.is_some())),
             _ => None,
@@ -3791,7 +3793,7 @@ impl App {
     /// Shared layout for drawing and hit testing; the image transform is always
     /// relative to this canvas, including in mask/crop and side-by-side modes.
     fn page_viewport(&self) -> PageViewport {
-        let default_width = if self.processors.open {
+        let default_width = if self.processors.open || self.export_page.open {
             (self.vp.0 - 840.).clamp(SOURCES_DEFAULT_W, 280.)
         } else { SOURCES_DEFAULT_W };
         PageViewport::sliding(self.vp, self.source_width.unwrap_or(default_width).max(SOURCES_DEFAULT_W), self.rail_slide)
@@ -4307,7 +4309,7 @@ impl App {
     fn header_controls(&self) -> Vec<Control> {
         let mut controls = self.mode_selector().controls();
         controls.push(Control::new(self.sidebar_toggle(), "", self.sidebar_visible, Action::ToggleSources));
-        if self.cut_mode && self.vp.0 >= CUT_COLUMNS_MIN_W {
+        if self.has_inspector_toggle() {
             controls.push(Control::new(self.inspector_toggle(), "", self.show_inspector, Action::ToggleInspector));
         }
         controls
@@ -4635,6 +4637,11 @@ impl App {
 
     /// The right toggle (12:5 puts it 43px in from the edge); timeline only,
     /// and only when the window is wide enough to carry the inspector.
+    /// The pages with a right column to fold: the Timeline's inspector and
+    /// the Process page's processor settings. One choice, kept across tabs.
+    fn has_inspector_toggle(&self) -> bool {
+        (self.cut_mode || self.processors.open) && self.vp.0 >= CUT_COLUMNS_MIN_W
+    }
     fn inspector_toggle(&self) -> RectPx {
         RectPx {
             x: self.vp.0 - 43.0,
@@ -6980,7 +6987,7 @@ impl App {
         items.push(Item::FrameIcon { x: toggle.x + 7., y: toggle.y + 7., index: 22 });
         let r = self.header_tabs();
         self.mode_selector().draw(items, self.cursor, self.cursor_inside);
-        if self.cut_mode && self.vp.0 >= CUT_COLUMNS_MIN_W {
+        if self.has_inspector_toggle() {
             let toggle = self.inspector_toggle();
             draw_sidebar_toggle(items, toggle, true, self.show_inspector, self.cursor_inside && contains(toggle, self.cursor.0, self.cursor.1));
         }
@@ -9867,7 +9874,7 @@ mod tests {
             app.mouse_up();
             assert_eq!(app.workspace_mode(), page);
             let open = app.canvas();
-            let width = if page == WorkspacePage::Process { 280. } else { SOURCES_DEFAULT_W };
+            let width = if matches!(page, WorkspacePage::Process | WorkspacePage::Export) { 280. } else { SOURCES_DEFAULT_W };
             assert_eq!(app.page_viewport().sidebar_width, width);
             for shown in [false, true] {
                 let toggle = if shown { app.page_viewport().compact_button() } else { app.sidebar_toggle() };

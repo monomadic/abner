@@ -3,6 +3,7 @@
 mod picker;
 mod preview_disk;
 mod source_indicator;
+pub(crate) use source_indicator::draw_source_card;
 use crate::app::PageViewport;
 use picker::Picker;
 use crate::canvas::{BarAction, BarPosition, CanvasVideo, Canvas, ButtonBar, PreviewButton, PreviewTransport, TimelineAttachment};
@@ -45,7 +46,7 @@ const BLUE: [f32; 4] = [0.04, 0.33, 0.7, 1.0];
 const CARD_PITCH: f32 = 33.0;
 const ROW_H: f32 = 30.0;
 const GROUP_PAD: f32 = 7.0;
-const SOURCE_SUMMARY_H: f32 = 63.0;
+pub(crate) const SOURCE_SUMMARY_H: f32 = 63.0;
 /// The rail's auto-layout padding in the Process frame: every section is
 /// inset this far from the rail's edges.
 const RAIL_PAD_X: f32 = 10.0;
@@ -1435,6 +1436,9 @@ pub struct Panel {
     /// The Render Log pane: what this session's renders reported. Hidden
     /// until a preview is asked for; closing it keeps the lines.
     log: RenderLog,
+    /// The header's right toggle folded the settings column away: the
+    /// picture and the transport take its width.
+    pub(crate) settings_hidden: bool,
     /// The stage and phase last logged, so a phase is logged once.
     log_phase: (String, String),
     show_rendered: bool,
@@ -1550,6 +1554,7 @@ impl Default for Panel {
             render_result: None,
             render_error: None,
             log: RenderLog::default(),
+            settings_hidden: false,
             log_phase: Default::default(),
             show_rendered: true,
             render_queued: false,
@@ -2683,7 +2688,7 @@ impl Panel {
             let bottom = Self::bottom(vp) - 20.0;
             let height = (vp.1 * 0.335).clamp(110.0, 268.0) * self.detail_slide();
             let pane = RectPx { x:viewport.panel_x + 15.0, y:bottom-height, w:l-30.0, h:height };
-            return (RectPx { y:pane.y-RAIL_GRIP_H, h:RAIL_GRIP_H, ..pane }, pane);
+            return (RectPx { x:viewport.panel_x, w:l, y:pane.y-RAIL_GRIP_H, h:RAIL_GRIP_H }, pane);
         }
         let bottom = Self::actions_top(vp);
         let (x, w) = (viewport.panel_x + RAIL_PAD_X, l - 2.0 * RAIL_PAD_X);
@@ -2698,7 +2703,9 @@ impl Panel {
         let available = (bottom - group_end - RAIL_GRIP_H).max(RAIL_INSPECTOR_H);
         let shown = (available * t * t * (3.0 - 2.0 * t)).round();
         let inspector = RectPx { x, y: bottom - shown, w, h: shown };
-        let grip = RectPx { x, y: inspector.y - RAIL_GRIP_H, w, h: RAIL_GRIP_H };
+        // The grip strip runs edge to edge, as the Sources rail's does; only
+        // the pane under it is inset.
+        let grip = RectPx { x: viewport.panel_x, y: inspector.y - RAIL_GRIP_H, w: l, h: RAIL_GRIP_H };
         (grip, inspector)
     }
     fn list(&self, viewport: PageViewport) -> RectPx {
@@ -2822,6 +2829,7 @@ impl Panel {
         RectPx { x: r.x + r.w - 46.0, y: r.y + (r.h - 18.0) / 2.0, w: 34.0, h: 18.0 }
     }
     fn right(&self, vp: (f32, f32)) -> f32 {
+        if self.settings_hidden { return 0.0; }
         if self.added.iter().any(|v| *v) { (vp.0 * 0.23).clamp(200.0, 290.0) } else { 0.0 }
     }
     fn canvas_layout(&self, viewport: PageViewport) -> Canvas {

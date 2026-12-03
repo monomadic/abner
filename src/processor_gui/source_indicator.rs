@@ -29,6 +29,14 @@ static TRIM_RIGHT: LazyLock<Image> = LazyLock::new(|| {
 
 impl Panel {
     pub(super) fn draw_source_indicator(&self, items: &mut Vec<Item>, card: RectPx) {
+        draw_source_card(items, card, self.source, self.source_dims, &self.filename, self.fps, &self.source_codec);
+    }
+}
+/// The clip card: stripe ground, cover-fitted live thumbnail, name and the
+/// format tags. The Process and Export sidebars both lead with it.
+pub(crate) fn draw_source_card(items: &mut Vec<Item>, card: RectPx, slot: usize, dims: [u32; 2],
+    filename: &str, fps: f64, codec: &str) {
+    {
         // Keep the stripe pitch constant as the sidebar resizes. Figma crops
         // the upper-left 19.0667% × 80% of its texture at the 260pt design width.
         let crop = Transform::new([[0.19066667 * card.w / 260., 0., 0.], [0., 0.8, 0.]]);
@@ -61,12 +69,12 @@ impl Panel {
             w: 47.,
             h: 27.,
         };
-        let aspect = self.source_dims[0].max(1) as f32 / self.source_dims[1].max(1) as f32;
+        let aspect = dims[0].max(1) as f32 / dims[1].max(1) as f32;
         let u = (thumb.w / thumb.h / aspect).min(1.);
         let v = (aspect * thumb.h / thumb.w).min(1.);
         items.push(Item::Video {
-            a: self.source,
-            b: self.source,
+            a: slot,
+            b: slot,
             r: thumb,
             uv: [(1. - u) / 2., (1. - v) / 2., (1. + u) / 2., (1. + v) / 2.],
             mode: VideoMode::Tex,
@@ -82,23 +90,23 @@ impl Panel {
         let width = (card.w - 73. - 9.).max(0.);
         let name = Rect::new(card.x + 73., card.y + 7., width, 17.);
         items.push(Item::Label(
-            Text::new(&self.filename, name)
+            Text::new(filename, name)
                 .font(SOURCE_NAME_FONT)
                 .size(10., 12.)
                 .text_truncation(figleaf::text::TextTruncation::Ending)
                 .clip(name)
                 .color([1.; 4]),
         ));
-        let extension = std::path::Path::new(&self.filename)
+        let extension = std::path::Path::new(filename)
             .extension()
             .unwrap_or_default()
             .to_string_lossy();
         items.push(Item::SourceFormatTags {
             bounds: Rect::new(name.x, card.y + 24., width, 11.),
             labels: [
-                format!("{}P", self.source_dims[1]),
-                format!("{}FPS", fps_label(self.fps)),
-                self.source_codec.to_uppercase(),
+                format!("{}P", dims[1]),
+                format!("{}FPS", fps_label(fps)),
+                codec.to_uppercase(),
                 extension.to_uppercase(),
             ],
         });

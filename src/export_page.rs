@@ -277,6 +277,11 @@ impl Drop for Page {
         self.cancel();
     }
 }
+/// The sidebar's inset from the pane's edges: the Process rail's.
+const SIDEBAR_PAD: f32 = 10.;
+/// A queue row and its pitch: the Process page's render rows.
+const QUEUE_ROW: f32 = 44.;
+const QUEUE_PITCH: f32 = 48.;
 #[derive(Clone, Copy)]
 pub(crate) struct Layout {
     pub sidebar: RectPx,
@@ -304,12 +309,13 @@ impl Layout {
             w: vp.0, h: crate::app::CUT_STATUS_H,
         };
         let sidebar = RectPx {
-            x: viewport.panel_x + 12., y: crate::app::HEADER_H,
-            w: viewport.panel_width - 24., h: footer.y - crate::app::HEADER_H,
+            x: viewport.panel_x + SIDEBAR_PAD, y: crate::app::HEADER_H,
+            w: viewport.panel_width - 2. * SIDEBAR_PAD, h: footer.y - crate::app::HEADER_H,
         };
+        // The canvas meets the sidebar's edge, as on the other pages.
         let bounds = RectPx {
-            x: edge + 20., y: sidebar.y,
-            w: Canvas::column_width(vp.0, edge + 20., 0.), h: sidebar.h,
+            x: edge, y: sidebar.y,
+            w: Canvas::column_width(vp.0, edge, 0.), h: sidebar.h,
         };
         let attachment_h = (vp.1 * 0.325).clamp(176., 263.) + if log { log_h + 10. } else { 0. };
         let canvas = Canvas::layout(bounds, Some(BarPosition::Below), Some(TimelineAttachment {
@@ -1105,8 +1111,10 @@ impl Page {
             self.control(settings.export, "Export", false, Action::Export),
         ]);
         let queue = crate::app::sidebar_section_body(self.queue_rect(l));
+        // A short window's queue still holds one row, at the compact height.
+        let (height, pitch, pad) = if queue.h >= QUEUE_ROW + 12. { (QUEUE_ROW, QUEUE_PITCH, 6.) } else { (34., 38., 4.) };
         for (row, index) in (0..self.history.len() + usize::from(self.record.is_some())).rev().skip(self.queue_scroll).enumerate() {
-            let rect = RectPx { x: queue.x + 8., y: queue.y + 4. + row as f32 * 38., w: queue.w - 16., h: 34. };
+            let rect = RectPx { x: queue.x + 6., y: queue.y + pad + row as f32 * pitch, w: queue.w - 12., h: height };
             if rect.y + rect.h > queue.y + queue.h { break; }
             actions.push(self.control(rect, "", index == self.history.len(), Action::OpenExport(index)));
         }
@@ -1275,56 +1283,16 @@ impl Page {
         let vp = viewport.size;
         self.canvas(viewport,show_ui).fit_inset(self.display_dims(info),if !show_ui {0.}else if vp.0<900. {16.}else{24.})
     }
-    fn draw_source_summary(items: &mut Vec<Item>, sidebar: RectPx, source: usize, info: &VideoInfo) {
-        let card = RectPx { y: sidebar.y + 2., h: 62., ..sidebar };
-        let frame = figleaf::Shape::rect(figleaf::Rect::new(card.x, card.y, card.w, card.h)).radius(7.);
-        items.push(Item::Shape(frame.clone().fill(hex_color(0x1f1f1f))
-            .stroke(2., hex_color(0x464545), figleaf::StrokeAlign::Inside)
-            .shadow(figleaf::Shadow::inner([0., 0., 0., 0.6], [0., 3.], 9.))));
-
-        let thumb = RectPx { x: card.x + 14., y: card.y + 11., w: 72., h: 40.5 };
-        let dims = (info.width, info.height);
-        let aspect = dims.0.max(1) as f32 / dims.1.max(1) as f32;
-        let target = thumb.w / thumb.h;
-        let u = (target / aspect).min(1.);
-        let v = (aspect / target).min(1.);
-        items.push(Item::Video { a: source, b: source, r: thumb,
-            uv: [(1. - u) / 2., (1. - v) / 2., (1. + u) / 2., (1. + v) / 2.],
-            mode: VideoMode::Tex, p0: 5., p1: 0. });
-        items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(thumb.x, thumb.y, thumb.w, thumb.h))
-            .radius(5.).stroke(1., hex_color(0x969696), figleaf::StrokeAlign::Inside)));
-
-        let text = RectPx { x: thumb.x + thumb.w + 12., y: thumb.y, w: card.w - 110., h: 17. };
-        let ink = hex_color(0xf4f3ed);
-        export_label(items, text, &info.path.file_name().unwrap_or_default().to_string_lossy(),
-            11., ink, true, Align::Left);
-        let resolution = if dims.1 == 2160 { "4K".into() } else { format!("{}p", dims.1) };
-        let fps = format!("{:.2}", info.fps);
-        let fps = fps.trim_end_matches('0').trim_end_matches('.');
-        if text.w >= 145. {
-            let mut x = text.x;
-            for (label, w) in [(resolution, 34.), (format!("{fps}FPS"), 58.), (info.codec.to_uppercase(), 48.)] {
-                let badge = RectPx { x, y: thumb.y + 20., w, h: 18. };
-                items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(badge.x, badge.y, badge.w, badge.h))
-                    .radius(3.5).fill(hex_color(0x000000))
-                    .stroke(0.75, hex_color(0x777777), figleaf::StrokeAlign::Inside)));
-                export_label(items, badge, &label, 9., ink, false, Align::Center);
-                x += w + 4.;
-            }
-        } else {
-            let metadata = RectPx { y: thumb.y + 17., h: 13., ..text };
-            export_label(items, metadata, &format!("{resolution} · {fps}fps"), 8.5, ink, true, Align::Left);
-            export_label(items, RectPx { y: metadata.y + 13., ..metadata },
-                &info.codec.to_uppercase(), 8.5, ink, true, Align::Left);
-        }
-    }
-
     fn draw_sidebar(&self, items: &mut Vec<Item>, l: Layout, source: usize, info: &VideoInfo) {
         let settings = self.settings(l);
         let dim = hex_color(0xc6c8c0);
         let ink = hex_color(0xf4f3ed);
-        surface(items, l.sidebar, 0x050505, 0.);
-        Self::draw_source_summary(items, l.sidebar, source, info);
+        // The clip card and its rule, as the Process sidebar leads with them.
+        let name = info.path.file_name().unwrap_or_default().to_string_lossy();
+        crate::processor_gui::draw_source_card(items, RectPx { y: l.sidebar.y + 10., h: 42., ..l.sidebar },
+            source, [info.width, info.height], &name, info.fps, &info.codec);
+        surface(items, RectPx { x: l.sidebar.x - SIDEBAR_PAD, y: l.sidebar.y + crate::processor_gui::SOURCE_SUMMARY_H - 1.,
+            w: l.sidebar.w + 2. * SIDEBAR_PAD, h: 1. }, 0x373737, 0.);
         let panel = settings.panel;
         crate::app::sidebar_heading(items, panel.x, panel.y - 21., panel.w, "Export Settings", None);
         items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(panel.x, panel.y, panel.w, panel.h))
@@ -1354,7 +1322,8 @@ impl Page {
         let queue = self.queue_rect(l);
         let jobs = self.history.len() + usize::from(self.record.is_some());
         let body = crate::app::sidebar_section_body(queue);
-        surface(items, body, 0x101010, 8.);
+        items.push(Item::Rect(RectItem { radius: 14., border_w: 1., border_color: hex_color(0x2e2e2e),
+            ..RectItem::new(body, hex_color(0x000000)) }));
         crate::app::sidebar_heading(items, queue.x, queue.y + crate::app::SECTION_HEAD_H / 2., queue.w, "Export Queue", Some(jobs));
     }
 
@@ -1534,31 +1503,50 @@ impl Page {
                     let page = self.history.get(index).unwrap_or(self);
                     let name = page.record.as_deref().and_then(|p| p.file_name())
                         .map_or_else(|| "Export".into(), |name| name.to_string_lossy());
+                    // A render row, as the Process page draws them: near-black
+                    // ground, orange ring on the one shown, a state bar down
+                    // the left edge, the file then where the job stands.
                     let progress = page.total_fraction() as f32;
+                    let queued = page.job.as_ref().is_some_and(|job| job.launch.is_some());
+                    let running = page.busy() && !queued && page.paused_at().is_none();
+                    let took = if page.busy() { page.active_elapsed() } else { page.elapsed };
                     let (state, accent) = if page.paused_at().is_some() {
-                        ("Paused".into(), 0xffbd69)
-                    } else if page.job.as_ref().is_some_and(|job| job.launch.is_some()) {
-                        ("Queued".into(), 0xa3abb5)
-                    } else if page.busy() {
-                        (format!("Rendering · {:.0}%", progress * 100.), 0x72baff)
+                        (format!("Paused · {:.0}%", (progress * 100.).floor()), 0xa4a7ad)
+                    } else if queued {
+                        ("Queued".into(), 0x6b6e73)
+                    } else if running {
+                        let left = if progress > 0. && progress < 1. {
+                            format!(" · ~{} left", remaining(took * (1. - progress as f64) / progress as f64))
+                        } else { String::new() };
+                        (format!("Rendering… {:.0}%{left}", (progress * 100.).floor()), crate::render_log::AMBER)
                     } else if page.path.is_some() {
-                        ("Completed".into(), 0x84d5ab)
+                        (format!("Completed · {}", remaining(took)), crate::render_log::GREEN)
+                    } else if page.failed {
+                        ("Failed".into(), 0xff5a5f)
                     } else {
-                        (page.status.clone(), 0xe9a098)
+                        ("Stopped".into(), 0x6b6e73)
                     };
-                    let fill = if selected { 0x142638 } else if hovered { 0x242930 } else { 0x181b20 };
-                    items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(r.x, r.y, r.w, r.h))
-                        .radius(7.).fill(hex_color(fill))
-                        .stroke(1., hex_color(if selected { 0x4082ba } else { 0x31363e }), figleaf::StrokeAlign::Inside)));
-                    surface(items, RectPx { x: r.x + 10., y: r.y + 20., w: 5., h: 5. }, accent, 2.5);
-                    items.push(Item::Text(TextItem { regular: true, valign: VAlign::Middle, max_width: Some(r.w - 20.),
-                        ..TextItem::new(r.x + 10., r.y + 10., 11., ink, name.as_ref()) }));
-                    items.push(Item::Text(TextItem { regular: true, valign: VAlign::Middle, max_width: Some(r.w - 30.),
-                        ..TextItem::new(r.x + 20., r.y + 22., 10., hex_color(accent), state) }));
-                    if page.busy() && progress > 0. {
-                        let track = RectPx { x: r.x + 10., y: r.y + r.h - 4., w: r.w - 20., h: 2. };
-                        surface(items, track, 0x343b44, 1.);
-                        surface(items, RectPx { w: track.w * progress, ..track }, accent, 1.);
+                    items.push(Item::Rect(RectItem { radius: 8., border_w: if selected { 2. } else { 0. },
+                        border_color: hex_color(crate::app::SOURCE_RING),
+                        ..RectItem::new(r, hex_color(if hovered && !selected { 0x0c0c0c } else { 0x030303 })) }));
+                    // The bar breathes while the job renders.
+                    let pulse = if running { 0.55 + 0.45 * (self.started.elapsed().as_secs_f32() * 3.).sin().abs() } else { 1. };
+                    let bar = hex_color(accent);
+                    items.push(Item::Rect(RectItem { radius: 2.,
+                        ..RectItem::new(RectPx { x: r.x + 7., y: r.y + 8., w: 4., h: r.h - 16. }, [bar[0], bar[1], bar[2], pulse]) }));
+                    let tx = r.x + 19.;
+                    let width = (r.w - 27.).max(1.);
+                    items.push(Item::Text(TextItem { regular: true, valign: VAlign::Middle, max_width: Some(width),
+                        ..TextItem::new(tx, r.y + r.h * 0.32, 11., hex_color(if selected || hovered { 0xe6e6e6 } else { 0xc0c0c0 }), name.as_ref()) }));
+                    items.push(Item::Text(TextItem { regular: true, valign: VAlign::Middle, max_width: Some(width),
+                        ..TextItem::new(tx, r.y + r.h * 0.68, 10., if running { bar } else { hex_color(0x8a8d92) }, state) }));
+                    if page.busy() && !queued {
+                        let track = RectPx { x: tx, y: r.y + r.h - 5., w: width, h: 3. };
+                        items.push(Item::Rect(RectItem { radius: 1.5, ..RectItem::new(track, hex_color(0x303235)) }));
+                        if progress > 0. {
+                            items.push(Item::Rect(RectItem { radius: 1.5,
+                                ..RectItem::new(RectPx { w: track.w * progress.min(1.), ..track }, bar) }));
+                        }
                     }
                 }
                 _=>{
