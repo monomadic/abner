@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-04 — Process source file indicator
+
+The Process sidebar shows the focused source in the striped clip card from Figma 962:10030. Its live thumbnail, filename, resolution, frame rate, codec and container follow the selected clip. Narrow panels show the format tags that fit.
+
 ## 2026-12-03 — Persistent processor preview history
 
 Reopening a source restores its completed frame and segment renders in the Process pane. Each snapshot keeps its thumbnail, timestamps, processed pixels, chain and settings. Deleting a render also removes the saved copy. On macOS the files live under `~/Library/Caches/abner/processor-previews/v1`; each source retains up to 24 renders within its preview cache budget.

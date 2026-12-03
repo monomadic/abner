@@ -49,7 +49,7 @@ struct Plate {
 
 /// Widen a baked-in PNG (palette, 16-bit, no alpha) to the RGBA8 a
 /// texture wants.
-fn decode_png(bytes: &'static [u8], what: &str) -> (Vec<u8>, u32, u32) {
+pub(crate) fn decode_png(bytes: &'static [u8], what: &str) -> (Vec<u8>, u32, u32) {
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
     let mut reader = dec.read_info().unwrap_or_else(|_| panic!("{what} png header"));
@@ -196,6 +196,9 @@ fn rasterize_icon(tree: &resvg::usvg::Tree, width: u32, height: u32) -> Vec<u8> 
 /// Batch key marking a figleaf shape's place in the paint order; the second
 /// half of the key is the shape's index in the frame's canvas.
 const FIGLEAF: usize = usize::MAX;
+
+pub(crate) const SOURCE_NAME_FONT: usize = 4;
+const SOURCE_TAG_FONT: usize = 5;
 
 fn paint_order(items:&[Item])->impl Iterator<Item=&Item> {
     let tooltip=|item:&&Item|matches!(item,Item::Text(t) if t.tooltip);
@@ -454,6 +457,7 @@ pub enum Item {
     /// effect the glyph atlas cannot draw (an inner shadow). Font 0 is the
     /// bundled header face. Everything else stays `Item::Text`.
     Label(figleaf::Text),
+    SourceFormatTags { bounds: figleaf::Rect, labels: [String; 4] },
     TagRow { x: f32, y: f32, width: f32, labels: Vec<String>, compact: bool },
     /// Soft rectangular shadow. Inner shades the canvas edge; outer sits
     /// behind a fitted video rectangle. Both use logical pixel widths.
@@ -932,12 +936,17 @@ impl Gpu {
             .or_else(|_| std::fs::read("/System/Library/Fonts/SFNS.ttf"))
             .unwrap_or_else(|_| include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf").to_vec());
         let interface_axes = [figleaf::text::Axis { tag: *b"wght", value: 510. }];
+        let compact = std::fs::read("/System/Library/Fonts/SFCompact.ttf").ok();
+        let rounded = std::fs::read("/System/Library/Fonts/SFCompactRounded.ttf").ok();
+        let semibold = [figleaf::text::Axis { tag: *b"wght", value: 600. }];
         let labels = figleaf::text::coretext::CoreText::new(&[Some(figleaf::text::FontSource {
             bytes: include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf"),
             axes: &[],
         }), Some(figleaf::text::FontSource { bytes: &interface_bytes, axes: &interface_axes }),
             Some(figleaf::text::FontSource { bytes: &interface_bytes, axes: &[] }),
-            Some(figleaf::text::FontSource { bytes: include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"), axes: &[] })])
+            Some(figleaf::text::FontSource { bytes: include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"), axes: &[] }),
+            Some(figleaf::text::FontSource { bytes: compact.as_deref().unwrap_or(&interface_bytes), axes: &interface_axes }),
+            Some(figleaf::text::FontSource { bytes: rounded.as_deref().unwrap_or(&interface_bytes), axes: &semibold })])
         .expect("figleaf header and interface fonts must load");
 
         let mut gpu = Self {
@@ -1588,6 +1597,26 @@ impl Gpu {
                         p1: if *clip_poster { 1.0 } else { 0.0 },
                         pad: 0.0,
                     })
+                }
+                Item::SourceFormatTags { bounds, labels } => {
+                    use figleaf::text::{Backend, Style};
+                    let style = Style { font: SOURCE_TAG_FONT, size: 10., line_height: 11., letter_spacing: 0.6 };
+                    let mut x = bounds.x;
+                    for label in labels.iter().filter(|label| !label.is_empty()) {
+                        let Ok(metrics) = self.labels.measure(label, style) else { continue };
+                        let width = metrics.advance.ceil() as f32 + 6.;
+                        if x + width > bounds.x + bounds.w { break; }
+                        let badge = figleaf::Rect::new(x, bounds.y, width, 11.);
+                        push_figleaf_batch(&mut batches, clip, shapes.items().len());
+                        shapes.shape(figleaf::Shape::rect(badge).radius(3.).fill([0., 0., 0., 0.31])
+                            .stroke(1., [1., 1., 1., 0.46], figleaf::StrokeAlign::Inside));
+                        push_figleaf_batch(&mut batches, clip, shapes.items().len());
+                        shapes.text(figleaf::Text::new(label, badge).font(style.font)
+                            .size(style.size, style.line_height).letter_spacing(style.letter_spacing)
+                            .align(figleaf::paint::Align::Center, figleaf::paint::Align::Center)
+                            .color([1.; 4]));
+                        x += width + 3.;
+                    }
                 }
                 Item::TagRow { x, y, width, labels, compact } => {
                     self.text.set_interface(false);
