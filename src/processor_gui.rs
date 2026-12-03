@@ -124,6 +124,8 @@ fn downsize_field(scales: &[ScaleOption]) -> Option<Field> {
 const FOOTER_H: f32 = CUT_STATUS_H;
 /// A frame being rendered: the source palette's amber, pulsed while busy.
 const RENDERING: u32 = 0xe6ac69;
+/// A failed render's outline and title in the progress panel.
+const RENDER_ERROR: u32 = 0xff5a5f;
 /// Figma Switch: a 27px thumb travel, settling in 180ms with ease-out.
 const SWITCH_SLIDE_S: f32 = 0.18;
 #[derive(Clone, Copy)]
@@ -1411,6 +1413,10 @@ pub struct Panel {
     busy: bool,
     feedback: Option<StageFeedback>,
     render_result: Option<bool>,
+    /// Why the last render failed (not a cancel): shown in the progress
+    /// panel until the next render or settings change, and turns its Render
+    /// button into Redo.
+    render_error: Option<String>,
     show_rendered: bool,
     /// `--processor-render`: a Render press waiting for the first tick.
     render_queued: bool,
@@ -1522,6 +1528,7 @@ impl Default for Panel {
             busy: false,
             feedback: None,
             render_result: None,
+            render_error: None,
             show_rendered: true,
             render_queued: false,
             render_elapsed: Duration::ZERO,
@@ -1697,6 +1704,7 @@ impl Panel {
         if !self.busy {
             self.feedback = None;
             self.render_result = None;
+            self.render_error = None;
             self.preview_count = 0;
             self.changed_count = 0;
             self.render_elapsed = Duration::ZERO;
@@ -2058,6 +2066,7 @@ impl Panel {
         if !self.busy {
             self.feedback = None;
             self.render_result = None;
+            self.render_error = None;
             self.preview_count = 0;
             self.changed_count = 0;
             self.status = "Preparing render…".into();
@@ -2104,6 +2113,7 @@ impl Panel {
         self.progress = None;
         self.feedback = None;
         self.render_result = None;
+        self.render_error = None;
         self.preview_count = 0;
         self.changed_count = 0;
         self.status = job.status.clone();
@@ -2127,6 +2137,7 @@ impl Panel {
             render.elapsed = Some(self.render_elapsed);
         }
         self.render_result = Some(false);
+        self.render_error = None;
         self.status = "Frame preview cancelled".into();
     }
     /// One frame back or forward on the chain's OUTPUT grid (the source's
@@ -3030,7 +3041,7 @@ impl Panel {
         self.draw_preset_controls(items, self.preset_buttons(vp));
         self.draw_fields(items, viewport, self.fields_clip(vp));
         let [preview, export] = self.inspector_actions(vp);
-        for (r, label, disabled) in [(preview, "Preview Frame", !self.modifies_video()), (export, "Export Render", false)] {
+        for (r, label, disabled) in [(preview, "Preview", !self.modifies_video()), (export, "Export", false)] {
             draw_cut_footer_button(items, r, label, "", false, hit(r, self.cursor.0, self.cursor.1), disabled);
         }
     }
@@ -3805,6 +3816,7 @@ impl Panel {
                         self.progress = None;
                         if let Err(e) = result {
                             self.feedback = None;
+                            self.render_error = Some(e.clone());
                             self.status = e;
                         } else {
                             self.status = if self.changed_count == 0 && self.preview_count > 0 {
@@ -4446,7 +4458,8 @@ impl Panel {
         } else {
             match self.render_result {
                 Some(true) => "Frame preview ready",
-                Some(false) => "Frame preview error",
+                Some(false) if self.render_error.is_some() => "Render failed",
+                Some(false) => "Frame preview stopped",
                 None => "Frame preview",
             }
         };
@@ -4476,9 +4489,13 @@ impl Panel {
         } else {
             format!("Render {} to preview the enabled chain", LENGTHS[self.length].1)
         };
+        // A failure is the panel's whole message: red outline and title, the
+        // error itself in place of the phase line and the bar.
+        let error = self.render_error.as_deref().filter(|_| !self.busy);
+        let ink = if error.is_some() { hex_color(RENDER_ERROR) } else { ink };
         items.push(Item::Rect(RectItem { radius: 7.0, border_w: 1.0,
-            border_color: hex_color(0x303235),
-            ..RectItem::new(r, hex_color(0x0a0a0a)) }));
+            border_color: hex_color(if error.is_some() { RENDER_ERROR } else { 0x303235 }),
+            ..RectItem::new(r, hex_color(if error.is_some() { 0x1a0d0e } else { 0x0a0a0a })) }));
         let heading = if self.busy || self.render_result.is_some() {
             format!("{title} · {:.1}s", elapsed.as_secs_f64())
         } else { title.into() };
@@ -4509,7 +4526,14 @@ impl Panel {
         items.push(Item::Rect(RectItem { radius: 5.0, border_w: 1.0, border_color: border,
             ..RectItem::new(control, fill) }));
         ui_label(items, control.x + control.w / 2.0, control.y + control.h / 2.0, 11.0,
-            control_ink, if self.busy { "Cancel" } else { "Render" }, Align::Center, control.w - 12.0);
+            control_ink, if self.busy { "Cancel" } else if error.is_some() { "Redo" } else { "Render" },
+            Align::Center, control.w - 12.0);
+        if let Some(error) = error {
+            // Two wrapped rows under the controls; the panel's clip ends a longer one.
+            items.push(Item::Text(TextItem { interface: true, wrap: Some((r.w - 24.0).max(1.0)),
+                ..TextItem::new(r.x + 12.0, r.y + 33.0, 10.0, hex_color(0xffb4b6), error) }));
+            return;
+        }
         let mut line = phase;
         if many {
             let at = self.preview_count as usize + 1;
@@ -6580,9 +6604,16 @@ mod tests {
         *live.lock().unwrap() = Some((generation, feedback(100, Some(100))));
         panel.tick(&info, 0.2, None, &mut uploads, 1);
         assert_eq!(panel.render_result, Some(false), "a failed preview is never 100% complete");
+        assert_eq!(panel.render_error.as_deref(), Some("example failure"));
+        let mut items = vec![];
+        panel.draw_progress(&mut items, PageViewport::new((1280.0, 720.0), true));
+        let has = |items: &[Item], s: &str| items.iter().any(|i| matches!(i, Item::Text(t) if t.text == s));
+        assert!(has(&items, "example failure") && has(&items, "Redo") && !has(&items, "Render"),
+            "a failure shows its message and offers Redo");
         assert!(!panel.busy);
         panel.request_preview();
         assert!(panel.feedback.is_none() && panel.render_result.is_none());
+        assert!(panel.render_error.is_none(), "Redo clears the failure");
         panel.tick(&info, 0.2, None, &mut uploads, 1);
         assert!(panel.busy);
         let generation = panel.generation;
