@@ -8388,10 +8388,16 @@ pub(crate) fn sidebar_section_body(section: RectPx) -> RectPx {
 }
 
 pub(crate) fn sidebar_heading(items: &mut Vec<Item>, x: f32, cy: f32, width: f32, title: &str, count: Option<usize>) {
-    let mut title_width = width;
+    sidebar_heading_reserving(items, x, cy, width, title, count, 0.);
+}
+
+/// A section heading whose title stops `reserve` short of the count pill,
+/// for a control that sits between them.
+pub(crate) fn sidebar_heading_reserving(items: &mut Vec<Item>, x: f32, cy: f32, width: f32, title: &str, count: Option<usize>, reserve: f32) {
+    let mut title_width = width - reserve;
     if let Some(count) = count {
         let count = count.to_string();
-        let w = 29_f32.max(14. + count.len() as f32 * 8.);
+        let w = sidebar_count_w(count.len());
         let pill = RectPx { x: x + width - w, y: cy - 8., w, h: 16. };
         items.push(Item::Rect(RectItem { radius: 8., ..RectItem::new(pill, hex_color(0x222222)) }));
         inspector_label(items, pill.x + w / 2., cy, 12., hex_color(0xd1d1d1), count, Align::Center, w);
@@ -8399,6 +8405,26 @@ pub(crate) fn sidebar_heading(items: &mut Vec<Item>, x: f32, cy: f32, width: f32
     }
     items.push(Item::Text(TextItem { header: true, valign: VAlign::Middle, max_width: Some(title_width.max(0.)),
         ..TextItem::new(x, cy, 13., hex_color(SOURCE_INK), title) }));
+}
+
+fn sidebar_count_w(digits: usize) -> f32 { 29_f32.max(14. + digits as f32 * 8.) }
+
+/// What a heading gives up for its Clear button: the button and its gap.
+pub(crate) const SIDEBAR_CLEAR_RESERVE: f32 = 44.;
+
+/// The Clear button of a list heading, left of the count pill: one
+/// rectangle for drawing and hit testing. Same arguments as the heading.
+pub(crate) fn sidebar_clear(x: f32, cy: f32, width: f32, count: usize) -> RectPx {
+    let w = SIDEBAR_CLEAR_RESERVE - 6.;
+    RectPx { x: x + width - sidebar_count_w(count.to_string().len()) - 6. - w, y: cy - 8., w, h: 16. }
+}
+
+pub(crate) fn draw_sidebar_clear(items: &mut Vec<Item>, r: RectPx, hovered: bool, enabled: bool) {
+    let live = hovered && enabled;
+    items.push(Item::Rect(RectItem { radius: 8., border_w: 1., border_color: hex_color(if live { 0x666666 } else { 0x2e2e2e }),
+        ..RectItem::new(r, hex_color(if live { 0x242424 } else { 0x121212 })) }));
+    inspector_label(items, r.x + r.w / 2., r.y + r.h / 2., 11., hex_color(if !enabled { 0x5a5a5a } else if live { 0xe6e6e6 } else { 0x9a9a9a }),
+        "Clear", Align::Center, r.w);
 }
 
 /// Layout input shared by the Process and Export pages.

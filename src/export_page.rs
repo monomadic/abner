@@ -61,6 +61,8 @@ pub(crate) enum Action {
     Export,
     EditFilename,
     OpenExport(usize),
+    /// Drop every job that is not running or waiting from the queue.
+    ClearQueue,
     RevealDirectory,
     Pause,
     Resume,
@@ -513,6 +515,26 @@ impl Page {
         page.source = page.preview_source.clone();
         self.history.push(page);
         self.queue_scroll = 0;
+    }
+    /// Queue rows Clear would take: every job that is neither running nor waiting.
+    fn clearable(&self) -> usize {
+        self.history.iter().filter(|p| !p.busy()).count() + usize::from(self.record.is_some() && !self.busy())
+    }
+    /// Empty the queue of everything finished, failed or stopped. Running and
+    /// waiting jobs stay (each has its own cancel), and no file is touched.
+    fn clear_queue(&mut self) {
+        let cleared = self.clearable();
+        self.history.retain(Self::busy);
+        if self.record.is_some() && !self.busy() {
+            // The shown job goes like the rest: back to the source preview.
+            self.swap_preview(&mut Self::default());
+            self.original = false;
+            self.dirty = true;
+        }
+        self.queue_scroll = 0;
+        if cleared > 0 {
+            self.status = format!("Cleared {cleared} export{} from the queue", if cleared == 1 { "" } else { "s" });
+        }
     }
     pub fn has_jobs(&self) -> bool { self.busy() || self.history.iter().any(Self::busy) }
     fn queue_rect(&self, l: Layout) -> RectPx {
@@ -1117,6 +1139,7 @@ impl Page {
         let enabled = match action {
             Action::Play | Action::Step(_) | Action::Keyframe(_) => !self.frames.is_empty(),
             Action::Lossless => self.copy_unavailable.is_none(),
+            Action::ClearQueue => self.clearable() > 0,
             Action::Container(Container::Mp4) => !self.prores || self.lossless,
             _ => true,
         };
@@ -1147,6 +1170,12 @@ impl Page {
             self.control(RectPx { x: settings.directory.x + 38., w: settings.directory.w - 38., ..settings.directory }, "", false, Action::RevealDirectory),
             self.control(settings.export, "Export", false, Action::Export),
         ]);
+        let jobs = self.history.len() + usize::from(self.record.is_some());
+        if jobs > 0 {
+            let head = self.queue_rect(l);
+            actions.push(self.control(crate::app::sidebar_clear(head.x, head.y + crate::app::SECTION_HEAD_H / 2., head.w, jobs),
+                "Clear finished exports", false, Action::ClearQueue));
+        }
         let queue = crate::app::sidebar_section_body(self.queue_rect(l));
         // A short window's queue still holds one row, at the compact height.
         let (height, pitch, pad) = if queue.h >= QUEUE_ROW + 12. { (QUEUE_ROW, QUEUE_PITCH, 6.) } else { (34., 38., 4.) };
@@ -1227,6 +1256,7 @@ impl Page {
         if !matches!(a, Action::EditFilename) && !self.finish_filename() { return None; }
         match a {
             Action::CloseLog => self.log.shown = false,
+            Action::ClearQueue => self.clear_queue(),
             Action::OpenExport(index) => {
                 if index < self.history.len() {
                     let mut page = self.history.remove(index);
@@ -1361,7 +1391,8 @@ impl Page {
         let body = crate::app::sidebar_section_body(queue);
         items.push(Item::Rect(RectItem { radius: 14., border_w: 1., border_color: hex_color(0x2e2e2e),
             ..RectItem::new(body, hex_color(0x000000)) }));
-        crate::app::sidebar_heading(items, queue.x, queue.y + crate::app::SECTION_HEAD_H / 2., queue.w, "Export Queue", Some(jobs));
+        crate::app::sidebar_heading_reserving(items, queue.x, queue.y + crate::app::SECTION_HEAD_H / 2., queue.w, "Export Queue", Some(jobs),
+            if jobs > 0 { crate::app::SIDEBAR_CLEAR_RESERVE } else { 0. });
     }
 
     // Keep the explicit geometry/pipeline inputs at this boundary.
@@ -1536,6 +1567,7 @@ impl Page {
                         ..TextItem::new(r.x+12.,r.y+r.h/2.,11.,field_ink,value)}));
                     if self.filename_edit.is_some() && let Some(Item::Text(text)) = items.last_mut() { self.filename_cursor.show(text); }
                 }
+                Action::ClearQueue => crate::app::draw_sidebar_clear(items, r, hovered, enabled),
                 Action::OpenExport(index)=>{
                     let page = self.history.get(index).unwrap_or(self);
                     let name = page.record.as_deref().and_then(|p| p.file_name())
@@ -1790,6 +1822,33 @@ mod tests {
         tx.send(Ok(PathBuf::from("first.mp4"))).unwrap();
         p.poll(&mut vec![], 3);
         assert!(!p.has_jobs()); assert!(!launched.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn clear_empties_the_queue_of_finished_jobs_and_keeps_running_ones() {
+        let vp = PageViewport::new((720., 480.), true);
+        let clear = |p: &Page| p.actions(vp).into_iter().find(|c| c.action == Action::ClearQueue);
+        let mut p = Page::default();
+        assert!(clear(&p).is_none(), "an empty queue has nothing to clear");
+        // One finished job, one still running, and a finished one on show.
+        p.record = Some(PathBuf::from("done.mp4")); p.path = p.record.clone();
+        p.archive();
+        let (_tx, done) = mpsc::channel();
+        let cancel = Cancellation::default();
+        p.record = Some(PathBuf::from("running.mp4"));
+        p.job = Some(Job { pause: Arc::default(), launch: None, latest: Arc::default(), stage: Arc::default(), frame: Arc::default(), done,
+            cancel: cancel.clone(), active: Arc::default(), copy_cancel: Arc::default() });
+        p.archive();
+        p.record = Some(PathBuf::from("shown.mp4")); p.path = p.record.clone();
+        let button = clear(&p).unwrap();
+        assert!(button.enabled);
+        assert_eq!(p.click(vp, button.rect.x + 4., button.rect.y + 4.), Some(Action::ClearQueue));
+        p.apply(Action::ClearQueue);
+        assert_eq!(p.history.len(), 1);
+        assert_eq!(p.history[0].record.as_deref(), Some(std::path::Path::new("running.mp4")));
+        assert!(cancel.check().is_ok() && p.has_jobs(), "a running export is not cancelled");
+        assert!(p.record.is_none() && p.path.is_none(), "the shown job leaves with the rest");
+        assert!(!clear(&p).unwrap().enabled, "only a running job is left");
     }
 
     #[test]

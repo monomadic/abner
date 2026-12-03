@@ -2346,6 +2346,31 @@ impl Panel {
         }
         self.status = "Render deleted".into();
     }
+    /// Renders of the focused source that are neither running nor queued.
+    fn clearable_renders(&self) -> Vec<u64> {
+        let live = self.busy.then_some(self.rendering);
+        self.visible_renders()
+            .filter(|r| live != Some(r.id) && !self.queue.iter().any(|j| j.id == r.id))
+            .map(|r| r.id).collect()
+    }
+    /// The heading's Clear: every finished render of the focused source goes,
+    /// saved previews included. A running or queued one stays; its bin cancels it.
+    fn clear_renders(&mut self) {
+        let ids = self.clearable_renders();
+        for &id in &ids { self.delete_render(id); }
+        // A saved preview that would not delete has left its reason in the status.
+        let left = self.clearable_renders().len();
+        if left == 0 && !ids.is_empty() {
+            self.status = format!("Cleared {} render{}", ids.len(), if ids.len() == 1 { "" } else { "s" });
+        }
+    }
+    /// The Clear button in the renders heading; none while the list is empty.
+    fn renders_clear(&self, viewport: PageViewport) -> Option<RectPx> {
+        let (_, pane) = self.detail(viewport);
+        let count = self.visible_renders().count();
+        let r = crate::app::sidebar_clear(pane.x, pane.y + SECTION_HEAD_H / 2.0 + 2.0, pane.w, count);
+        (count > 0 && r.y + r.h <= pane.y + pane.h).then_some(r)
+    }
     /// History belongs to the focused source, just like its preview cache.
     fn visible_renders(&self) -> impl DoubleEndedIterator<Item = &Render> {
         self.renders.iter().filter(|r| r.owner == self.input_owner)
@@ -3617,6 +3642,8 @@ impl Panel {
             let renders = self.renders_list(viewport);
             if grip.h > 0.0 && hit(grip, x, y) {
                 self.toggle_detail();
+            } else if self.renders_clear(viewport).is_some_and(|r| hit(r, x, y)) {
+                self.clear_renders();
             } else if hit(renders, x, y) {
                 let n = ((y - renders.y + self.renders_scroll) / RENDER_PITCH) as usize;
                 let row = self.render_row(n, viewport);
@@ -4128,7 +4155,12 @@ impl Panel {
             let list = self.renders_list(viewport);
             items.push(Item::Rect(RectItem { radius: 14., border_w: 1., border_color: hex_color(0x2e2e2e), ..RectItem::new(list, hex_color(0x121212)) }));
             let hy = pane.y + SECTION_HEAD_H / 2.0 + 2.0;
-            crate::app::sidebar_heading(items, pane.x, hy, pane.w, "Renders", Some(self.visible_renders().count()));
+            let clear = self.renders_clear(viewport);
+            crate::app::sidebar_heading_reserving(items, pane.x, hy, pane.w, "Renders", Some(self.visible_renders().count()),
+                if clear.is_some() { crate::app::SIDEBAR_CLEAR_RESERVE } else { 0. });
+            if let Some(r) = clear {
+                crate::app::draw_sidebar_clear(items, r, over(r), !self.clearable_renders().is_empty());
+            }
             items.push(Item::Clip(Some(list)));
             if self.visible_renders().next().is_none() {
                 items.push(Item::Text(TextItem { regular: true, wrap: Some(pane.w - 32.0),
@@ -4895,6 +4927,22 @@ mod tests {
         p.delete_render(second);
         assert!(p.frames.is_empty() && p.current.is_none());
         assert_eq!(p.renders.len(), 1);
+        // The heading's Clear takes every finished render of this source,
+        // and leaves one that is still rendering.
+        p.begin_render(3.0, "frame");
+        deliver(&mut p, 3.0, 1);
+        p.begin_render(4.0, "frame");
+        p.busy = true;
+        let running = p.rendering;
+        assert_eq!(p.clearable_renders().len(), 2);
+        p.clear_renders();
+        assert_eq!(p.renders.iter().map(|r| r.id).collect::<Vec<_>>(), [running]);
+        assert!(p.busy && p.cancel.check().is_ok());
+        assert_eq!(p.status, "Cleared 2 renders");
+        p.delete_render(running);
+        p.begin_render(1.0, "frame");
+        deliver(&mut p, 1.0, 1);
+        let first = p.rendering;
         // A render whose frames are gone leaves the list.
         p.open_render(first);
         p.frames.clear();

@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-04 — Clear the Renders and Export Queue lists
+
+Both sidebar headings carry a Clear button left of the count pill (`app::sidebar_clear`, one rectangle drawn and hit). On Process it deletes every finished render of the focused source, saved previews included (`Panel::clear_renders`). On Export it drops every finished, failed or stopped job from the queue, the shown one too, and touches no file (`Page::clear_queue`). A running or queued job stays in both lists; it keeps its own cancel.
+
 ## 2026-12-04 — Recover interrupted encodes
 
 Abner saves queued and running exports, crop encodes, timeline renders and GOP repairs before work starts. On launch, each interrupted job can be recovered, deferred or discarded. A missing source can be located again, and an unavailable or occupied output can be redirected. Matroska cut and packet-copy jobs can resume the final remux when the completed intermediate movie and source still match their checkpoint. Other jobs restart with their original settings.
