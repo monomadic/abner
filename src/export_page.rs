@@ -55,6 +55,7 @@ impl Container {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Action {
+    Selector(Selector),
     Preset(bool),
     Lossless,
     Container(Container),
@@ -76,6 +77,24 @@ pub(crate) enum Action {
     Seek(f64),
     Reveal,
     CloseLog,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Selector { Codec, Container }
+
+impl Selector {
+    fn choices(self) -> &'static [(&'static str, Action)] {
+        match self {
+            Self::Codec => &[("Copy", Action::Lossless), ("HEVC", Action::Preset(false)), ("ProRes", Action::Preset(true))],
+            Self::Container => &[("MOV", Action::Container(Container::Mov)), ("MP4", Action::Container(Container::Mp4)),
+                ("MKV", Action::Container(Container::Mkv)), ("WebP", Action::Container(Container::Webp))],
+        }
+    }
+
+    fn field(self, layout: &SettingsLayout) -> RectPx {
+        let y = match self { Self::Codec => layout.codec, Self::Container => layout.container };
+        RectPx { x: layout.x, y, w: layout.width, h: 21. }
+    }
 }
 
 struct ExportControl {
@@ -190,6 +209,7 @@ pub(crate) struct Page {
     pub lossless: bool,
     pub copy_unavailable: Option<&'static str>,
     container: Container,
+    dropdown: Option<crate::dropdown::Dropdown<Selector>>,
     pub following: bool,
     pub original: bool,
     /// The timeline's kept ranges (empty = unedited): before a job runs the
@@ -242,6 +262,7 @@ impl Default for Page {
             lossless: false,
             copy_unavailable: None,
             container: Container::Mkv,
+            dropdown: None,
             following: true,
             original: false,
             keeps: Vec::new(),
@@ -561,6 +582,7 @@ impl Page {
         self.settings(l).queue
     }
     pub fn scroll(&mut self, dy: f32, cursor: (f32,f32), viewport: PageViewport) -> bool {
+        if self.dropdown_open() { return true; }
         let log = self.layout(viewport).log;
         if log.h > 0. && hit(RenderLog::body(log), cursor.0, cursor.1) {
             let live = self.busy();
@@ -1125,11 +1147,67 @@ impl Page {
         self.show_frame(index);
     }
 
+    pub fn dropdown_open(&self) -> bool { self.open && self.dropdown.is_some() }
+
+    fn dropdown_bounds(&self, viewport: PageViewport) -> Option<RectPx> {
+        let menu = self.dropdown.as_ref()?;
+        Some(menu.bounds(menu.target.field(&self.settings(self.layout(viewport))), viewport.size))
+    }
+
+    pub fn dropdown_hover(&mut self, viewport: PageViewport, x: f32, y: f32) {
+        if let Some(bounds) = self.dropdown_bounds(viewport) {
+            let menu = self.dropdown.as_mut().unwrap();
+            if let Some(i) = menu.row_at(bounds, x, y) { menu.focus = i; }
+        }
+    }
+
+    pub fn dropdown_click(&mut self, viewport: PageViewport, x: f32, y: f32) {
+        let Some(bounds) = self.dropdown_bounds(viewport) else { return };
+        let menu = self.dropdown.take().unwrap();
+        if let Some(i) = menu.row_at(bounds, x, y) {
+            self.choose(menu.target, i);
+        }
+    }
+
+    fn choose(&mut self, target: Selector, index: usize) {
+        let action = target.choices()[index].1;
+        if self.enabled(action) { self.apply(action); }
+    }
+
+    fn selected_choice(&self, target: Selector) -> usize {
+        let current = match target {
+            Selector::Codec if self.lossless => Action::Lossless,
+            Selector::Codec => Action::Preset(self.prores),
+            Selector::Container => Action::Container(self.container),
+        };
+        target.choices().iter().position(|&(_, action)| action == current).unwrap()
+    }
+
     pub fn enter(&mut self) {
+        self.dropdown = None;
         self.open = true;
         self.dirty = true;
     }
     pub fn key(&mut self, k: Key) -> bool {
+        if let Some(mut menu) = self.dropdown.take() {
+            match k {
+                Key::Enter | Key::Space => self.choose(menu.target, menu.focus),
+                Key::Escape | Key::Tab => {}
+                _ => {
+                    if matches!(k, Key::Up | Key::Down) {
+                        let previous = menu.focus;
+                        loop {
+                            let at = menu.focus;
+                            menu.step(k == Key::Down);
+                            if self.enabled(menu.target.choices()[menu.focus].1) { break; }
+                            if menu.focus == at { menu.focus = previous; break; }
+                        }
+                    }
+                    self.dropdown = Some(menu);
+                }
+            }
+            return true;
+        }
         if self.editing_filename() {
             match k {
                 Key::Escape => { self.bitrate_edit = None; self.filename_edit = None; self.filename_cursor = Cursor::default(); }
@@ -1153,34 +1231,27 @@ impl Page {
             _ => false,
         }
     }
-    fn control(&self, rect: RectPx, label: &'static str, selected: bool, action: Action) -> ExportControl {
-        let enabled = match action {
+    fn enabled(&self, action: Action) -> bool {
+        match action {
             Action::Play | Action::Step(_) | Action::Keyframe(_) => !self.frames.is_empty(),
             Action::Lossless => self.copy_unavailable.is_none(),
             Action::ClearQueue => self.clearable() > 0,
             Action::Container(Container::Mp4) => !self.prores || self.lossless,
             _ => true,
-        };
-        ExportControl { rect, label, selected, action, enabled }
+        }
+    }
+
+    fn control(&self, rect: RectPx, label: &'static str, selected: bool, action: Action) -> ExportControl {
+        ExportControl { rect, label, selected, action, enabled: self.enabled(action) }
     }
 
     fn sidebar_actions(&self, l: Layout) -> Vec<ExportControl> {
         let settings = self.settings(l);
-        let third = (settings.width - 4.) / 3.;
-        let r = |col: f32, y| RectPx { x: settings.x + col*(third+2.), y, w: third, h: 21. };
-        let webp = self.container == Container::Webp;
-        let quarter = (settings.width - 6.) / 4.;
-        let mut actions: Vec<_> = [("MOV", Container::Mov), ("MP4", Container::Mp4),
-            ("MKV", Container::Mkv), ("WebP", Container::Webp)].into_iter().enumerate()
-            .map(|(col, (label, container))| self.control(RectPx { x: settings.x + col as f32 * (quarter + 2.),
-                y: settings.container, w: quarter, h: 21. }, label, self.container == container,
-                Action::Container(container))).collect();
-        if !webp {
-            actions.extend([
-                self.control(r(0., settings.codec), "Copy", self.lossless, Action::Lossless),
-                self.control(r(1., settings.codec), "HEVC", !self.prores && !self.lossless, Action::Preset(false)),
-                self.control(r(2., settings.codec), "ProRes", self.prores && !self.lossless, Action::Preset(true)),
-            ]);
+        let mut actions = Vec::new();
+        for selector in [Selector::Codec, Selector::Container] {
+            if selector == Selector::Codec && self.container == Container::Webp { continue; }
+            let label = selector.choices()[self.selected_choice(selector)].0;
+            actions.push(self.control(selector.field(&settings), label, false, Action::Selector(selector)));
         }
         actions.extend([
             self.control(settings.grip, "Toggle export queue", false, Action::ToggleQueue),
@@ -1279,6 +1350,10 @@ impl Page {
     pub fn apply(&mut self, a: Action) -> Option<PathBuf> {
         if !matches!(a, Action::EditFilename) && !self.finish_filename() { return None; }
         match a {
+            Action::Selector(target) => {
+                let labels = target.choices().iter().map(|&(name, _)| name.to_owned()).collect();
+                self.dropdown = Some(crate::dropdown::Dropdown::new(target, labels, Some(self.selected_choice(target))));
+            }
             Action::CloseLog => self.log.shown = false,
             Action::ToggleQueue => self.queue_fold.toggle(),
             Action::ClearQueue => self.clear_queue(),
@@ -1553,6 +1628,12 @@ impl Page {
             let hovered = enabled && hit(r, cursor.0, cursor.1);
             let disabled = !enabled;
             match a {
+                Action::Selector(target) => {
+                    items.push(Item::Rect(RectItem { radius: 4., border_w: 1., border_color: hex_color(0x303234),
+                        ..RectItem::new(r, hex_color(if hovered { 0x1a1a1a } else { 0x0a0a0a })) }));
+                    let label = crate::dropdown::trigger(items, r, self.dropdown.as_ref().is_some_and(|m| m.target == target));
+                    export_label(items, label, t, 11., ink, false, Align::Center);
+                }
                 Action::ChooseDirectory=>{
                     items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(r.x,r.y,r.w,r.h)).radii([7.,0.,0.,7.]).fill(hex_color(if hovered{0x484948}else{0x343534}))));
                     items.push(Item::FrameIcon{x:r.x+(r.w-20.)/2.,y:r.y+(r.h-20.)/2.,index:6});
@@ -1654,6 +1735,10 @@ impl Page {
                     export_label(items,r,t,10.,if disabled{hex_color(0x686868)}else{ink},true,Align::Center);
                 }
             }
+        }
+
+        if let (Some(menu), Some(bounds)) = (&self.dropdown, self.dropdown_bounds(viewport)) {
+            menu.draw(items, bounds, |i| self.enabled(menu.target.choices()[i].1));
         }
 
     }
@@ -2024,13 +2109,56 @@ mod tests {
         page.prores = true;
         page.lossless = false;
         page.copy_unavailable = Some("Source requires re-encoding".into());
-        for action in [Action::Play, Action::Step(true), Action::Keyframe(false),
-            Action::Lossless, Action::Container(Container::Mp4)] {
+        for action in [Action::Play, Action::Step(true), Action::Keyframe(false)] {
             let control = page.actions(viewport).into_iter().find(|c| c.action == action).unwrap();
             assert!(!control.enabled);
             let r = control.rect;
             assert_eq!(page.click(viewport, r.x + r.w / 2., r.y + r.h / 2.), None);
         }
+    }
+
+    #[test]
+    fn export_selectors_apply_choices_and_preserve_format_constraints() {
+        let viewport = PageViewport::new((1280., 800.), true);
+        let mut page = Page::default();
+        page.enter();
+        let open = |page: &mut Page, selector: Selector| {
+            let rect = selector.field(&page.settings(page.layout(viewport)));
+            let action = page.click(viewport, rect.x + 8., rect.y + 10.).unwrap();
+            assert_eq!(action, Action::Selector(selector));
+            page.apply(action);
+            assert!(page.dropdown_open());
+        };
+        let click_row = |page: &mut Page, index: usize| {
+            let r = page.dropdown_bounds(viewport).unwrap();
+            page.dropdown_click(viewport, r.x + 12., r.y + 17. + 26. * index as f32);
+        };
+        page.set_copy_unavailable(Some("Enabled processors require rendering"));
+        open(&mut page, Selector::Codec);
+        click_row(&mut page, 0);
+        assert!(!page.lossless);
+        open(&mut page, Selector::Container);
+        click_row(&mut page, 1);
+        assert_eq!(page.container, Container::Mp4);
+        open(&mut page, Selector::Codec);
+        click_row(&mut page, 2);
+        assert!(page.prores);
+        assert_eq!(page.container, Container::Mov);
+        open(&mut page, Selector::Container);
+        click_row(&mut page, 1);
+        assert_eq!(page.container, Container::Mov);
+        open(&mut page, Selector::Container);
+        page.key(Key::Down);
+        page.key(Key::Enter);
+        assert_eq!(page.container, Container::Mkv);
+        open(&mut page, Selector::Container);
+        page.key(Key::Up);
+        page.key(Key::Escape);
+        assert_eq!(page.container, Container::Mkv);
+        open(&mut page, Selector::Container);
+        click_row(&mut page, 3);
+        assert_eq!(page.container, Container::Webp);
+        assert!(!page.actions(viewport).iter().any(|c| c.action == Action::Selector(Selector::Codec)));
     }
 
     #[test]
