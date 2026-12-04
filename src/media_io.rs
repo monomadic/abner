@@ -1,5 +1,6 @@
 //! Native indexed media I/O. Payloads stay on disk until needed; no media helper processes.
 use crate::cut::{Cue, FrameInfo};
+use abner_processing::movie_output::{self, MovieScratch};
 use anyhow::{Context, Result, ensure};
 use filmcraft_isobmff::{self as mp4, CodecConfig, SampleEntry};
 use std::{
@@ -921,21 +922,11 @@ pub(crate) fn write_new_export(dest: &Path, write: impl FnOnce(&Path) -> Result<
 struct ExportOutput(PathBuf);
 impl ExportOutput {
     fn new(dest: &Path) -> Result<Self> {
-        loop {
-            let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let mut name = dest.file_stem().unwrap_or_default().to_os_string();
-            name.push(format!(".partial.{}.{}", std::process::id(), n));
-            if let Some(ext) = dest.extension() {
-                name.push(".");
-                name.push(ext);
-            }
-            let path = dest.with_file_name(name);
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(_) => return Ok(Self(path)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e.into()),
-            }
-        }
+        let (path, _) = movie_output::create_partial(dest)?;
+        Ok(Self(path))
+    }
+    fn validate_movie(&self) -> Result<()> {
+        movie_output::validate_muxed_movie(&self.0).map_err(anyhow::Error::msg)
     }
     fn publish(self, dest: &Path, seated: Option<Pending>) -> Result<()> {
         let source = seated.as_ref().map_or(&self.0, |file| &file.0);
@@ -2248,6 +2239,7 @@ fn export_input(input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], co
     {
         remux_mkv(&temp.0, dest, chapters, &meta, &subs, source_rotation)?;
     } else {
+        temp.validate_movie()?;
         std::fs::rename(&temp.0, dest)?;
     }
     temp.published();
@@ -2821,7 +2813,7 @@ pub(crate) fn repair_destination(path: &Path) -> Result<PathBuf> {
 // Final exports read subtitles from the original container. The intermediate
 // MP4 only needs video and audio, including when the source has ASS or PGS.
 pub(crate) fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: &AtomicBool,
-    carry_subtitles: bool, target: Option<&Path>) -> Result<PathBuf> {
+    final_movie: bool, target: Option<&Path>) -> Result<PathBuf> {
     cancelled(cancel)?;
     ensure!(!regions.is_empty(), "No GOPs need encoding");
     let input = Input::open(path)?;
@@ -2897,8 +2889,8 @@ pub(crate) fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: 
         }
     }
     let dest = match target { Some(path) => path.to_owned(), None => repair_destination(path)? };
-    let temp = pending(&dest)?;
-    let mut mux = new_mux(&source_meta(&input, path), &temp.0, &dest)?;
+    let (mut temp, _) = MovieScratch::new(&dest)?;
+    let mut mux = new_mux(&source_meta(&input, path), temp.path(), &dest)?;
     let scale = match &input.container {
         Container::Mp4(f) => f.tracks[vi].timescale,
         _ => SCALE,
@@ -3036,7 +3028,7 @@ pub(crate) fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: 
         .tracks
         .iter()
         .enumerate()
-        .filter(|(_, t)| t.kind == Kind::Audio || (carry_subtitles && t.kind == Kind::Subtitle))
+        .filter(|(_, t)| t.kind == Kind::Audio || (final_movie && t.kind == Kind::Subtitle))
     {
         if let Container::Mp4(f) = &input.container {
             let original = &f.tracks[ti];
@@ -3090,8 +3082,8 @@ pub(crate) fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: 
         }
     }
     mux.finish()?;
-    text_handlers(&temp.0)?;
-    carry_transform(&input, &temp.0)?;
+    text_handlers(temp.path())?;
+    carry_transform(&input, temp.path())?;
     let chapters = crate::media_metadata::timeline(path)
         .map_err(anyhow::Error::msg)?
         .map(|t| t.chapters)
@@ -3101,8 +3093,12 @@ pub(crate) fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: 
         .enumerate()
         .map(|(i, c)| ExportChapter::new(c.start, chapters.get(i + 1).map_or(duration, |n| n.start), c.title.clone()))
         .collect();
-    add_mp4_chapters(&temp.0, &chapters, false)?;
-    let result = Input::open(&temp.0)?;
+    add_mp4_chapters(temp.path(), &chapters, false)?;
+    if final_movie {
+        // Internal GOP-repair movies feed another muxer; validate the final export.
+        temp.validate().map_err(anyhow::Error::msg)?;
+    }
+    let result = Input::open(temp.path())?;
     let out = &result.tracks[result.video()?];
     let mut rendered: Vec<_> = out.samples.iter().map(|s| s.pts).collect();
     rendered.sort_by(f64::total_cmp);
@@ -3121,9 +3117,9 @@ pub(crate) fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: 
             .any(|s| s.key && (s.pts - b).abs() < 0.0001)),
         "Rendered boundaries are not keyframes; source unchanged"
     );
-    inspect(&temp.0, cancel, |_| true)?;
+    inspect(temp.path(), cancel, |_| true)?;
     cancelled(cancel)?;
-    publish_by_rename(&temp.0, &dest)?;
+    publish_by_rename(temp.path(), &dest)?;
     Ok(dest)
 }
 
@@ -3486,6 +3482,7 @@ pub(crate) fn pipeline_export_with_inputs(
     let tags: &[(String, String)] = if mp4_brand(dest) { &meta.mp4 } else { &[] };
     finish_mp4(&temp.0, chapters, true, tags, None)?;
     wait()?;
+    temp.validate_movie()?;
     temp.publish(dest, None)
 }
 
@@ -4178,6 +4175,55 @@ mod tests {
             .collect();
         assert_eq!(partials.len(), 1);
         assert!(std::fs::metadata(&partials[0]).unwrap().len() > 0);
+    }
+
+    #[test]
+    fn corrupt_mux_is_retained_and_byte_copies_bypass_validation() {
+        use std::io::{Seek, SeekFrom, Write};
+
+        for pipeline in [false, true] {
+            let dir = Dir::new("validate-before-publish");
+            let source = dir.0.join("source.mov");
+            fixture(&source);
+            let dest = dir.0.join("export.mov");
+            // The final export checkpoint runs after moov and the chapter track
+            // are complete. Corrupt one real chunk pointer in the staged movie.
+            let corrupt = || {
+                let Some(path) = std::fs::read_dir(&dir.0).unwrap().map(|e| e.unwrap().path())
+                    .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("export.partial.")) else { return };
+                let reader = crate::fc::reader(&path).unwrap();
+                let mut span = (0, filmcraft_media::ByteReader::len(&reader));
+                for kind in [b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stco"] {
+                    let Some((_, start, end)) = crate::media_metadata::atoms(&reader, span.0, span.1)
+                        .unwrap_or_default().into_iter().find(|b| b.0 == *kind) else { return };
+                    span = (start, end);
+                }
+                let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+                file.seek(SeekFrom::Start(span.0 + 8)).unwrap();
+                file.write_all(&0u32.to_be_bytes()).unwrap();
+            };
+            let chapters = [ExportChapter::new(0., 2., "Chapter")];
+            let result = if pipeline {
+                let info = crate::probe::probe(&source).unwrap();
+                pipeline_export_with_inputs(&Default::default(), &info, &dest, &[(0., 2.)], &chapters,
+                    &abner_processor_api::Registry::default(), &[], true, None, None, &Default::default(),
+                    &Mutex::default(), None, None, Some(&corrupt), |_| Ok(()))
+            } else {
+                export_with_checkpoint(&source, &dest, &[(0., 2.)], true, &chapters, None,
+                    &AtomicBool::new(false), &corrupt, None)
+            };
+            let error = result.unwrap_err().to_string();
+            assert!(!dest.exists());
+            let partial = std::fs::read_dir(&dir.0).unwrap().map(|e| e.unwrap().path())
+                .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("export.partial.")).unwrap();
+            let reason = moover::verify::validate_output(&partial).unwrap_err().to_string();
+            assert!(reason.contains("outside mdat"), "{reason}");
+            assert!(error.contains(&reason) && error.contains(partial.to_string_lossy().as_ref()), "{error}");
+
+            let copy = dir.0.join("unchanged.mov");
+            render_timeline_to(&partial, vec![(0., 2.)], None, false, Some(&copy), None).unwrap();
+            assert_eq!(std::fs::read(copy).unwrap(), std::fs::read(partial).unwrap());
+        }
     }
 
     #[test]

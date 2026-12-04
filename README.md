@@ -276,9 +276,10 @@ The bundle links no third-party libraries and needs no Homebrew media helpers.
 drop a new square PNG there and both the bundle's `.icns` and the bare binary's Dock
 icon follow. Double-clicking a video on the bundle doesn't load it yet (see TASKS.md).
 
-`cargo test --lib media_io::tests::` runs the media export tests. They use
-the pinned moover dev-dependency to check chunk bounds and overlaps in finished
-MOV/MP4 fixtures after Abner writes chapters and metadata.
+Abner checks newly muxed MOV/MP4 chunk bounds and overlaps with moover after
+writing chapters and metadata, before publishing the movie. A failed check
+reports the error and the retained `.partial` path. Byte-for-byte source copies
+skip this check. Run the media export tests with `cargo test --lib media_io::tests::`.
 
 `cargo test` runs the regression suite: master-clock draining, exact seek, two-player
 sync, framestep adoption, reader-thread cleanup (including a source that cannot be read,

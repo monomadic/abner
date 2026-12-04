@@ -27,6 +27,8 @@ dependencies = [
  "filmcraft-prores",
  "filmcraft-time",
  "libc",
+ "moover",
+ "png",
  "rayon",
  "serde",
  "serde_json",
@@ -204,6 +206,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "derive_more"
+version = "2.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d751e9e49156b02b44f9c1815bcb94b984cdcc4396ecc32521c739452808b134"
+dependencies = [
+ "derive_more-impl",
+]
+
+[[package]]
+name = "derive_more-impl"
+version = "2.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "799a97264921d8623a957f6c3b9011f3b5492f557bbb7a5a19b7fa6d06ba8dcb"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "rustc_version",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "digest"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -271,7 +294,7 @@ version = "0.8.0"
 source = "git+https://github.com/monomadic/filmcraft?rev=c511b01027b107d088eb3a819affde36f831546d#c511b01027b107d088eb3a819affde36f831546d"
 dependencies = [
  "filmcraft-bitstream",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -279,7 +302,7 @@ name = "filmcraft-ac3"
 version = "0.8.0"
 source = "git+https://github.com/monomadic/filmcraft?rev=c511b01027b107d088eb3a819affde36f831546d#c511b01027b107d088eb3a819affde36f831546d"
 dependencies = [
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -289,7 +312,7 @@ source = "git+https://github.com/monomadic/filmcraft?rev=c511b01027b107d088eb3a8
 dependencies = [
  "filmcraft-bitstream",
  "rayon",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -304,7 +327,7 @@ source = "git+https://github.com/monomadic/filmcraft?rev=c511b01027b107d088eb3a8
 dependencies = [
  "filmcraft-bitstream",
  "rayon",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -327,7 +350,7 @@ dependencies = [
  "filmcraft-text",
  "filmcraft-time",
  "roxmltree",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -363,7 +386,7 @@ dependencies = [
  "log",
  "rayon",
  "symphonia",
- "thiserror",
+ "thiserror 2.0.21",
  "web-time",
 ]
 
@@ -381,7 +404,7 @@ version = "0.8.0"
 source = "git+https://github.com/monomadic/filmcraft?rev=c511b01027b107d088eb3a819affde36f831546d#c511b01027b107d088eb3a819affde36f831546d"
 dependencies = [
  "rayon",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -391,7 +414,7 @@ source = "git+https://github.com/monomadic/filmcraft?rev=c511b01027b107d088eb3a8
 dependencies = [
  "filmcraft-bitstream",
  "rayon",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -420,7 +443,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
  "web-time",
 ]
 
@@ -430,7 +453,7 @@ version = "0.8.0"
 source = "git+https://github.com/monomadic/filmcraft?rev=c511b01027b107d088eb3a819affde36f831546d#c511b01027b107d088eb3a819affde36f831546d"
 dependencies = [
  "filmcraft-bitstream",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -459,7 +482,7 @@ source = "git+https://github.com/monomadic/filmcraft?rev=c511b01027b107d088eb3a8
 dependencies = [
  "filmcraft-bitstream",
  "rayon",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -469,7 +492,7 @@ source = "git+https://github.com/monomadic/filmcraft?rev=c511b01027b107d088eb3a8
 dependencies = [
  "filmcraft-bitstream",
  "rayon",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -479,7 +502,7 @@ source = "git+https://github.com/monomadic/filmcraft?rev=c511b01027b107d088eb3a8
 dependencies = [
  "filmcraft-bitstream",
  "rayon",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -488,7 +511,7 @@ version = "0.8.0"
 source = "git+https://github.com/monomadic/filmcraft?rev=c511b01027b107d088eb3a819affde36f831546d#c511b01027b107d088eb3a819affde36f831546d"
 dependencies = [
  "filmcraft-bitstream",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -508,7 +531,7 @@ dependencies = [
  "image",
  "rayon",
  "serde",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -517,7 +540,7 @@ version = "0.8.0"
 source = "git+https://github.com/monomadic/filmcraft?rev=c511b01027b107d088eb3a819affde36f831546d#c511b01027b107d088eb3a819affde36f831546d"
 dependencies = [
  "filmcraft-bitstream",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -526,7 +549,7 @@ version = "0.8.0"
 source = "git+https://github.com/monomadic/filmcraft?rev=c511b01027b107d088eb3a819affde36f831546d#c511b01027b107d088eb3a819affde36f831546d"
 dependencies = [
  "rayon",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -534,7 +557,7 @@ name = "filmcraft-mpegts"
 version = "0.8.0"
 source = "git+https://github.com/monomadic/filmcraft?rev=c511b01027b107d088eb3a819affde36f831546d#c511b01027b107d088eb3a819affde36f831546d"
 dependencies = [
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -586,7 +609,7 @@ dependencies = [
  "filmcraft-time",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -596,7 +619,7 @@ source = "git+https://github.com/monomadic/filmcraft?rev=c511b01027b107d088eb3a8
 dependencies = [
  "filmcraft-bitstream",
  "rayon",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -644,7 +667,7 @@ name = "filmcraft-vp8"
 version = "0.8.0"
 source = "git+https://github.com/monomadic/filmcraft?rev=c511b01027b107d088eb3a819affde36f831546d#c511b01027b107d088eb3a819affde36f831546d"
 dependencies = [
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -654,7 +677,7 @@ source = "git+https://github.com/monomadic/filmcraft?rev=c511b01027b107d088eb3a8
 dependencies = [
  "filmcraft-bitstream",
  "rayon",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -844,6 +867,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "moover"
+version = "0.1.0"
+source = "git+https://github.com/monomadic/moover?rev=33d6a85c3aba0f616dcaa4de079b04192e51ccde#33d6a85c3aba0f616dcaa4de079b04192e51ccde"
+dependencies = [
+ "mp4-atom",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -854,10 +885,86 @@ dependencies = [
 ]
 
 [[package]]
+name = "mp4-atom"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3d7433df407a636db7047600422af07145adf6ee25e0622745b0131516dbc3c"
+dependencies = [
+ "derive_more",
+ "num",
+ "pastey",
+ "thiserror 1.0.69",
+ "tracing",
+]
+
+[[package]]
 name = "multiversion_no_op"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
+
+[[package]]
+name = "num"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35bd024e8b2ff75562e5f34e7f4905839deb4b22955ef5e73d2fea1b9813cb23"
+dependencies = [
+ "num-bigint",
+ "num-complex",
+ "num-integer",
+ "num-iter",
+ "num-rational",
+ "num-traits",
+]
+
+[[package]]
+name = "num-bigint"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
+dependencies = [
+ "num-integer",
+ "num-traits",
+]
+
+[[package]]
+name = "num-complex"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73f88a1307638156682bada9d7604135552957b7818057dcef22705b4d509495"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
+name = "num-integer"
+version = "0.1.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
+name = "num-iter"
+version = "0.1.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c92800bd69a1eac91786bcfe9da64a897eb72911b8dc3095decbd07429e8048b"
+dependencies = [
+ "num-integer",
+ "num-traits",
+]
+
+[[package]]
+name = "num-rational"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f83d14da390562dca69fc84082e73e548e1ad308d24accdedd2720017cb37824"
+dependencies = [
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+]
 
 [[package]]
 name = "num-traits"
@@ -1018,6 +1125,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "pastey"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1107,6 +1220,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustc_version"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
+dependencies = [
+ "semver",
+]
+
+[[package]]
 name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1117,6 +1239,12 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "semver"
+version = "1.0.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
@@ -1388,11 +1516,31 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
+version = "1.0.69"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52"
+dependencies = [
+ "thiserror-impl 1.0.69",
+]
+
+[[package]]
+name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
 dependencies = [
- "thiserror-impl",
+ "thiserror-impl 2.0.21",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "1.0.69"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -1418,6 +1566,37 @@ dependencies = [
  "quick-error",
  "weezl",
  "zune-jpeg",
+]
+
+[[package]]
+name = "tracing"
+version = "0.1.44"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
+dependencies = [
+ "pin-project-lite",
+ "tracing-attributes",
+ "tracing-core",
+]
+
+[[package]]
+name = "tracing-attributes"
+version = "0.1.31"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7490cfa5ec963746568740651ac6781f701c9c5ea257c58e057f3ba8cf69e8da"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "tracing-core"
+version = "0.1.36"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
+dependencies = [
+ "once_cell",
 ]
 
 [[package]]

@@ -1,6 +1,14 @@
 use super::*;
 use abner_processor_api::Frame;
 use std::io::Cursor;
+use std::time::{SystemTime, UNIX_EPOCH};
+struct Work(PathBuf);
+impl Drop for Work {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn ten_bit_decode_keeps_precision_below_eight_bit() {
     let f = VideoFrame {

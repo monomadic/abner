@@ -4,6 +4,7 @@ pub mod cli;
 pub mod color;
 pub mod mask;
 pub mod media;
+pub mod movie_output;
 pub mod negotiation;
 pub mod progress;
 pub mod reuse;

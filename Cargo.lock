@@ -96,6 +96,7 @@ dependencies = [
  "filmcraft-prores",
  "filmcraft-time",
  "libc",
+ "moover",
  "png 0.18.1",
  "rayon",
  "serde",

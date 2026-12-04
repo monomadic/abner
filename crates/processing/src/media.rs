@@ -19,7 +19,6 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Clone, Debug)]
@@ -79,12 +78,6 @@ impl mp4::ByteSource for Reader {
     }
     fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
         ByteReader::read_at(self, off, buf)
-    }
-}
-struct Work(PathBuf);
-impl Drop for Work {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 /// Whether processors can receive this source: SDR Rec.709 directly, or BT.2020 / Display P3
@@ -477,25 +470,7 @@ pub fn run(
                 .into(),
         );
     }
-    let parent = job
-        .output
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(err)?
-        .as_nanos();
-    let dir = parent.join(format!(".processing-{}-{stamp}", std::process::id()));
-    fs::create_dir(&dir).map_err(err)?;
-    let work = Work(dir);
-    let path = work.0.join("output.mov");
-    let file = File::options()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(err)?;
+    let (mut work, file) = crate::movie_output::MovieScratch::new(&job.output).map_err(err)?;
     let inputs = match &job.mask {
         Some(path) => crate::mask::bindings(registry, &job.stages, path, [w, h])?,
         None => Default::default(),
@@ -636,8 +611,10 @@ pub fn run(
     preserve_audio_flags(&mut file, &audio)?;
     file.sync_all().map_err(err)?;
     drop(file);
-    let check = mp4::open(Reader::open(&path)?).map_err(err)?;
-    let out_reader = Reader::open(&path)?;
+    work.validate()?;
+    let path = work.path();
+    let check = mp4::open(Reader::open(path)?).map_err(err)?;
+    let out_reader = Reader::open(path)?;
     let ov = check.tracks.first().ok_or("missing output video")?;
     if check.tracks.len() != audio.len() + 1
         || ov.samples.len() != frames
@@ -670,7 +647,7 @@ pub fn run(
         }
     }
     cancel.check()?;
-    fs::hard_link(&path, &job.output).map_err(err)?;
+    fs::hard_link(path, &job.output).map_err(err)?;
     Ok(Report {
         frames,
         width: ow,
