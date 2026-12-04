@@ -2885,7 +2885,7 @@ impl Panel {
     /// picture, level with the format summary. Tab flips the same flag; the zoom is shared, so both sides
     /// show the same region of the picture.
     fn compare_switch(&self, viewport: PageViewport) -> RectPx {
-        self.canvas_layout(viewport).button_bar.unwrap().trailing(168.)
+        self.canvas_layout(viewport).button_bar.unwrap().trailing_shortcut(202.)
     }
     fn compare_half(&self, viewport: PageViewport, rendered: bool) -> RectPx {
         let s = self.compare_switch(viewport);
@@ -2896,7 +2896,7 @@ impl Panel {
         let available = self.shown().is_some();
         for (rendered, label) in [(false, "Source"), (true, "Rendered")] {
             let button = self.compare_half(viewport, rendered);
-            let style = if self.show_rendered == rendered { BarAction::Selected } else { BarAction::Neutral };
+            let style = BarAction::Compare { selected: (available && self.show_rendered) == rendered };
             ButtonBar::action(items, button, style, label, hit(button, self.cursor.0, self.cursor.1), !available);
         }
     }
@@ -3665,8 +3665,8 @@ impl Panel {
             self.log.shown = false;
             return true;
         }
-        if self.shown().is_some() && hit(self.compare_switch(viewport), x, y) {
-            self.show_rendered = hit(self.compare_half(viewport, true), x, y);
+        if self.shown().is_some() && let Some(rendered) = [false, true].into_iter().find(|&side| hit(self.compare_half(viewport, side), x, y)) {
+            self.show_rendered = rendered;
             return true;
         }
         if viewport.panel_visible() && x < viewport.panel_x + viewport.panel_width {
@@ -7248,8 +7248,8 @@ mod tests {
             assert_eq!(bar.r.y, canvas.y + canvas.h);
             for rendered in [false,true] {
                 let button=p.compare_half(viewport,rendered);
-                assert_eq!(button.y,bar.content().y);
-                assert_eq!(button.h,bar.content().h);
+                assert_eq!(button.y,bar.r.y + 5.);
+                assert_eq!(button.h,30.);
                 assert!(button.x>=bar.content().x && button.x+button.w<=bar.content().x+bar.content().w);
             }
             assert!(canvas.y + canvas.h < p.transport(viewport).y);

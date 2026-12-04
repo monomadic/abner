@@ -9,7 +9,7 @@ pub(crate) struct ButtonBar {
     pub r: RectPx,
 }
 
-pub(crate) enum BarAction { Crop, Mask, Pipeline, SaveCopy, Neutral, Selected, Primary }
+pub(crate) enum BarAction { Crop, Mask, Pipeline, SaveCopy, Compare { selected: bool }, Export }
 
 enum ButtonStyle {
     Standard,
@@ -217,13 +217,6 @@ impl Canvas {
             ..TextItem::new(x, y, 10.5, ink, label) }));
     }
 
-    pub fn view_button(&self, index: usize, count: usize) -> RectPx {
-        let n = count as f32;
-        let width = ((self.r.w - 24. - (n - 1.)) / n).clamp(1., 103.);
-        let row = n * width + n - 1.;
-        RectPx { x: self.r.x + (self.r.w - row) / 2. + index as f32 * (width + 1.),
-            y: self.r.y + 12., w: width, h: 21. }
-    }
 
 }
 fn rect(r: RectPx) -> Rect {
@@ -289,6 +282,10 @@ impl ButtonBar {
         let content = self.content();
         self.control(content.x + content.w - width, width)
     }
+    pub fn trailing_shortcut(&self, width: f32) -> RectPx {
+        let r = self.trailing(width.min(self.content().w));
+        self.shortcut(r.x, r.w)
+    }
     pub fn draw(&self, items: &mut Vec<Item>) {
         let radii = match self.position {
             BarPosition::Above => Canvas::TOP_CORNERS,
@@ -333,26 +330,32 @@ impl ButtonBar {
         use std::sync::LazyLock;
         use crate::render::toolbar_icon_image;
 
-        let pipeline = matches!(action, BarAction::Pipeline);
-        if !matches!(action, BarAction::Crop | BarAction::Mask | BarAction::Pipeline) {
-            Self::paint_button(items, r, label, matches!(action, BarAction::Selected), hovered, disabled,
-                if matches!(action, BarAction::Primary) { ButtonStyle::Primary }
-                else if matches!(action, BarAction::SaveCopy) { ButtonStyle::Standard }
-                else { ButtonStyle::Compact { primary: false } });
-            return;
-        }
+        let (key, cap_width, has_icon) = match action {
+            BarAction::SaveCopy => {
+                Self::button(items, r, label, false, hovered, disabled);
+                return;
+            }
+            BarAction::Crop => ("C", 22., true),
+            BarAction::Mask => ("M", 22., true),
+            BarAction::Pipeline => ("⌘P", 28., true),
+            BarAction::Compare { .. } => ("Tab", 28., false),
+            BarAction::Export => ("⌘E", 28., false),
+        };
+        let selected = matches!(action, BarAction::Compare { selected: true });
+        let primary = matches!(action, BarAction::Export) && !disabled;
         let ink = hex_color(if disabled { 0x888482 } else { 0xf4f3ed });
-        let button = Shape::rect(rect(r)).radius(8.)
-            .fill(hex_color(if hovered && !disabled { 0x504b49 } else { 0x3c3837 }))
-            .stroke(1., hex_color(0x6e6c69), StrokeAlign::Inside)
+        let fill = if primary {
+            if hovered { 0x2874ff } else { 0x0059ff }
+        } else if selected { 0x282524 } else if hovered && !disabled { 0x504b49 } else { 0x3c3837 };
+        let button = Shape::rect(rect(r)).radius(8.).fill(hex_color(fill))
+            .stroke(1., hex_color(if primary { fill } else { 0x6e6c69 }), StrokeAlign::Inside)
             .shadow(Shadow::drop([0., 0., 0., 0.39], [0., 1.], 1.5));
         items.push(Item::Shape(button));
-        let cap_width = if pipeline { 28. } else { 22. };
-        let compact = r.w < if pipeline { 112. } else { 88. };
-        let label_x = if compact { r.x } else { r.x + 29. };
-        let bounds = Rect::new(label_x, r.y, if compact { r.w } else { r.w - 33. - cap_width }, r.h);
+        let compact = has_icon && r.w < if matches!(action, BarAction::Pipeline) { 112. } else { 88. };
+        let inset = if compact { 0. } else if has_icon { 29. } else { 6. };
+        let bounds = Rect::new(r.x + inset, r.y, if compact { r.w } else { r.w - inset - 4. - cap_width }, r.h);
         items.push(Item::Label(Text::new(label, bounds).font(1).size(11.5, 14.)
-            .color(ink).align(if compact { Align::Center } else { Align::Start }, Align::Center).clip(bounds)));
+            .color(ink).align(if compact || !has_icon { Align::Center } else { Align::Start }, Align::Center).clip(bounds)));
         if compact { return; }
 
         static MASK: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/sources-icons/toolbar-mask.svg")));
@@ -365,11 +368,11 @@ impl ButtonBar {
             let glyph = Rect::new(r.x + 17.5 + dx - w / 2., r.y + r.h / 2. + dy - h / 2., w, h);
             items.push(Item::Shape(Shape::rect(glyph).paint(Paint::Image(ImagePaint::new(image.clone())))));
         };
-        if pipeline {
+        if matches!(action, BarAction::Pipeline) {
             icon(&PIPE[0], -0.2, -0.22, 17.405, 13.531);
             icon(&PIPE[1], 4.99, -0.21, 6.507, 7.627);
             icon(&PIPE[2], -4.39, -0.21, 9.026, 13.522);
-        } else {
+        } else if has_icon {
             icon(&MASK, 0., 0., 11., 11.);
         }
         let x = r.x + r.w - 4. - cap_width;
@@ -382,7 +385,6 @@ impl ButtonBar {
         let face = Rect::new(x + 2., y + 1., cap_width - 4., 17.);
         items.push(Item::Shape(Shape::rect(face).radius(3.).gradient(gradient(0x2c2b2b, 0x46494b))
             .stroke(0.7, hex_color(0x666665), StrokeAlign::Inside)));
-        let key = match action { BarAction::Crop => "C", BarAction::Mask => "M", _ => "⌘P" };
         items.push(Item::Label(Text::new(key, face).font(1).size(12., 14.).color(ink)
             .align(Align::Center, Align::Center)));
     }

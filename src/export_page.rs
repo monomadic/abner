@@ -1210,7 +1210,7 @@ impl Page {
         let l = self.layout(viewport);
         let mut actions = if !viewport.panel_visible() { Vec::new() } else { self.sidebar_actions(l) };
         let bar = l.canvas.button_bar.unwrap();
-        actions.push(self.control(bar.trailing(148.), "Export", false, Action::Export));
+        actions.push(self.control(bar.trailing_shortcut(148.), "Export", false, Action::Export));
         actions.push(self.control(l.footer_export(), "Run Export", false, Action::Export));
         let cy = l.seek.y - 48.;
         let center = l.transport.x + (l.transport.w / 2.).min(l.transport.w - 270.);
@@ -1570,7 +1570,7 @@ impl Page {
                         .stroke(1., hex_color(0x656565), figleaf::StrokeAlign::Inside)));
                     export_label(items, r, t, 11., if hovered { ink } else { hex_color(0x919191) }, true, Align::Center);
                 }
-                Action::Export => ButtonBar::action(items, r, BarAction::Primary, t, hovered, disabled),
+                Action::Export => ButtonBar::action(items, r, BarAction::Export, t, hovered, disabled),
                 Action::Pause|Action::Resume|Action::Reveal|Action::OpenAsSource=>{
                     ButtonBar::primary(items,r,t,hovered,false);
                 }

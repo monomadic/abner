@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-05 — Canvas view selector and shortcut caps
+
+The Sources canvas uses a compact eight-segment selector with a blue active view. Crop and Mask open the focused source’s editors. Process shows the Tab shortcut on its Source and Rendered controls, and Export shows ⌘E on its canvas action.
+
 ## 2026-12-05 — Canvas button bars
 
 Sources and Timeline show shortcut keycaps on the warm charcoal bar below the picture. Pipeline (⌘P) opens Process for the source or the segment pipeline on Timeline. Narrow bars use shorter controls to keep the actions reachable. Process and Export share the new bar dimensions and surface.

@@ -4542,11 +4542,27 @@ impl App {
     }
 
     fn view_buttons(&self, canvas: Canvas) -> impl Iterator<Item = Control> {
-        let modes = [(Mode::Overlay, "Single"), (Mode::SideBySide, "Side by side"),
-                (Mode::Delta, "Difference"), (Mode::Split, "Wipe"), (Mode::Checker, "Checker"),
-                (Mode::Blend, "Blend")];
-        modes.into_iter().enumerate().map(move |(i, (mode, label))| {
-            Control::new(canvas.view_button(i, modes.len()), label, self.mode == mode, Action::View(mode))
+        // Figma segment widths include one shared border pixel. Narrow canvases
+        // give up horizontal padding equally, preserving room for longer labels.
+        let segments = [
+            ("Crop", 48., Action::LaunchEditor(true)),
+            ("Mask", 51., Action::LaunchEditor(false)),
+            ("Wipe", 49., Action::View(Mode::Split)),
+            ("Single", 55., Action::View(Mode::Overlay)),
+            ("Blend", 53., Action::View(Mode::Blend)),
+            ("Checker", 67., Action::View(Mode::Checker)),
+            ("Difference", 78., Action::View(Mode::Delta)),
+            ("Side by side", 87., Action::View(Mode::SideBySide)),
+        ];
+        let count = segments.len() as f32;
+        let full: f32 = segments.iter().map(|(_, w, _)| w - 1.).sum::<f32>() + 1.;
+        let width = full.min((canvas.r.w - 12.).max(0.));
+        let trim = (full - width) / count;
+        let mut x = canvas.r.x + (canvas.r.w - width) / 2.;
+        segments.into_iter().map(move |(label, w, action)| {
+            let r = RectPx { x, y: canvas.r.y + 12., w: w - trim, h: 19. };
+            x += r.w - 1.;
+            Control::new(r, label, matches!(action, Action::View(mode) if mode == self.mode), action)
         })
     }
 
@@ -5057,22 +5073,27 @@ impl App {
     }
 
     fn draw_view_buttons(&self, items: &mut Vec<Item>, canvas: Canvas) {
-        for control in self.view_buttons(canvas) {
+        use figleaf::{Rect, Shadow, Shape, StrokeAlign, Text, paint::Align as Place};
+        let controls: Vec<_> = self.view_buttons(canvas).collect();
+        let first = controls[0].r;
+        let last = controls.last().unwrap().r;
+        let frame = Rect::new(first.x, first.y, last.x + last.w - first.x, first.h);
+        items.push(Item::Shape(Shape::rect(frame).radius(5.).fill(hex_color(0x201e1d))
+            .shadow(Shadow::drop([0., 0., 0., 0.86], [0., 1.], 1.4))));
+        // Paint the selection last so both of its shared edges stay blue.
+        for control in controls.iter().filter(|c| !c.selected).chain(controls.iter().filter(|c| c.selected)) {
             let r = control.r;
             let hovered = self.cursor_inside && contains(r, self.cursor.0, self.cursor.1);
-            let Action::View(mode) = control.action else { continue };
-            let first = mode == Mode::Overlay;
-            let last = mode == Mode::Blend;
-            let left = if first { 6. } else { 0. };
-            let right = if last { 6. } else { 0. };
-            if first {
-                let outer = RectPx { x: r.x - 1., y: r.y - 1., w: r.w * 6. + 7., h: r.h + 2. };
-                items.push(Item::Rect(RectItem { radius: 6., ..RectItem::new(outer, hex_color(0x363636)) }));
-            }
-            let rgb = if control.selected { 0x3c3c3c } else if hovered { 0x202020 } else { 0 };
-            items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(r.x,r.y,r.w,r.h))
-                .radii([left,right,right,left]).fill(hex_color(rgb))));
-            inspector_label(items, r.x+r.w/2., r.y+r.h/2., 12., hex_color(if control.selected { 0xf4f3ed } else { 0xaaaaaa }), control.label, Align::Center, r.w-4.);
+            let left = if r.x == first.x { 5. } else { 0. };
+            let right = if r.x == last.x { 5. } else { 0. };
+            let bounds = Rect::new(r.x, r.y, r.w, r.h);
+            let fill = if control.selected { 0x0059ff } else if hovered { 0x484644 } else { 0x32302f };
+            let border = if control.selected { fill } else { 0x605f5e };
+            items.push(Item::Shape(Shape::rect(bounds).radii([left, right, right, left])
+                .fill(hex_color(fill)).stroke(1., hex_color(border), StrokeAlign::Inside)));
+            items.push(Item::Label(Text::new(&control.label, bounds).font(1).size(11., 16.)
+                .color(hex_color(if control.selected || hovered { 0xf4f3ed } else { 0xb3b2b2 }))
+                .align(Place::Center, Place::Center).clip(bounds)));
         }
     }
 
@@ -5096,7 +5117,7 @@ impl App {
                 || matches!(control.action, Action::Export) && self.crop_export.is_some();
             if sources {
                 let r = control.r;
-                if matches!(control.action, Action::View(_)) { continue; }
+                if contains(l.canvas, r.x, r.y) { continue; } // Painted with the picture.
                 let action = match control.action {
                     Action::LaunchEditor(true) => Some(BarAction::Crop),
                     Action::LaunchEditor(false) => Some(BarAction::Mask),
@@ -11217,6 +11238,34 @@ mod tests {
                     for label in ["Mask", "M", "Crop", "C", "Pipeline", "⌘P"] {
                         assert!(items.iter().any(|i| matches!(i, Item::Label(t) if t.string == label)));
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn canvas_selector_hits_each_visible_segment_at_wide_and_narrow_sizes() {
+        let Some(clip) = test_clip() else { return };
+        let mut app = mk_app(&clip, 2);
+        for width in [1280., 720.] {
+            app.vp = (width, 800.);
+            app.set_sources_width(324.);
+            let canvas = app.workspace().surface;
+            let buttons: Vec<_> = app.view_buttons(canvas).collect();
+            assert_eq!(buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(),
+                ["Crop", "Mask", "Wipe", "Single", "Blend", "Checker", "Difference", "Side by side"]);
+            for b in buttons {
+                assert!(b.r.x >= canvas.r.x && b.r.x + b.r.w <= canvas.r.x + canvas.r.w);
+                app.mouse_down(b.r.x + b.r.w / 2., b.r.y + b.r.h / 2.);
+                app.mouse_up();
+                match b.action {
+                    Action::LaunchEditor(crop) => {
+                        assert!(app.editor.is_some());
+                        assert_eq!(app.crop.is_some(), crop);
+                        app.finish_editor(false);
+                    }
+                    Action::View(mode) => assert_eq!(app.mode, mode),
+                    _ => unreachable!(),
                 }
             }
         }
