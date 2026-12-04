@@ -5413,11 +5413,15 @@ impl App {
     fn footer_export(&self) -> RectPx {
         let previous = if self.processors.open { Some(crate::processor_gui::Panel::segment_button(self.vp)) }
             else if self.cut_mode && !self.export_page.open { Some(self.cut_footer_render()) } else { None };
-        footer_button(self.vp, previous, FOOTER_BUTTON_W)
+        footer_button(self.vp, previous, self.footer_export_width())
     }
 
     fn footer_fullscreen(&self) -> RectPx {
-        footer_button(self.vp, Some(self.footer_export()), 108.)
+        footer_button(self.vp, Some(self.footer_export()), FOOTER_BUTTON_W)
+    }
+
+    fn footer_export_width(&self) -> f32 {
+        if self.cut_mode && self.vp.0 < 800. { 88. } else { FOOTER_BUTTON_W }
     }
 
     fn export_busy(&self) -> bool {
@@ -6266,8 +6270,8 @@ impl App {
             CutAction::Snap(if keyframe { Snap::Frame } else { Snap::Keyframe }), "K");
         push(self.cut_footer_split(), "Split", false, CutAction::Split, "S");
         push(self.cut_footer_join(), "Join", false, CutAction::Join, "J");
-        push(self.cut_footer_delete(), "Delete", false, CutAction::DeletePicked, "⌫");
         push(self.cut_footer_save(), "Save", false, CutAction::SaveProject, "⌘S");
+        push(self.cut_footer_delete(), "Delete", false, CutAction::DeletePicked, "⌫");
         push(self.cut_footer_render(), "Repair GOPs", false, CutAction::EncodeAll, "⌘R");
         if bar.w >= 900.0 {
             let zoom = self.cut_zoom_bar();
@@ -6290,34 +6294,22 @@ impl App {
         RectPx { x: end - w, y: bar.y + bar.h / 2.0 - 16.0, w, h: 32.0 }
     }
 
-    /// Split · Join · Delete · Save · Render, then Export. Under 900px wide the
-    /// five narrow so Export still fits a minimum-width (720px) window.
-    fn cut_footer_split(&self) -> RectPx {
-        let w = if self.vp.0 >= 900.0 { FOOTER_BUTTON_W } else { (self.vp.0 - 374.) / 5. };
-        footer_button(self.vp, None, w)
+    // The four Figma action widths, then the app's additional repair action.
+    // At minimum width they share the space left by Export and Fullscreen.
+    fn cut_footer_at(&self, index: usize) -> RectPx {
+        let widths = [90., 80.5, 100., 100., 124.];
+        let available = self.vp.0 - 32. - 6. * FOOTER_GAP - FOOTER_BUTTON_W - self.footer_export_width() - 8.;
+        let scale = (available / widths.iter().sum::<f32>()).clamp(0., 1.);
+        let mut r = footer_button(self.vp, None, widths[index] * scale);
+        r.x += widths[..index].iter().sum::<f32>() * scale + index as f32 * FOOTER_GAP;
+        r
     }
 
-    fn cut_footer_next(r: RectPx) -> RectPx {
-        RectPx { x: r.x + r.w + FOOTER_GAP, ..r }
-    }
-
-    fn cut_footer_join(&self) -> RectPx {
-        Self::cut_footer_next(self.cut_footer_split())
-    }
-
-    /// Delete cuts the picked clips, as Backspace does; dead with none picked.
-    fn cut_footer_delete(&self) -> RectPx {
-        Self::cut_footer_next(self.cut_footer_join())
-    }
-
-    fn cut_footer_save(&self) -> RectPx {
-        Self::cut_footer_next(self.cut_footer_delete())
-    }
-
-    /// Render (encode every split GOP) sits after Save; Export follows it.
-    fn cut_footer_render(&self) -> RectPx {
-        Self::cut_footer_next(self.cut_footer_save())
-    }
+    fn cut_footer_split(&self) -> RectPx { self.cut_footer_at(0) }
+    fn cut_footer_join(&self) -> RectPx { self.cut_footer_at(1) }
+    fn cut_footer_save(&self) -> RectPx { self.cut_footer_at(2) }
+    fn cut_footer_delete(&self) -> RectPx { self.cut_footer_at(3) }
+    fn cut_footer_render(&self) -> RectPx { self.cut_footer_at(4) }
 
     /// The clock follows the step controls.
     fn cut_clock_x(&self) -> f32 {
@@ -8618,7 +8610,7 @@ const FOOTER_GAP: f32 = 5.;
 pub(crate) const FOOTER_BUTTON_W: f32 = 108.;
 pub(crate) fn footer_button(vp: (f32, f32), previous: Option<RectPx>, w: f32) -> RectPx {
     let x = previous.map_or(32., |r| r.x + r.w + FOOTER_GAP);
-    RectPx { x, y: vp.1 - CUT_STATUS_H + 6., w, h: 26. }
+    RectPx { x, y: vp.1 - CUT_STATUS_H + (CUT_STATUS_H - 28.) / 2., w, h: 28. }
 }
 
 pub(crate) fn draw_panel_button(items: &mut Vec<Item>, r: RectPx, label: &str, key_label: &str, icon: bool, hovered: bool, disabled: bool) {
@@ -8638,25 +8630,45 @@ pub(crate) fn draw_panel_button(items: &mut Vec<Item>, r: RectPx, label: &str, k
     ui_label(items, key.x + key.w / 2.0, cy, 10.0, ink, key_label, Align::Center, key.w);
 }
 pub(crate) fn draw_cut_footer_button(items: &mut Vec<Item>, r: RectPx, label: &str, key: &str, split: bool, hovered: bool, disabled: bool) {
-    use figleaf::{ImagePaint, Paint, Rect, Shape};
+    use figleaf::{ImagePaint, Paint, Rect, Shape, StrokeAlign, Text, paint::Align};
     use std::sync::LazyLock;
     static SPLIT: LazyLock<figleaf::Image> = LazyLock::new(|| crate::render::toolbar_icon_image(include_bytes!("../assets/frame-icons/footer-split.svg")));
     static JOIN: LazyLock<figleaf::Image> = LazyLock::new(|| crate::render::toolbar_icon_image(include_bytes!("../assets/frame-icons/footer-join.svg")));
-    let accent = if label == "Delete" { 0x854ae4 } else { 0xf4f3ed };
-    let ink = hex_color(if disabled { 0x777777 } else { accent });
-    items.push(Item::Rect(RectItem { radius: 9., border_w: 1., border_color: if disabled { hex_color(0x474747) } else { ink },
-        ..RectItem::new(r, hex_color(if hovered && !disabled { 0x242424 } else { 0x000000 })) }));
-    let mut x = r.x + 7.;
+    let destructive = label == "Delete";
+    let accent = if destructive { 0x854ae4 } else { 0xffffff };
+    let ink = hex_color(if destructive { accent } else { 0xf4f3ed });
+    let opacity = if disabled { 0.48 } else { 1. };
+    let bounds = figleaf::Rect::new(r.x, r.y, r.w, r.h);
+    items.push(Item::Shape(Shape::rect(bounds).radius(9.)
+        .fill(hex_color(if hovered && !disabled { 0x242424 } else { 0 }))
+        .stroke(1., hex_color(accent), StrokeAlign::Inside).opacity(opacity)));
+    let cy = r.y + r.h / 2.;
+    let mut x = r.x + 8.;
     if split || label == "Join" {
         let (image, width) = if split { (&*SPLIT, 13.) } else { (&*JOIN, 13.5) };
-        items.push(Item::Shape(Shape::rect(Rect::new(x, r.y + (r.h - 13.) / 2., width, 13.))
-            .paint(Paint::Image(ImagePaint::new(image.clone()).opacity(if disabled { 0.4 } else { 1. })))));
+        items.push(Item::Shape(Shape::rect(Rect::new(x, cy - 6.5, width, 13.))
+            .paint(Paint::Image(ImagePaint::new(image.clone()))).opacity(opacity)));
         x += width + 5.;
+    } else if label == "Save" || destructive {
+        // Actual SF Pro glyphs in the Figma instance: externaldrive and sparkles.
+        let (glyph, width) = if destructive { ("􀆿", 13.) } else { ("􀤂", 17.) };
+        let slot = Rect::new(x, r.y, width, r.h);
+        items.push(Item::Label(Text::new(glyph, slot).font(1).size(11.5, 12.)
+            .align(Align::Start, Align::Center).color([ink[0], ink[1], ink[2], opacity])));
+        x += width + 3.;
     }
-    let cap = if key.is_empty() || r.w < 90. { 0. } else if key.chars().count() > 1 { 28. } else { 22. };
-    ui_label(items, x, r.y + r.h / 2., 11.5, ink, label, Align::Left, r.x + r.w - x - cap - 7.);
-    if cap > 0. {
-        crate::canvas::ButtonBar::shortcut_cap(items, r.x + r.w - cap - 3., r.y + (r.h - 22.) / 2., cap, key, ink);
+    let cap = if split { 21. } else if destructive { 24. } else if key.chars().count() > 1 { 30. } else { 22. };
+    let cap_x = r.x + r.w - cap - 3.;
+    let end = if key.is_empty() { r.x + r.w - 3. } else { cap_x - 2. };
+    let bounds = Rect::new(x, r.y, (end - x).max(1.), r.h);
+    items.push(Item::Label(Text::new(label, bounds).font(1).size(11.5, 11.5).letter_spacing(0.0337)
+        .align(Align::Start, Align::Center).color([ink[0], ink[1], ink[2], opacity]).clip(bounds)));
+    if !key.is_empty() {
+        use crate::canvas::CapStyle;
+        let style = if destructive { CapStyle::Delete } else if label == "Join" { CapStyle::Join } else { CapStyle::Footer };
+        let mut key_ink = hex_color(0xf3f3f1);
+        key_ink[3] = opacity;
+        ButtonBar::shortcut_cap(items, cap_x, cy - 11., cap, key, style, key_ink);
     }
 }
 
@@ -11876,23 +11888,23 @@ mod tests {
         let footer = splits.iter().find(|c| c.r.y >= app.vp.1 - CUT_STATUS_H).unwrap();
         assert_eq!(footer.label, "Split");
         assert_eq!(footer.hint, "S");
-        assert_eq!(footer.r.h, 26.0);
+        assert_eq!(footer.r.h, 28.0);
         assert_eq!(footer.r.x, 32.0);
-        assert_eq!(footer.r.y - (app.vp.1 - CUT_STATUS_H), 6.0);
-        assert_eq!(app.vp.1 - footer.r.y - footer.r.h, 6.0);
+        assert_eq!(footer.r.y - (app.vp.1 - CUT_STATUS_H), 5.0);
+        assert_eq!(app.vp.1 - footer.r.y - footer.r.h, 5.0);
         let join = app.cut_footer_join();
         assert_eq!(join.x - footer.r.x - footer.r.w, FOOTER_GAP);
         let frame = app.tick(0.0, app.vp, 2.0);
         let footer_y = app.vp.1 - CUT_STATUS_H;
         let background = frame.items.iter().rposition(|item| matches!(item, Item::Rect(r)
             if r.r.y == footer_y && r.r.h == CUT_STATUS_H)).unwrap();
-        let split_label = frame.items.iter().rposition(|item| matches!(item, Item::Text(t) if t.text == "Split")).unwrap();
+        let split_label = frame.items.iter().rposition(|item| matches!(item, Item::Label(t) if t.string == "Split")).unwrap();
         assert!(split_label > background, "the footer must be painted before its button");
         let footer_text: Vec<_> = frame.items.iter().filter_map(|item| match item {
             Item::Text(t) if t.y >= footer_y => Some(t.text.as_str()),
-            Item::Label(t) if t.rect.y >= footer_y => Some(t.string.as_str()), _ => None,
+            Item::Label(t) if t.rect.y >= footer_y && !matches!(t.string.as_str(), "􀤂" | "􀆿") => Some(t.string.as_str()), _ => None,
         }).collect();
-        assert_eq!(footer_text[..12], ["Split", "S", "Join", "J", "Delete", "⌫", "Save", "⌘S", "Repair GOPs", "⌘R", "Export", "⌘E"]);
+        assert_eq!(footer_text[..12], ["Split", "S", "Join", "J", "Save", "⌘S", "Delete", "⌫", "Repair GOPs", "⌘R", "Export", "⌘E"]);
         assert!(footer_text.contains(&"Fullscreen"));
         app.mouse_down(join.x + join.w / 2.0, join.y + join.h / 2.0);
         app.mouse_up();

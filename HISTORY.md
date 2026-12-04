@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-05 — Figleaf footer buttons
+
+The workspace footers use the Bottom Bar component’s outlined 28-point buttons, SF Pro labels and raised shortcut caps. Timeline uses the design’s Split and Join vectors, drive and sparkles glyphs, and purple destructive action. The action widths contract at the minimum window size.
+
 ## 2026-12-05 — Process preview tags and Renders list spacing
 
 Render cards sit inside a padded scrolling area. Renders and Export Queue use a plain Clear label. The Process preview bar shows height and frame-rate tags for the displayed image.
