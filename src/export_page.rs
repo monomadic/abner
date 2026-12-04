@@ -354,7 +354,7 @@ impl Layout {
     }
 
     fn footer_export(&self) -> RectPx {
-        RectPx { x: 104., y: self.footer.y + 6., w: 132., h: 26. }
+        crate::app::footer_button((self.footer.w, self.footer.y + self.footer.h), None, crate::app::FOOTER_BUTTON_W)
     }
 }
 
@@ -1536,7 +1536,6 @@ impl Page {
         });
         if viewport.panel_visible() { self.draw_sidebar(items, l, source, info); }
         let done=if self.busy() {self.total_fraction()} else {(self.rendered_time/self.duration.max(0.001)).clamp(0.,1.)};
-        let paused = self.paused_at().is_some();
         let elapsed=if self.busy() {self.active_elapsed()}else{self.elapsed};
         if self.record.is_some() {
             self.draw_job_card(items, l, done, elapsed);
@@ -1549,9 +1548,7 @@ impl Page {
         export_label(items, time_rect, &timecode(time, fps), time_size, ink, true, Align::Left);
         surface(items, l.seek, 0x303132, 0.);
         surface(items,RectPx{w:l.seek.w * (time / if self.record.is_some() { self.duration.max(0.001) } else { crate::cut::output_duration(&self.keeps, info.duration).max(0.001) }).clamp(0., 1.) as f32,..l.seek},0x0059ff,0.);
-        crate::app::footer_bar(items, vp, "EXPORT", crate::app::ACCENT);
-        let status=if paused { "Export paused".into() } else if self.busy() {render_line(done,self.count,self.frames.back().map(|f|f.frame_duration),self.duration,elapsed,self.job.as_ref().and_then(|j|j.stage.lock().ok().and_then(|s|s.clone())).as_ref(),self.frame_report().as_ref())}else{self.status.clone()};
-        export_label(items,RectPx{x:252.,y:l.footer.y,w:vp.0-390.,h:l.footer.h},&status,10.,hex_color(0x8b8b8b),false,Align::Left);
+        crate::app::footer_bar(items, vp);
         for ExportControl { rect: r, label: t, selected, action: a, enabled } in self.actions(viewport) {
             let hovered = enabled && hit(r, cursor.0, cursor.1);
             let disabled = !enabled;

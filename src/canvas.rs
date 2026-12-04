@@ -391,7 +391,7 @@ impl ButtonBar {
 
     pub fn action(items: &mut Vec<Item>, r: RectPx, action: BarAction, label: &str,
                   hovered: bool, disabled: bool) {
-        use figleaf::{ImagePaint, LinearGradient, Paint, StrokeAlign, Text, paint::Align};
+        use figleaf::{ImagePaint, Paint, StrokeAlign, Text, paint::Align};
         use std::sync::LazyLock;
         use crate::render::toolbar_icon_image;
 
@@ -440,6 +440,11 @@ impl ButtonBar {
         }
         let x = r.x + r.w - 4. - cap_width;
         let y = r.y + (r.h - 22.) / 2.;
+        Self::shortcut_cap(items, x, y, cap_width, key, ink);
+    }
+
+    pub(crate) fn shortcut_cap(items: &mut Vec<Item>, x: f32, y: f32, cap_width: f32, key: &str, ink: [f32; 4]) {
+        use figleaf::{LinearGradient, StrokeAlign, Text, paint::Align};
         let gradient = |top, bottom| LinearGradient::between([0., 0.], [0.6, 1.])
             .stop(0., hex_color(top)).stop(1., hex_color(bottom));
         items.push(Item::Shape(Shape::rect(Rect::new(x, y, cap_width, 22.)).radius(6.)
@@ -448,6 +453,14 @@ impl ButtonBar {
         let face = Rect::new(x + 2., y + 1., cap_width - 4., 17.);
         items.push(Item::Shape(Shape::rect(face).radius(3.).gradient(gradient(0x2c2b2b, 0x46494b))
             .stroke(0.7, hex_color(0x666665), StrokeAlign::Inside)));
+        // Return uses the ↵ outline so the cap also works in faces lacking U+21B5.
+        if key == "↵" {
+            static RETURN: std::sync::LazyLock<figleaf::Image> = std::sync::LazyLock::new(||
+                crate::render::toolbar_icon_image(include_bytes!("../assets/frame-icons/footer-return.svg")));
+            let glyph = Rect::new(x + (cap_width - 13.) / 2., y + 3.5, 13., 12.);
+            items.push(Item::Shape(Shape::rect(glyph).paint(figleaf::Paint::Image(figleaf::ImagePaint::new(RETURN.clone())))));
+            return;
+        }
         items.push(Item::Label(Text::new(key, face).font(1).size(12., 14.).color(ink)
             .align(Align::Center, Align::Center)));
     }

@@ -3543,14 +3543,6 @@ impl App {
         (self.zoom, self.center)
     }
 
-    /// The footer's zoom readout: fit, 1:1 (original size), or a factor.
-    fn zoom_label(&self) -> String {
-        if self.actual_zoom().is_some_and(|a| (self.zoom - a).abs() < 1e-3) { "1:1".into() }
-        else if (self.zoom - 1.0).abs() < 1e-3 { "fit".into() }
-        else if self.zoom < 1.0 { format!("{:.2}×", self.zoom) }
-        else { format!("{:.1}×", self.zoom) }
-    }
-
     fn content_rect(&self, idx: usize) -> RectPx {
         Self::zoomed(self.base_rect(idx), self.zoom, self.center)
     }
@@ -3988,9 +3980,12 @@ impl App {
             self.build_header(&mut items);
             if !self.export_page.open {
                 if !self.processors.open { self.build_status_line(&mut items, vp); }
-                self.draw_footer_end(&mut items, vp);
+                self.draw_footer_end(&mut items);
             }
             if self.ready() {
+                if self.footer_fullscreen().x + 116. <= vp.0 - 16.0 - status_build_width() {
+                    status_build_label(&mut items, vp, vp.1 - STATUS_H / 2.0);
+                }
                 let r = self.footer_fullscreen();
                 let hint = if self.keys.fullscreen_video == Key::Enter && self.editor.is_none()
                     && !self.export_page.editing_filename() { "↵" } else { "" };
@@ -5404,60 +5399,25 @@ impl App {
 
     fn build_status_line(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
         let y = vp.1 - STATUS_H;
-        // The build stamp sits in the corner in every mode, as it does on the
-        // launch window, so any capture says which build it is.
-        let build_w = status_build_width();
+        footer_bar(items, vp);
         if self.cut_mode {
-            footer_bar(items, vp, "TIMELINE", ACCENT);
-            // Split · Join · Save · Render, in `cut_controls`' order.
             for control in self.controls().iter().filter(|c| matches!(c.action, Action::Cut(_)) && c.r.y >= y) {
                 self.draw_cut_control(items, control);
             }
-            return;
-        }
-        let mode = if !self.mask_mode { "SOURCES" } else if self.crop.is_some() { "CROP" } else { "MASK" };
-        footer_bar(items, vp, mode, if self.mask_mode { MASK_RED } else { ACCENT });
-        if self.workspace_mode() == WorkspacePage::Sources {
-            if let Some(notice) = self.fresh_notice() {
-                let x = self.footer_fullscreen().x + 120.;
-                ui_label(items,x,y+19.,10.,WORKSPACE_DIM,notice,Align::Left,(vp.0-x-16.-build_w).max(0.));
-            }
-            return;
-        }
-        let status = if let Some(notice) = self.fresh_notice() { notice.to_string() }
-            else if !self.mask_status.is_empty() && self.mask_mode { self.mask_status.clone() }
-            else { format!("Clip {} · {}", self.active + 1, self.zoom_label()) };
-        let hint = if self.mask_mode { if self.crop.is_some() {
-                format!("a {}   drag move / resize   s save   e export", ASPECTS[self.aspect].0)
-            } else { "drag paint   [ ] brush   d detect   ⌘Z undo".into() } }
-            else { "1–9 clip   space play   < > step   [ ] speed".into() };
-        let export = self.footer_export();
-        let hint_width = if vp.0 >= 1120.0 + build_w { 440.0 } else { 0.0 };
-        ui_label(items, 98.0, y + STATUS_H / 2.0, 10.0, WORKSPACE_DIM, status, Align::Left, export.x - 12.0 - 98.0 - hint_width);
-        if hint_width > 0.0 {
-            ui_label(items, export.x - 12.0, y + STATUS_H / 2.0, 10.0, WORKSPACE_MUTED, hint, Align::Right, hint_width);
+        } else if let Some(notice) = self.fresh_notice() {
+            let canvas = self.workspace().canvas;
+            ui_label(items, canvas.x + 12., canvas.y + canvas.h - 12., 11., WORKSPACE_TEXT, notice, Align::Left, canvas.w - 24.);
         }
     }
 
-    /// The footer's Export button, on every page: the one File > Export
-    /// runs (`export`), drawn like the Timeline's Split / Join / Save,
-    /// dead when the page has nothing to export or an export is running.
-    /// Right-aligned ahead of the build stamp, but never left of the page's
-    /// own footer buttons (`footer_export_rect`).
     fn footer_export(&self) -> RectPx {
-        if self.workspace_mode() == WorkspacePage::Sources {
-            return RectPx { x:98., y:self.vp.1-STATUS_H+6., w:FOOTER_BUTTON_W, h:26. };
-        }
-        let left = if self.cut_mode { let r = self.cut_footer_render(); r.x + r.w + 8.0 }
-            else if self.processors.open { crate::processor_gui::Panel::segment_button(self.vp).x + 174.0 }
-            else { 90.0 };
-        footer_export_rect(self.vp, left)
+        let previous = if self.processors.open { Some(crate::processor_gui::Panel::segment_button(self.vp)) }
+            else if self.cut_mode && !self.export_page.open { Some(self.cut_footer_render()) } else { None };
+        footer_button(self.vp, previous, FOOTER_BUTTON_W)
     }
 
     fn footer_fullscreen(&self) -> RectPx {
-        let export = self.footer_export();
-        let x = if self.export_page.open { self.vp.0 - 124. } else { export.x + export.w + 6. };
-        RectPx { x, w: 108., ..export }
+        footer_button(self.vp, Some(self.footer_export()), 108.)
     }
 
     fn export_busy(&self) -> bool {
@@ -5465,15 +5425,13 @@ impl App {
             || self.cut.as_ref().is_some_and(|cut| self.cut_mode && (cut.exporting() || cut.encoding() || cut.scanning()))
     }
 
-    /// The footer's right end: Export, then the build stamp when it fits.
-    pub(crate) fn draw_footer_end(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
+    /// Append Export to the current page’s footer actions.
+    fn draw_footer_end(&self, items: &mut Vec<Item>) {
         let r = self.footer_export();
         let hovered = contains(r, self.cursor.0, self.cursor.1) && self.cursor_inside;
         let disabled = !self.can_export() || self.export_busy();
         draw_cut_footer_button(items, r, "Export", "⌘E", false, hovered && !disabled, disabled);
-        if self.footer_fullscreen().x + 116. <= vp.0 - 16.0 - status_build_width() {
-            status_build_label(items, vp, vp.1 - STATUS_H / 2.0);
-        }
+
     }
 
     /// The launch window: the brand's grid-floor plate, the mark
@@ -6336,11 +6294,11 @@ impl App {
     /// five narrow so Export still fits a minimum-width (720px) window.
     fn cut_footer_split(&self) -> RectPx {
         let w = if self.vp.0 >= 900.0 { FOOTER_BUTTON_W } else { (self.vp.0 - 374.) / 5. };
-        RectPx { x: 90.0, y: self.vp.1 - CUT_STATUS_H + 6.0, w, h: 26.0 }
+        footer_button(self.vp, None, w)
     }
 
     fn cut_footer_next(r: RectPx) -> RectPx {
-        RectPx { x: r.x + r.w + 8.0, ..r }
+        RectPx { x: r.x + r.w + FOOTER_GAP, ..r }
     }
 
     fn cut_footer_join(&self) -> RectPx {
@@ -8656,16 +8614,14 @@ pub(crate) fn ui_label(items: &mut Vec<Item>, x: f32, y: f32, px: f32, color: [f
     items.push(Item::Text(TextItem { interface: true, align, valign: VAlign::Middle, max_width: Some(width.max(0.0)),
         ..TextItem::new(x, y, px, color, text) }));
 }
-/// The footer Export button's rect: 108×26 like its neighbours, right-aligned
-/// 8px ahead of the build stamp, never left of `left` (the end of the page's
-/// own footer buttons plus their gap), so a narrow window pushes the stamp
-/// out instead of stacking buttons.
-pub(crate) const FOOTER_BUTTON_W: f32 = 108.0;
-pub(crate) fn footer_export_rect(vp: (f32, f32), left: f32) -> RectPx {
-    let x = (vp.0 - 16.0 - status_build_width() - 8.0 - FOOTER_BUTTON_W - 114.).max(left);
-    RectPx { x, y: vp.1 - CUT_STATUS_H + 6.0, w: FOOTER_BUTTON_W, h: 26.0 }
+const FOOTER_GAP: f32 = 5.;
+pub(crate) const FOOTER_BUTTON_W: f32 = 108.;
+pub(crate) fn footer_button(vp: (f32, f32), previous: Option<RectPx>, w: f32) -> RectPx {
+    let x = previous.map_or(32., |r| r.x + r.w + FOOTER_GAP);
+    RectPx { x, y: vp.1 - CUT_STATUS_H + 6., w, h: 26. }
 }
-pub(crate) fn draw_cut_footer_button(items: &mut Vec<Item>, r: RectPx, label: &str, key_label: &str, icon: bool, hovered: bool, disabled: bool) {
+
+pub(crate) fn draw_panel_button(items: &mut Vec<Item>, r: RectPx, label: &str, key_label: &str, icon: bool, hovered: bool, disabled: bool) {
     let border = if disabled { 0x252525 } else if hovered { 0x555555 } else { 0x303030 };
     let ink = hex_color(if disabled { 0x686868 } else if hovered { 0xffffff } else { 0xc8c8c8 });
     let cy = r.y + r.h / 2.0;
@@ -8681,11 +8637,34 @@ pub(crate) fn draw_cut_footer_button(items: &mut Vec<Item>, r: RectPx, label: &s
     items.push(Item::Rect(RectItem { radius: 5.0, ..RectItem::new(key, hex_color(if disabled { 0x151515 } else { 0x1b1b1b })) }));
     ui_label(items, key.x + key.w / 2.0, cy, 10.0, ink, key_label, Align::Center, key.w);
 }
-pub(crate) fn footer_bar(items: &mut Vec<Item>, vp: (f32, f32), title: &str, color: [f32; 4]) {
+pub(crate) fn draw_cut_footer_button(items: &mut Vec<Item>, r: RectPx, label: &str, key: &str, split: bool, hovered: bool, disabled: bool) {
+    use figleaf::{ImagePaint, Paint, Rect, Shape};
+    use std::sync::LazyLock;
+    static SPLIT: LazyLock<figleaf::Image> = LazyLock::new(|| crate::render::toolbar_icon_image(include_bytes!("../assets/frame-icons/footer-split.svg")));
+    static JOIN: LazyLock<figleaf::Image> = LazyLock::new(|| crate::render::toolbar_icon_image(include_bytes!("../assets/frame-icons/footer-join.svg")));
+    let accent = if label == "Delete" { 0x854ae4 } else { 0xf4f3ed };
+    let ink = hex_color(if disabled { 0x777777 } else { accent });
+    items.push(Item::Rect(RectItem { radius: 9., border_w: 1., border_color: if disabled { hex_color(0x474747) } else { ink },
+        ..RectItem::new(r, hex_color(if hovered && !disabled { 0x242424 } else { 0x000000 })) }));
+    let mut x = r.x + 7.;
+    if split || label == "Join" {
+        let (image, width) = if split { (&*SPLIT, 13.) } else { (&*JOIN, 13.5) };
+        items.push(Item::Shape(Shape::rect(Rect::new(x, r.y + (r.h - 13.) / 2., width, 13.))
+            .paint(Paint::Image(ImagePaint::new(image.clone()).opacity(if disabled { 0.4 } else { 1. })))));
+        x += width + 5.;
+    }
+    let cap = if key.is_empty() || r.w < 90. { 0. } else if key.chars().count() > 1 { 28. } else { 22. };
+    ui_label(items, x, r.y + r.h / 2., 11.5, ink, label, Align::Left, r.x + r.w - x - cap - 7.);
+    if cap > 0. {
+        crate::canvas::ButtonBar::shortcut_cap(items, r.x + r.w - cap - 3., r.y + (r.h - 22.) / 2., cap, key, ink);
+    }
+}
+
+pub(crate) fn footer_bar(items: &mut Vec<Item>, vp: (f32, f32)) {
     let r = RectPx { x: 0., y: vp.1 - STATUS_H, w: vp.0, h: STATUS_H };
-    items.push(Item::Rect(RectItem::new(r, WORKSPACE_PANEL)));
+    items.push(Item::Rect(RectItem::new(r, hex_color(0x000000))));
     items.push(Item::Rect(RectItem::new(RectPx { h: 1., ..r }, WORKSPACE_RULE)));
-    ui_label(items, 16., r.y + r.h / 2., 10., color, title, Align::Left, 70.);
+    items.push(Item::Rect(RectItem::new(RectPx { x: 22., y: r.y + (r.h - 20.) / 2., w: 1., h: 20. }, hex_color(0x605f5e))));
 }
 
 pub(crate) const SECTION_HEAD_H: f32 = 32.;
@@ -9081,7 +9060,6 @@ const FRAME_BG: [f32; 4] = [0.0196, 0.0196, 0.0235, 1.0];
 pub(crate) const FRAME_INK: [f32; 4] = [0.0196, 0.0196, 0.0235, 1.0];
 const ERR: [f32; 4] = [1.0, 0.35, 0.3, 1.0];
 pub(crate) const TRACK: [f32; 4] = [1.0, 1.0, 1.0, 0.14];
-const MASK_RED: [f32; 4] = [0.906, 0.106, 0.141, 1.0];
 
 // Launch window — the design system's `Splash` surface.
 const LAUNCH_BG: [f32; 4] = [0.027, 0.027, 0.035, 1.0];
@@ -10246,7 +10224,7 @@ mod tests {
             assert!((all.r.x, all.r.y, all.r.w, all.r.h) == (footer.x, footer.y, footer.w, footer.h), "Render is a footer button");
             let export = app.footer_export();
             assert!(app.footer_fullscreen().x + app.footer_fullscreen().w <= width);
-            assert!(export.x >= all.r.x + all.r.w + 8.0 && export.x + export.w <= width - 16.0, "Export follows Render");
+            assert!(export.x == all.r.x + all.r.w + FOOTER_GAP && export.x + export.w <= width - 16.0, "Export follows Render");
             assert!(!app.cut_encode_regions().is_empty());
         }
     }
@@ -11901,11 +11879,11 @@ mod tests {
         assert_eq!(footer.label, "Split");
         assert_eq!(footer.hint, "S");
         assert_eq!(footer.r.h, 26.0);
-        assert_eq!(footer.r.x, 90.0);
+        assert_eq!(footer.r.x, 32.0);
         assert_eq!(footer.r.y - (app.vp.1 - CUT_STATUS_H), 6.0);
         assert_eq!(app.vp.1 - footer.r.y - footer.r.h, 6.0);
         let join = app.cut_footer_join();
-        assert_eq!(join.x - footer.r.x - footer.r.w, 8.0);
+        assert_eq!(join.x - footer.r.x - footer.r.w, FOOTER_GAP);
         let frame = app.tick(0.0, app.vp, 2.0);
         let footer_y = app.vp.1 - CUT_STATUS_H;
         let background = frame.items.iter().rposition(|item| matches!(item, Item::Rect(r)
@@ -11913,10 +11891,11 @@ mod tests {
         let split_label = frame.items.iter().rposition(|item| matches!(item, Item::Text(t) if t.text == "Split")).unwrap();
         assert!(split_label > background, "the footer must be painted before its button");
         let footer_text: Vec<_> = frame.items.iter().filter_map(|item| match item {
-            Item::Text(t) if t.y >= footer_y => Some(t.text.as_str()), _ => None,
+            Item::Text(t) if t.y >= footer_y => Some(t.text.as_str()),
+            Item::Label(t) if t.rect.y >= footer_y => Some(t.string.as_str()), _ => None,
         }).collect();
-        assert_eq!(footer_text[..13], ["TIMELINE", "Split", "S", "Join", "J", "Delete", "⌫", "Save", "⌘S", "Repair GOPs", "⌘R", "Export", "⌘E"]);
-        assert!(footer_text.contains(&"Fullscreen") && footer_text.contains(&"↵"));
+        assert_eq!(footer_text[..12], ["Split", "S", "Join", "J", "Delete", "⌫", "Save", "⌘S", "Repair GOPs", "⌘R", "Export", "⌘E"]);
+        assert!(footer_text.contains(&"Fullscreen"));
         app.mouse_down(join.x + join.w / 2.0, join.y + join.h / 2.0);
         app.mouse_up();
         app.key(Key::Char('j'));
@@ -13409,7 +13388,6 @@ mod tests {
             let _ = app.tick(0.0, (1280.0, 800.0), scale);
             let w = app.content_rect(app.active).w * scale;
             assert!((w - native).abs() < 0.5, "{what}: {w} physical px for a {native}px video");
-            assert_eq!(app.zoom_label(), "1:1", "{what}");
             app.key(Key::Char('z'));
         };
         check(&mut app, "sources");

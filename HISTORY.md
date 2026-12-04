@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-05 — Group workspace footer actions
+
+Sources, Timeline, Process, and Export group their actions at the left of the bottom bar with raised shortcut keycaps. The build stamp stays at the right when it fits. Fullscreen shows the Return arrow for the default Enter binding.
+
 ## 2026-12-05 — Process preview comparisons
 
 Sources and Process share the six-mode selector above the picture, starting with Single. On Process, Tab swaps the source and rendered frames in the current comparison. With no render at the playhead, the viewer shows the source and dims the selector.

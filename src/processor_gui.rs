@@ -15,10 +15,10 @@ use crate::{
         ACCENT, CUT_HEADER_BLUE, CUT_STATUS_H, HEADER_H,
         INSPECTOR_PATH, Icon, Key, RAIL_FOOTER_H, RAIL_GRIP_H,
         RAIL_INSPECTOR_H, SECTION_HEAD_H, SOURCE_INK, SOURCE_RING,
-        SOURCE_SUBTLE, WORKSPACE_DIM, WORKSPACE_MUTED,
-        WORKSPACE_TEXT, draw_cut_footer_button,
-        draw_icon, draw_rail_grip, footer_export_rect, hex_color, mix,
-        status_build_width, ui_label, fmt_time, TRACK, FRAME_INK,
+        SOURCE_SUBTLE, WORKSPACE_DIM,
+        WORKSPACE_TEXT, draw_panel_button, draw_cut_footer_button,
+        draw_icon, draw_rail_grip, footer_button, hex_color, mix,
+        ui_label, fmt_time, TRACK, FRAME_INK,
     },
     player::Rgba,
     probe::VideoInfo,
@@ -2715,10 +2715,10 @@ impl Panel {
     }
     /// Render frame, where the Timeline's footer keeps Split.
     pub(crate) fn render_button(vp: (f32, f32)) -> RectPx {
-        RectPx { x: 90.0, y: Self::bottom(vp) + 6.0, w: 132.0, h: 26.0 }
+        footer_button(vp, None, 132.)
     }
     pub(crate) fn segment_button(vp: (f32, f32)) -> RectPx {
-        RectPx { x: 230.0, y: Self::bottom(vp) + 6.0, w: 166.0, h: 26.0 }
+        footer_button(vp, Some(Self::render_button(vp)), 132.)
     }
     /// Top of the processor list below the source summary and chain heading.
     fn group_top(&self, vp: (f32, f32)) -> f32 {
@@ -3167,7 +3167,7 @@ impl Panel {
         self.draw_fields(items, viewport, self.fields_clip(vp));
         let [preview, export] = self.inspector_actions(vp);
         for (r, label, disabled) in [(preview, self.preview_label(), !self.busy && !self.modifies_video()), (export, "Export", false)] {
-            draw_cut_footer_button(items, r, label, "", false, hit(r, self.cursor.0, self.cursor.1), disabled);
+            draw_panel_button(items, r, label, "", false, hit(r, self.cursor.0, self.cursor.1), disabled);
         }
         let over = |b: RectPx| hit(b, self.cursor.0, self.cursor.1);
         let inset = |b: RectPx| RectPx { x: b.x + 1.0, w: (b.w - 2.0).max(0.0), ..b };
@@ -3447,7 +3447,7 @@ impl Panel {
                     // Below a keycap's worth of room the label keeps the button.
                     let keys = paint.w >= 104.0;
                     for (b, label, k) in [(paint, if configured { "Edit mask" } else { "Paint mask" }, "M"), (detect, "Autodetect", "D")] {
-                        draw_cut_footer_button(items, b, label, if keys { k } else { "" }, false,
+                        draw_panel_button(items, b, label, if keys { k } else { "" }, false,
                             hit(b, self.cursor.0, self.cursor.1), false);
                     }
                 }
@@ -4868,13 +4868,8 @@ impl Panel {
             }
         }
     }
-    /// The footer bar every page has, at the Timeline's height: the mode
-    /// label, Render frame drawn as the cut footer's Split, the status line
-    /// and the key hints; `App` adds Export and the build stamp.
     fn draw_footer(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
-        let f = Self::footer(vp);
-        let cy = f.y + f.h / 2.0;
-        crate::app::footer_bar(items, vp, "PROCESS", ACCENT);
+        crate::app::footer_bar(items, vp);
         let b = Self::render_button(vp);
         draw_cut_footer_button(
             items,
@@ -4889,17 +4884,7 @@ impl Panel {
         let span = Self::segment_button(vp);
         draw_cut_footer_button(items, span, "Render segment", "⇧R", false,
             hit(span, self.cursor.0, self.cursor.1), !self.modifies_video());
-        let export = footer_export_rect(vp, span.x + span.w + 8.0);
-        let hint = "[ ] source   + duplicate   ← → frame   ` renders   native 8-bit SDR";
-        let hint_w = if vp.0 >= 1220.0 + status_build_width() { 400.0 } else { 0.0 };
-        let x = span.x + span.w + 14.0;
-        let status_w = export.x - 12.0 - x - hint_w;
-        if status_w > 0.0 {
-            ui_label(items, x, cy, 10.0, WORKSPACE_DIM, self.status.as_str(), Align::Left, status_w);
-        }
-        if hint_w > 0.0 {
-            ui_label(items, export.x - 12.0, cy, 10.0, WORKSPACE_MUTED, hint, Align::Right, hint_w);
-        }
+
     }
 }
 fn hit(r: RectPx, x: f32, y: f32) -> bool {
