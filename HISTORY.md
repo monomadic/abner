@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-05 — Reopen a segment crop from the inspector
+
+Clicking a kept segment’s crop icon opens its editor with the saved crop. The editor uses the current frame when it belongs to the segment and otherwise seeks to the segment’s start.
+
 ## 2026-12-05 — Reopen a segment pipeline from the inspector
 
 Kept segments with a pipeline show the processor glyph in the Segments pane. Clicking it opens that segment’s Render Pipeline dialog in place, including when another segment is selected.

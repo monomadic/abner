@@ -6643,7 +6643,8 @@ impl App {
                 let end = if self.wrap.is_finite() { (self.wrap - 0.05).max(0.0) } else { f64::MAX };
                 self.seek_all(start.min(end), true);
             } else if let Some((row, start, segment_end, _)) = self.cut_detail_rows().into_iter().find(|(r, ..)| contains(*r, x, y)) {
-                if self.segment_pipeline_button(row, start, segment_end).is_some_and(|r| contains(r, x, y)) {
+                let (crop, pipeline) = self.segment_edit_buttons(row, start, segment_end);
+                if pipeline.is_some_and(|r| contains(r, x, y)) {
                     self.open_pipeline_for_range(start, segment_end);
                     return true;
                 }
@@ -6651,6 +6652,12 @@ impl App {
                     self.cut_picks.clear();
                     if self.cut.as_ref().unwrap().segments().iter().any(|s| s.start == start && !s.cut) {
                         self.cut_picks.push((start, segment_end, false));
+                        if crop.is_some_and(|button| contains(button, x, y)) {
+                            // The editor seeks this frame when it opens.
+                            if self.t < start || self.t >= segment_end { self.t = start; }
+                            self.begin_editor(true, None);
+                            return true;
+                        }
                     }
                 }
                 let end = if self.wrap.is_finite() { (self.wrap - 0.05).max(0.0) } else { f64::MAX };
@@ -7233,12 +7240,15 @@ impl App {
         Some((track, RectPx { y, h, ..track }))
     }
 
-    fn segment_pipeline_button(&self, row: RectPx, start: f64, end: f64) -> Option<RectPx> {
-        let cut = self.cut.as_ref()?;
+    fn segment_edit_buttons(&self, row: RectPx, start: f64, end: f64) -> (Option<RectPx>, Option<RectPx>) {
+        let Some(cut) = self.cut.as_ref().filter(|_| self.cut_tab == 3) else { return (None, None); };
         let mid = (start + end) / 2.;
-        if self.cut_tab != 3 || cut.pipeline_at(mid).is_empty()
-            || cut.cuts().iter().any(|&(a, b)| mid >= a && mid < b) { return None; }
-        Some(RectPx { x: row.x + row.w - 34., y: row.y + (row.h - 28.) / 2., w: 28., h: 28. })
+        if cut.cuts().iter().any(|&(a, b)| mid >= a && mid < b) { return (None, None); }
+        let right = RectPx { x: row.x + row.w - 34., y: row.y + (row.h - 28.) / 2., w: 28., h: 28. };
+        let pipeline = (!cut.pipeline_at(mid).is_empty()).then_some(right);
+        let crop_x = pipeline.map_or(row.x + row.w - 31., |button| button.x - 30.);
+        let crop = cut.crop_at(mid).map(|_| RectPx { x: crop_x, ..right });
+        (crop, pipeline)
     }
 
     /// Subtitle and segment lists share their drawing and seek targets.
@@ -7623,19 +7633,20 @@ impl App {
                 let hovered = self.cursor_inside && contains(r, self.cursor.0, self.cursor.1);
                 items.push(Item::Rect(RectItem { radius: 8.0, border_w: if on { 1.0 } else { 0.0 }, border_color: ACCENT,
                     ..RectItem::new(r, if on { hex_color(CUT_TOOL_ON) } else if hovered { mix(CUT_BG, 0xffffff, 0.07) } else { hex_color(CUT_LANE) }) }));
-                let cropped = self.cut_tab == 3 && cut.crop_at((start + end) / 2.).is_some();
-                let pipeline = self.segment_pipeline_button(r, start, end);
+                let (crop, pipeline) = self.segment_edit_buttons(r, start, end);
                 let mut text_width = r.w - 20.;
-                if let Some(button) = pipeline {
+                for button in [crop, pipeline].into_iter().flatten() {
                     if self.cursor_inside && contains(button, self.cursor.0, self.cursor.1) {
                         items.push(Item::Rect(RectItem { radius: 5., ..RectItem::new(button, hex_color(0x454545)) }));
                     }
+                }
+                if let Some(button) = pipeline {
                     items.push(Item::FrameIcon { x: button.x + 5.5, y: button.y + 5.5, index: crate::render::PROCESSOR_GLYPH });
                     text_width -= 30.;
                 }
-                if cropped {
-                    ButtonBar::crop_icon(items, r.x + text_width - 4., r.y + (r.h - 13.) / 2.);
-                    text_width -= 20.;
+                if let Some(button) = crop {
+                    ButtonBar::crop_icon(items, button.x + 7., button.y + 7.5);
+                    text_width -= 26.;
                 }
                 inspector_label(items, r.x + 10.0, r.y + 16.0, 12.0, ink, title, Align::Left, text_width);
                 inspector_label(items, r.x + 10.0, r.y + 32.0, 10.0, faint, format!("{} · {}", fmt_hms(start), fmt_span(end - start)), Align::Left, text_width);
@@ -9586,6 +9597,29 @@ mod tests {
         for (index, (r, ..)) in rows.iter().enumerate() {
             let icon = figleaf::Rect::new(r.x + r.w - 24., r.y + (r.h - 13.) / 2., 14., 13.);
             assert_eq!(items.iter().any(|i| matches!(i, Item::Shape(s) if s.rect == icon)), index == 1);
+        }
+        let saved = app.cut.as_ref().unwrap().crop_at(rows[1].1).unwrap();
+        for with_pipeline in [false, true] {
+            if with_pipeline {
+                app.cut.as_mut().unwrap().set_pipeline(rows[1].1, rows[1].2,
+                    vec![("test.processor".into(), serde_json::json!({}))]);
+            }
+            app.mouse_down(rows[0].0.x + 4., rows[0].0.y + 4.);
+            let mut items = Vec::new();
+            app.build_cut_hud(&mut items, app.vp);
+            let icon = items.iter().find_map(|i| match i {
+                Item::Shape(s) if s.rect.w == 14. && s.rect.h == 13. && contains(row, s.rect.x, s.rect.y) => Some(s.rect),
+                _ => None,
+            }).unwrap();
+            app.mouse_down(icon.x + 7., icon.y + 6.);
+            assert_eq!(app.crop, Some(saved));
+            assert_eq!(app.t, rows[1].1);
+            let edited = Crop { x: 12., ..saved };
+            app.crop = Some(edited);
+            app.finish_editor(with_pipeline);
+            let cut = app.cut.as_ref().unwrap();
+            assert_eq!(cut.crop_at(rows[1].1), Some(if with_pipeline { edited } else { saved }));
+            assert!(cut.crop_at(rows[0].1).is_none());
         }
     }
 
