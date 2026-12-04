@@ -2732,7 +2732,7 @@ impl App {
             return;
         }
         if self.processors.modal_open() { self.processors.key(k); return; }
-        if self.export_page.editing_filename() && self.export_page.key(k) { return; }
+        if (self.export_page.dropdown_open() || self.export_page.editing_filename()) && self.export_page.key(k) { return; }
         if self.editor.is_some() {
             if self.leave_prompt.is_some() {
                 // The question is up: Enter applies and goes, Esc keeps editing.
@@ -2993,6 +2993,12 @@ impl App {
     pub fn cursor_moved(&mut self, x: f32, y: f32) {
         let viewport = self.page_viewport();
         if let Some(d) = &mut self.segment_dialog { self.cursor = (x,y); self.cursor_inside = true; d.panel.pointer(x,y,viewport); return; }
+        if self.export_page.dropdown_open() {
+            self.cursor = (x, y);
+            self.cursor_inside = true;
+            self.export_page.dropdown_hover(viewport, x, y);
+            return;
+        }
         if self.detection_sensitivity_drag {
             self.set_detection_sensitivity(x);
             self.cursor = (x, y);
@@ -3108,6 +3114,10 @@ impl App {
         let viewport = self.page_viewport();
         if let Some(d) = &mut self.segment_dialog { d.panel.click(x, y, viewport); self.finish_segment_dialog(); return; }
         if self.processors.modal_open() { self.processors.click(x, y, self.page_viewport()); return; }
+        if self.export_page.dropdown_open() {
+            self.export_page.dropdown_click(viewport, x, y);
+            return;
+        }
         if self.detection_press(x,y) {return;}
         let selector_hit = self.ready() && self.show_ui && !self.mask_mode && !self.export_page.open
             && !self.cut_mode && Canvas::new(self.canvas()).view_buttons(self.mode).iter().any(|b| b.contains(x, y));

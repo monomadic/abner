@@ -12,6 +12,7 @@ mod processor_gui;
 mod processing_source;
 mod resample;
 mod processor_presets;
+mod dropdown;
 mod export_page;
 mod encode_recovery;
 mod text_edit;
