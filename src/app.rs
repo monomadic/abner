@@ -2663,6 +2663,15 @@ impl App {
         if let Some(d) = &self.segment_dialog { return d.panel.editing_text(); }
         if self.export_page.open { self.export_page.editing_filename() } else { self.processors.editing_text() }
     }
+    /// The Render Pipeline dialog's description, when its wrapped height is
+    /// not known at this width yet: the runner has the renderer measure it
+    /// before the frame is laid out.
+    pub(crate) fn description_query(&self, vp: (f32, f32)) -> Option<(String, f32)> {
+        match &self.segment_dialog { Some(d) => d.panel.description_query(vp), None => self.processors.description_query(vp) }
+    }
+    pub(crate) fn set_description_height(&mut self, width: f32, height: f32) {
+        match &mut self.segment_dialog { Some(d) => d.panel.set_description_height(width, height), None => self.processors.set_description_height(width, height) }
+    }
     /// Hand the focused field's layout from the frame just drawn to its
     /// cursor. True when that placed a waiting click: draw again.
     pub(crate) fn text_layout(&mut self, layout: crate::text_edit::FieldLayout) -> bool {

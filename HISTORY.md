@@ -1,5 +1,11 @@
 # abner — history
 
+## 2026-12-05 — Whole processor descriptions in the Render Pipeline dialog
+
+The dialog's description wraps instead of ending in an ellipsis on one line, and the heading grows by the lines it needs, down to a floor that keeps the settings their room (a longer text ends in an ellipsis there). Layout cannot measure text, so the runner asks the renderer for the wrapped height before the frame is laid out (`Panel::description_query`, `Gpu::wrapped_height`), once per processor and width.
+
+This was found as a slow tag: Interpolation selects a processor with a 391-character description, and figleaf's one-line truncation shaped every prefix of the paragraph on each frame (about 305 ms). figleaf's `ellipsize` now bisects for the cut (about 9 ms for the same text).
+
 ## 2026-12-05 — Process preview tags and Renders list spacing
 
 Render cards sit inside a padded scrolling area. Renders and Export Queue use a plain Clear label. The Process preview bar shows height and frame-rate tags for the displayed image.
