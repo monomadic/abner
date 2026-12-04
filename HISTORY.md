@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-04 — Export status panel on demand
+
+The Export preview uses the space below it until an export enters the queue. The selected job then shows its progress and result. Clearing the finished job returns that space to the preview.
+
 ## 2026-12-04 — Timeline clip summary
 
 Timeline shows the active clip’s live thumbnail, filename and format tags above the Sources list, using the same card as Process and Export.

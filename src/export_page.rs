@@ -301,11 +301,11 @@ pub(crate) struct Layout {
 impl Layout {
     #[cfg(test)]
     pub fn new(viewport: PageViewport) -> Self {
-        Self::with_log(viewport, false)
+        Self::with_job(viewport, false, false)
     }
     /// With the Render Log pane under the job card: five rows, three in a
     /// short window. Its room comes out of the picture's, not the card's.
-    pub fn with_log(viewport: PageViewport, log: bool) -> Self {
+    fn with_job(viewport: PageViewport, job: bool, log: bool) -> Self {
         let vp = viewport.size;
         let log_h = if log { crate::render_log::height(if vp.1 >= 760. { 5 } else { 3 }) } else { 0. };
         let edge = viewport.sidebar_width;
@@ -322,7 +322,8 @@ impl Layout {
             x: edge, y: sidebar.y,
             w: Canvas::column_width(vp.0, edge, 0.), h: sidebar.h,
         };
-        let attachment_h = (vp.1 * 0.325).clamp(176., 263.) + if log { log_h + 10. } else { 0. };
+        let transport_h = if job { (vp.1 * 0.325).clamp(176., 263.) } else { 86. };
+        let attachment_h = transport_h + if log { log_h + 10. } else { 0. };
         let canvas = Canvas::layout(bounds, Some(BarPosition::Below), Some(TimelineAttachment {
             x: bounds.x, width: bounds.w, transport_height: attachment_h, lanes_height: 0.,
         }));
@@ -455,7 +456,7 @@ impl Page {
     }
     /// The layout as it stands: the Render Log has room once an export started.
     fn layout(&self, viewport: PageViewport) -> Layout {
-        Layout::with_log(viewport, self.log.shown)
+        Layout::with_job(viewport, self.record.is_some(), self.log.shown)
     }
     fn log_push(&mut self, kind: LogKind, text: &str) {
         let at = if kind == LogKind::Start { 0. } else if self.busy() { self.active_elapsed() } else { self.elapsed };
@@ -1210,6 +1211,7 @@ impl Page {
         if l.log.h > 0. {
             actions.push(self.control(RenderLog::close_rect(l.log), "Close log", false, Action::CloseLog));
         }
+        if self.record.is_none() { return actions; }
         let card = l.job_card();
         let job_button = RectPx {
             x: card.x + card.w - 146.,
@@ -1397,6 +1399,48 @@ impl Page {
             if jobs > 0 { crate::app::SIDEBAR_CLEAR_RESERVE } else { 0. });
     }
 
+    fn draw_job_card(&self, items: &mut Vec<Item>, l: Layout, done: f64, elapsed: f64) {
+        let ink = hex_color(0xf4f3ed);
+        let dim = hex_color(0xc6c8c0);
+        let card=l.job_card();
+        items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(card.x,card.y,card.w,card.h)).radius(8.)
+            .fill(hex_color(0x171717)).stroke(3.,hex_color(0x323232),figleaf::StrokeAlign::Inside)));
+        let queued=self.job.as_ref().is_some_and(|j|j.launch.is_some());
+        let paused = self.paused_at().is_some();
+        let title=if paused { "Paused".into() } else if queued { "Queued".into() } else if self.busy() {
+            if self.export_lossless { "Copying packets…".into() } else if self.count==0 && done<=0. { "Preparing export…".into() }
+            else { format!("Rendering & encoding   {:.0}%",done*100.) }
+        } else if self.path.is_some() { "Export complete".into() } else { self.status.clone() };
+        let subtitle=if paused { "Resume to continue this export".into() } else if self.busy() && !queued && done>0. && done<1. {
+            format!("About {} remaining",remaining(elapsed*(1.-done)/done))
+        } else if queued { "Waiting for the previous export".into() }
+        else if self.busy() { "Waiting for progress…".into() }
+        else { self.record.as_ref().map(|p|p.display().to_string()).unwrap_or_default() };
+        let text_w=card.w-if self.path.is_some() { 300. } else if self.busy() { 184. } else { 40. };
+        export_label(items,RectPx{x:card.x+20.,y:card.y+if card.h<110.{4.}else{14.},w:text_w,h:26.},&title,if card.h<110.{14.}else{18.},ink,false,Align::Left);
+        if card.h>=110. {
+            export_label(items,RectPx{x:card.x+20.,y:card.y+42.,w:text_w,h:20.},&subtitle,13.,dim,false,Align::Left);
+        }
+        let progress = l.job_progress();
+        let progress_radius = progress.h / 2.;
+        surface(items, progress, 0x343434, progress_radius);
+        let fill_width = progress.w * if self.path.is_some() { 1. } else { done as f32 };
+        if fill_width > 0. {
+            items.push(Item::Clip(Some(RectPx { w: fill_width, ..progress })));
+            surface(items, progress, 0xff8800, progress_radius);
+            items.push(Item::Clip(None));
+        }
+        // Frame steps contribute to `done` above; keep their local detail in
+        // the footer instead of drawing a bar that restarts for every frame.
+        let stats_y=card.y+card.h-24.;
+        let third=(card.w-40.)/3.;
+        for (i,text,align) in [(0,format!("{} of {} processed",duration_label(self.rendered_time),duration_label(self.duration)),Align::Left),
+            (1,format!("{:.1} fps",self.count as f64/elapsed.max(0.001)),Align::Center),
+            (2,format!("{} elapsed",remaining(elapsed)),Align::Right)] {
+            export_label(items,RectPx{x:card.x+20.+i as f32*third,y:stats_y,w:third,h:20.},&text,if card.w<600.{9.}else{12.},dim,false,align);
+        }
+    }
+
     // Keep the explicit geometry/pipeline inputs at this boundary.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
@@ -1469,47 +1513,11 @@ impl Page {
             }
         });
         if viewport.panel_visible() { self.draw_sidebar(items, l, source, info); }
-        let card=l.job_card();
-        items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(card.x,card.y,card.w,card.h)).radius(8.)
-            .fill(hex_color(0x171717)).stroke(3.,hex_color(0x323232),figleaf::StrokeAlign::Inside)));
         let done=if self.busy() {self.total_fraction()} else {(self.rendered_time/self.duration.max(0.001)).clamp(0.,1.)};
-        let queued=self.job.as_ref().is_some_and(|j|j.launch.is_some());
         let paused = self.paused_at().is_some();
-        let title=if paused { "Paused".into() } else if queued { "Queued".into() } else if self.busy() {
-            if self.export_lossless { "Copying packets…".into() } else if self.count==0 && done<=0. { "Preparing export…".into() }
-            else { format!("Rendering & encoding   {:.0}%",done*100.) }
-        } else if self.path.is_some() { "Export complete".into() } else if self.record.is_some() { self.status.clone() } else { "Ready to export".into() };
         let elapsed=if self.busy() {self.active_elapsed()}else{self.elapsed};
-        let subtitle=if paused { "Resume to continue this export".into() } else if self.busy() && !queued && done>0. && done<1. {
-            format!("About {} remaining",remaining(elapsed*(1.-done)/done))
-        } else if queued { "Waiting for the previous export".into() }
-        else if self.busy() { "Waiting for progress…".into() }
-        else { self.path.as_ref().map(|p|p.display().to_string()).unwrap_or_else(||"Choose a preset and export the enabled pipeline.".into()) };
-        let text_w=card.w-if self.path.is_some() { 300. } else if self.busy() { 184. } else { 40. };
-        export_label(items,RectPx{x:card.x+20.,y:card.y+if card.h<110.{4.}else{14.},w:text_w,h:26.},&title,if card.h<110.{14.}else{18.},ink,false,Align::Left);
-        if card.h>=110. {
-            export_label(items,RectPx{x:card.x+20.,y:card.y+42.,w:text_w,h:20.},&subtitle,13.,dim,false,Align::Left);
-        }
-        let progress = l.job_progress();
-        let progress_radius = progress.h / 2.;
-        if self.record.is_some() || self.path.is_some() {
-            surface(items, progress, 0x343434, progress_radius);
-        }
-        let fill_width = progress.w * if self.path.is_some() { 1. } else { done as f32 };
-        if fill_width > 0. {
-            items.push(Item::Clip(Some(RectPx { w: fill_width, ..progress })));
-            surface(items, progress, 0xff8800, progress_radius);
-            items.push(Item::Clip(None));
-        }
-        // Frame steps contribute to `done` above; keep their local detail in
-        // the footer instead of drawing a bar that restarts for every frame.
-        let stats_y=card.y+card.h-24.;
-        let third=(card.w-40.)/3.;
-        for (i,text,align) in [(0,format!("{} of {} processed",duration_label(self.rendered_time),duration_label(self.duration)),Align::Left),
-            (1,format!("{:.1} fps",self.count as f64/elapsed.max(0.001)),Align::Center),
-            (2,format!("{} elapsed",remaining(elapsed)),Align::Right)] {
-            if self.record.is_none() { break; }
-            export_label(items,RectPx{x:card.x+20.+i as f32*third,y:stats_y,w:third,h:20.},&text,if card.w<600.{9.}else{12.},dim,false,align);
+        if self.record.is_some() {
+            self.draw_job_card(items, l, done, elapsed);
         }
         if l.log.h > 0. { self.log.draw(items, l.log, cursor, &self.log_head(true), None); }
         let time = current.map_or_else(|| crate::cut::output_time(&self.keeps, shown_pts), Self::frame_time);
@@ -1917,6 +1925,7 @@ mod tests {
             count: n,
             frame_duration: 1.,
         };
+        p.record = Some(PathBuf::from("export.mp4"));
         let latest = Arc::new(Mutex::new(Some(frame(1))));
         let (_tx, done) = mpsc::channel();
         p.job = Some(Job { pause: Arc::default(),
@@ -2005,12 +2014,25 @@ mod tests {
     }
 
     #[test]
+    fn clearing_the_last_export_returns_its_panel_space_to_the_preview() {
+        let mut page = Page::default();
+        let viewport = PageViewport::new((1280., 800.), true);
+        let idle = page.layout(viewport);
+        page.record = Some(PathBuf::from("export.mp4"));
+        let started = page.layout(viewport);
+        assert!(started.video.h < idle.video.h);
+        assert!(started.job_card().h > 0.);
+        page.clear_queue();
+        assert_eq!(page.layout(viewport).video.h, idle.video.h);
+    }
+
+    #[test]
     fn export_controls_share_hit_bounds_at_supported_window_sizes() {
         let mut p = Page::default();
         p.record = Some(PathBuf::from("export.mp4"));
         for vp in [(720.,480.),(900.,600.),(1280.,800.),(1440.,900.)] {
         let viewport = PageViewport::new(vp, true);
-            let l=Layout::new(viewport);
+            let l=p.layout(viewport);
             assert_eq!(l.video.y,crate::app::HEADER_H);
             let bar = l.canvas.button_bar.unwrap();
             assert_eq!(bar.r.y, l.video.y + l.video.h);
@@ -2040,13 +2062,13 @@ mod tests {
     fn reveal_is_in_job_card_and_export_remains_available() {
         let mut p=Page::default();p.source=Some(PathBuf::from("/clips/source.mp4"));
         assert_eq!(p.apply(Action::RevealDirectory),Some(PathBuf::from("/clips")));
-        p.destination=Some(PathBuf::from("/exports/output.mp4"));p.path=p.destination.clone();
+        p.destination=Some(PathBuf::from("/exports/output.mp4"));p.path=p.destination.clone();p.record=p.path.clone();
         assert_eq!(p.apply(Action::RevealDirectory),Some(PathBuf::from("/exports")));
         for vp in [(720.,480.),(1280.,800.)] {
         let viewport = PageViewport::new(vp, true);
             let actions=p.actions(viewport);
             let play=actions.iter().find(|c| c.action ==Action::Play).unwrap().rect;
-            let l=Layout::new(viewport);
+            let l=p.layout(viewport);
             assert!(play.y+play.h <= l.job_card().y, "card sits under the transport");
             let reveal=actions.iter().find(|c| c.action ==Action::Reveal).unwrap();
             assert!(hit(l.job_card(),reveal.rect.x,reveal.rect.y));
