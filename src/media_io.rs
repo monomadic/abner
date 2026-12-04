@@ -3185,6 +3185,8 @@ pub(crate) fn pipeline_export_with_inputs(
     );
     ensure!(!prores || matches!(extension.as_str(), "mov" | "mkv"), "ProRes requires MOV or MKV");
     cancel.check().map_err(anyhow::Error::msg)?;
+    let segment_jobs = !inputs.pipelines.is_empty();
+    ensure!(!segment_jobs || (prores && chain.is_empty()), "Segment pipelines require a Timeline render");
     if !webp && bitrate_kbps.is_none() && chain.is_empty() && crop.is_none() && inputs.crops.is_empty() && !prores {
         // Keep the packet path available through the Export workspace. Repair
         // only boundary GOPs, and never pass untouched HDR through the SDR host.
@@ -3200,7 +3202,12 @@ pub(crate) fn pipeline_export_with_inputs(
         .map_err(anyhow::Error::msg)?
         .check_processable()
         .map_err(anyhow::Error::msg)?;
-    if registry.with(|registry| crate::processor_gui::retimes(registry, chain, info.fps)).map_err(anyhow::Error::msg)? {
+    if registry.with(|r| -> Result<bool,String> {
+        for stages in std::iter::once(chain).chain(inputs.pipelines.iter().map(|p| p.stages.as_slice())) {
+            if crate::processor_gui::retimes(r, stages, info.fps)? { return Ok(true); }
+        }
+        Ok(false)
+    }).map_err(anyhow::Error::msg)? {
         crate::media_metadata::require_constant_rate(&info.path).map_err(anyhow::Error::msg)?;
     }
     if webp && chain.is_empty()
@@ -3290,6 +3297,8 @@ pub(crate) fn pipeline_export_with_inputs(
             // A stage that can reset is created once, not once per kept range.
             let mut pool = abner_processing::reuse::Pool::default();
             for &(start, end) in keeps {
+                let chain = inputs.pipelines.iter().find(|p| start >= p.start && end <= p.end)
+                    .map_or(chain, |p| p.stages.as_slice());
                 cancel.check().map_err(anyhow::Error::msg)?;
                 active.lock().unwrap().clear();
                 pool.settle(true);
@@ -3395,12 +3404,20 @@ pub(crate) fn pipeline_export_with_inputs(
                         previous_end = Some(source_pts + duration);
                         if let Some(expected) = expected_duration {
                             ensure!(
-                                webp || (expected - duration).abs() < 0.00001,
+                                segment_jobs || webp || (expected - duration).abs() < 0.00001,
                                 "Export currently requires constant-rate output"
                             );
                         } else {
                             expected_duration = Some(duration);
                         }
+                        let f = if segment_jobs && keeps.len() > 1 && dims != [cw as usize, ch as usize] {
+                            let mut rgb = abner_processing::color::convert_validated(f, abner_processor_api::PixelFormat::Rgb16)
+                                .and_then(VideoFrame::into_rgb16).map_err(anyhow::Error::msg)?;
+                            rgb.pixels = crate::resample::spline_resize_rgb16(&rgb.pixels, rgb.width, rgb.height, cw as usize, ch as usize);
+                            rgb.width = cw as usize;
+                            rgb.height = ch as usize;
+                            abner_processing::color::convert_validated(rgb.into(), sink_format).map_err(anyhow::Error::msg)?
+                        } else { f };
                         if to_writer.send(Output { frame: f, source_pts, duration }).is_err() {
                             writer_gone = true;
                             anyhow::bail!("Export writer stopped");
@@ -3818,7 +3835,6 @@ enum PipelineEncoder {
     ProRes {
         encoder: filmcraft_prores::Encoder,
         dims: [u32; 2],
-        duration: u32,
     },
     /// VideoToolbox fed the chain's BT.709 limited 4:2:0 planes directly:
     /// FilmCraft's `VideoEncoder` wrapper takes RGBA and converts it back on
@@ -3837,7 +3853,6 @@ impl PipelineEncoder {
             return Ok(Self::ProRes {
                 encoder: filmcraft_prores::Encoder::new(filmcraft_prores::Profile::Standard, w, h),
                 dims: [w, h],
-                duration: (duration * SCALE as f64).round() as u32,
             });
         }
         ensure!(
@@ -3916,14 +3931,14 @@ impl PipelineEncoder {
         match self {
             Self::ProRes {
                 encoder,
-                duration,
                 ..
             } => {
+                let duration = (frame.duration as f64 * frame.time_base[0] as f64 * SCALE as f64 / frame.time_base[1] as f64).round() as u32;
                 let p = abner_processing::color::into_prores(frame)
                     .map_err(anyhow::Error::msg)?;
                 Ok(vec![filmcraft_export::EncodedPacket {
                     data: encoder.encode(&p)?,
-                    duration: *duration,
+                    duration,
                     composition_offset: 0,
                     key: true,
                 }])

@@ -44,6 +44,8 @@ struct Edit {
     splits: Vec<f64>,
     #[serde(default)]
     crops: Vec<crate::spatial::ClipCrop>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pipelines: Vec<crate::spatial::ClipPipeline>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -91,6 +93,13 @@ fn validate_project(project: &CutProject, duration: f64) -> anyhow::Result<()> {
     for c in &project.edit.crops {
         anyhow::ensure!(c.start.is_finite() && c.end.is_finite() && c.start>=0. && c.end>c.start && c.end<=duration+EPS
             && [c.crop.x,c.crop.y,c.crop.w,c.crop.h].iter().all(|v|v.is_finite()) && c.crop.x>=0. && c.crop.y>=0. && c.crop.w>=1. && c.crop.h>=1., "invalid saved crop");
+    }
+    let mut previous = 0.;
+    for p in &project.edit.pipelines {
+        anyhow::ensure!(p.start >= previous && p.end > p.start && p.end <= duration + EPS
+            && !p.stages.is_empty() && p.stages.iter().all(|(id, settings)| !id.is_empty() && settings.is_object()),
+            "invalid saved segment pipeline");
+        previous = p.end;
     }
     let mut previous_split = 0.0;
     for &at in &project.edit.splits {
@@ -667,6 +676,8 @@ impl Cut {
     /// adjacent, and there is nothing to join.
     pub fn joinable(&self, ranges: &[(f64, f64)]) -> Option<Vec<f64>> {
         if ranges.len() < 2 { return None; }
+        let pipeline = self.pipeline_at((ranges[0].0 + ranges[0].1) / 2.);
+        if ranges.iter().any(|(a,b)| self.pipeline_at((a+b)/2.) != pipeline) { return None; }
         let crop=self.crop_at((ranges[0].0+ranges[0].1)/2.);
         if ranges.iter().any(|(a,b)|self.crop_at((a+b)/2.)!=crop) {return None;}
         let keeps: Vec<Segment> = self.segments().into_iter().filter(|s| !s.cut).collect();
@@ -723,6 +734,11 @@ impl Cut {
         let lo = if i == 0 { 0.0 } else { bounds[i - 1] };
         let hi = bounds.get(i + 1).copied().unwrap_or(self.duration);
         let to = self.snap_near(to.clamp(lo, hi)).clamp(lo, hi);
+        for p in &mut self.edit.pipelines {
+            if (p.start-edge).abs()<EPS && edge>EPS { p.start=to; }
+            if (p.end-edge).abs()<EPS && edge<self.duration-EPS { p.end=to; }
+        }
+        self.edit.pipelines.retain(|p| p.end > p.start + EPS);
         for c in &mut self.edit.crops {
             if (c.start-edge).abs()<EPS && edge>EPS {c.start=to;}
             if (c.end-edge).abs()<EPS && edge<self.duration-EPS {c.end=to;}
@@ -782,6 +798,36 @@ impl Cut {
         !self.undo.is_empty()
     }
 
+    pub(crate) fn has_segment_pipelines(&self) -> bool {
+        !self.edit.pipelines.is_empty() && self.segments().iter()
+            .any(|s| !s.cut && !self.pipeline_at((s.start + s.end) / 2.).is_empty())
+    }
+
+    pub(crate) fn pipelines(&self) -> &[crate::spatial::ClipPipeline] { &self.edit.pipelines }
+
+    pub(crate) fn pipeline_at(&self, t: f64) -> &[(String, serde_json::Value)] {
+        self.edit.pipelines.iter().find(|p| t >= p.start && t < p.end)
+            .map_or(&[], |p| p.stages.as_slice())
+    }
+
+    pub(crate) fn set_pipeline(&mut self, start: f64, end: f64, stages: crate::spatial::Pipeline) {
+        if self.pipeline_at((start + end) / 2.) == stages { return; }
+        self.undo.push(self.edit.clone());
+        let mut ranges = Vec::new();
+        for p in self.edit.pipelines.drain(..) {
+            if p.end <= start || p.start >= end { ranges.push(p); continue; }
+            if p.start < start { ranges.push(crate::spatial::ClipPipeline { end: start, ..p.clone() }); }
+            if p.end > end { ranges.push(crate::spatial::ClipPipeline { start: end, ..p }); }
+        }
+        if !stages.is_empty() { ranges.push(crate::spatial::ClipPipeline { start, end, stages }); }
+        ranges.sort_by(|a,b| a.start.total_cmp(&b.start));
+        for p in ranges {
+            if let Some(last) = self.edit.pipelines.last_mut() && (last.end-p.start).abs()<EPS && last.stages==p.stages {
+                last.end = p.end;
+            } else { self.edit.pipelines.push(p); }
+        }
+    }
+
     pub(crate) fn crops(&self) -> &[crate::spatial::ClipCrop] { &self.edit.crops }
     pub(crate) fn crop_at(&self, t:f64) -> Option<crate::mask::Crop> {
         self.edit.crops.iter().rev().find(|c|t>=c.start&&t<c.end).map(|c|c.crop)
@@ -824,6 +870,7 @@ impl Cut {
             b.push(c.1);
         }
         b.extend(&self.edit.splits);
+        for p in &self.edit.pipelines { b.extend([p.start, p.end]); }
         for c in &self.edit.crops { b.extend([c.start,c.end]); }
         b.sort_by(f64::total_cmp);
         b.dedup_by(|a, b| (*a - *b).abs() < EPS);
@@ -1885,6 +1932,26 @@ mod native_wave_tests {
 
 #[cfg(test)] mod spatial_tests {
     use super::*;
+    #[test]
+    fn pipeline_ranges_follow_split_trim_clear_and_undo() {
+        let mut cut = Cut::new(Path::new("test.mp4"), 10.);
+        let stages = vec![("test.stage".into(), serde_json::json!({"mix": 0.75}))];
+        cut.split(4.);
+        cut.set_pipeline(4., 10., stages.clone());
+        cut.split(6.);
+        cut.set_pipeline(6., 10., Vec::new());
+        assert_eq!(cut.pipeline_at(5.), stages);
+        assert!(cut.pipeline_at(7.).is_empty());
+        assert!(cut.joinable(&[(4., 6.), (6., 10.)]).is_none());
+        cut.begin_trim();
+        cut.move_edge(6., 7.);
+        assert_eq!(cut.pipeline_at(6.5), stages);
+        assert_eq!(serde_json::from_str::<Edit>(&serde_json::to_string(&cut.edit).unwrap()).unwrap(), cut.edit);
+        assert!(cut.undo() && cut.pipeline_at(6.5).is_empty());
+        assert!(cut.undo());
+        assert_eq!(cut.pipeline_at(9.), stages);
+    }
+
     #[test] fn crops_inherit_split_trim_undo_and_round_trip() {
         let mut cut=Cut::new(Path::new("test.mp4"),10.);
         let full=crate::mask::Crop{x:0.,y:0.,w:320.,h:180.};

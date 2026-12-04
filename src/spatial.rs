@@ -18,8 +18,19 @@ pub(crate) struct ClipCrop {
     pub end: f64,
     pub crop: Crop,
 }
+pub(crate) type Pipeline = Vec<(String, serde_json::Value)>;
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ClipPipeline {
+    pub start: f64,
+    pub end: f64,
+    pub stages: Pipeline,
+}
+
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct JobInputs {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pipelines: Vec<ClipPipeline>,
     pub bindings: abner_processor_api::ChainBindings,
     pub crops: Vec<ClipCrop>,
 }

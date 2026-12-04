@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-04 — Segment crops and render pipelines
+
+The Timeline Segments pane marks applied crops. Pipeline opens the Render Pipeline dialog for the selected kept segment, or the one under the playhead when nothing is selected. Timeline Save includes those stages and their settings. Timeline Render runs each segment’s stages with its crop and opens the resulting ProRes MOV as a source for further processing or export. Multi-segment renders use the source canvas size and retain each segment’s output frame timing.
+
 ## 2026-12-04 — Export status panel on demand
 
 The Export preview uses the space below it until an export enters the queue. The selected job then shows its progress and result. Clearing the finished job returns that space to the preview.

@@ -229,6 +229,7 @@ impl Panel {
         if self.picker.is_some() {
             return;
         }
+        self.picker_applied = false;
         self.card_drag = None;
         self.dragging = None;
         self.scrubbing = false;
@@ -303,6 +304,7 @@ impl Panel {
         if self.descriptors.is_empty() || !self.finish_field_edit() {
             return;
         }
+        self.picker_applied = true;
         let mut draft = self.picker.take().unwrap();
         let focus = self.descriptors[self.selected].id.clone();
         draft.drafts.insert(focus.clone(), self.settings.clone());
@@ -707,6 +709,10 @@ impl Panel {
         self.draw_renders(items, viewport);
     }
     pub(crate) fn draw_picker(&self, items: &mut Vec<Item>, viewport: PageViewport) {
+        self.draw_picker_with_caption(items, viewport, "Choose a processor, configure it, then add it to your chain.");
+    }
+
+    pub(crate) fn draw_picker_with_caption(&self, items: &mut Vec<Item>, viewport: PageViewport, caption: &str) {
         let vp = viewport.size;
         let Some(p) = self.picker.as_ref().filter(|_| self.open) else {
             return;
@@ -744,7 +750,7 @@ impl Panel {
             r.x + 25.0,
             r.y + 63.0,
             12.0,
-            "Choose a processor, configure it, then add it to your chain.",
+            caption,
             0x999999,
             r.w - 80.0,
         );

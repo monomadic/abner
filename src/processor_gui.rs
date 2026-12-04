@@ -1372,6 +1372,7 @@ pub struct Panel {
     /// Membership is independent of bypass: the installed catalog starts outside the chain.
     added: Vec<bool>,
     picker: Option<Picker>,
+    pub(crate) picker_applied: bool,
     switch_slides: Vec<Option<SwitchSlide>>,
     supported: Vec<bool>,
     capabilities: Vec<Capabilities>,
@@ -1509,6 +1510,7 @@ impl Default for Panel {
             enabled: vec![],
             added: vec![],
             picker: None,
+            picker_applied: false,
             switch_slides: vec![],
             supported: vec![],
             capabilities: vec![],
@@ -1599,6 +1601,11 @@ impl Panel {
         panel
     }
     fn with_presets(registry: Registry, preset_dir: Option<std::path::PathBuf>) -> Self {
+        Self::from_registry(Arc::new(Mutex::new(registry)), preset_dir, true)
+    }
+
+    fn from_registry(shared: Arc<Mutex<Registry>>, preset_dir: Option<std::path::PathBuf>, preview: bool) -> Self {
+        let registry = shared.lock().unwrap();
         let mut descriptors = registry.descriptors();
         let mut user_presets=BTreeMap::new();
         if let Some(root)=&preset_dir {for d in &mut descriptors {
@@ -1646,8 +1653,9 @@ impl Panel {
             let status = registry.get(&d.id).ok()?.build_status()?.trim();
             (!status.is_empty()).then(|| (d.id.clone(), status.to_owned()))
         }).collect();
-        let registry = Arc::new(Mutex::new(registry));
-        let worker = (!descriptors.is_empty()).then(|| Worker::new(registry.clone()));
+        drop(registry);
+        let registry = shared;
+        let worker = (preview && !descriptors.is_empty()).then(|| Worker::new(registry.clone()));
         let mut s = Self::default();
         if let Some(root) = &preset_dir {
             s.starred = descriptors.iter()
@@ -1675,6 +1683,21 @@ impl Panel {
         s.editor_request = None;
         s
     }
+    pub(crate) fn segment_picker(&self, stages: &[(String, Value)]) -> Result<Self, String> {
+        let mut panel = Self::from_registry(self.registry.clone(), self.preset_dir.clone(), false);
+        for (position, (id, settings)) in stages.iter().enumerate() {
+            let from = panel.descriptors.iter().position(|d| &d.id == id)
+                .ok_or_else(|| format!("Processor unavailable: {id}"))?;
+            panel.shift_processor(from, position);
+            panel.added[position] = true;
+            panel.enabled[position] = true;
+            panel.saved[position] = settings.clone();
+        }
+        panel.select(0);
+        panel.open_picker();
+        Ok(panel)
+    }
+
     fn select(&mut self, index: usize) {
         if self.descriptors.is_empty() {
             return;

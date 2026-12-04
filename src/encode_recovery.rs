@@ -52,6 +52,28 @@ pub(crate) struct Export {
     pub crop: Option<(u32, u32, u32, u32)>,
 }
 
+impl Export {
+    pub(crate) fn render_segments(self, info: &crate::probe::VideoInfo, dest: &Path,
+        registry: &std::sync::Mutex<abner_processor_api::Registry>) -> Result<PathBuf> {
+        let recipe = Recipe::new(&info.path, dest, Operation::Export(self))?;
+        let record = Record::save(&recipe, None)?;
+        let Operation::Export(export) = recipe.operation else { unreachable!() };
+        let result = (|| {
+            let chapters = match export.chapters {
+                Some(chapters) => chapters,
+                None => crate::media_metadata::timeline(&info.path).map_err(anyhow::Error::msg)?
+                    .map(|t| t.chapters).unwrap_or_default(),
+            };
+            crate::media_io::pipeline_export_with_inputs(&export.inputs, info, dest, &export.keeps,
+                &crate::cut::output_chapters(&chapters, &export.keeps), registry, &[], true, None, None,
+                &Default::default(), &Default::default(), None, Some(&|| false), None, |_| Ok(()))?;
+            Ok(dest.to_owned())
+        })();
+        if let Some(record) = record { record.remove(); }
+        result
+    }
+}
+
 impl Recipe {
     pub fn new(source: &Path, dest: &Path, operation: Operation) -> Result<Self> {
         Ok(Self {

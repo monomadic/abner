@@ -222,6 +222,13 @@ pub struct Video {
 
 type FramePngResult = Result<(Vec<u8>, u32, u32), String>;
 
+struct SegmentDialog {
+    panel: crate::processor_gui::Panel,
+    start: f64,
+    end: f64,
+    owner: usize,
+}
+
 pub struct App {
     editor: Option<crate::spatial::Editor>,
     detection_range:Option<crate::watermark::Range>,
@@ -233,6 +240,7 @@ pub struct App {
     detection_area:Option<Crop>,
     detection_area_visible:bool,
     processors: crate::processor_gui::Panel,
+    segment_dialog: Option<Box<SegmentDialog>>,
     export_page: crate::export_page::Page,
     source_copy: Option<std::sync::mpsc::Receiver<Result<Cmd, String>>>,
     pub videos: Vec<Video>,
@@ -794,6 +802,7 @@ impl App {
             detection_panel:false,detection_samples:3,detection_samples_drag:false,detection_sensitivity_drag:false,
             detection_area:None, detection_area_visible:false,
             processors: crate::processor_gui::Panel::default(),
+            segment_dialog: None,
             export_page: crate::export_page::Page::default(),
             source_copy: None,
             masks: (0..videos.len()).map(|_| None).collect(),
@@ -897,6 +906,40 @@ impl App {
         }
     }
 
+    fn target_segment(&self) -> Option<crate::cut::Segment> {
+        self.cut.as_ref()?.segments().into_iter().find(|s| !s.cut && match self.cut_picks.as_slice() {
+            [(start, end, _)] => (s.start - start).abs() < 1e-6 && (s.end - end).abs() < 1e-6,
+            [] => self.t >= s.start && self.t < s.end,
+            _ => false,
+        })
+    }
+
+    fn open_segment_pipeline(&mut self) {
+        let Some(segment) = self.target_segment() else {
+            self.notify("Select one kept segment for its pipeline".into());
+            return;
+        };
+        let stages = self.cut.as_ref().unwrap().pipeline_at((segment.start + segment.end) / 2.);
+        match self.processors.segment_picker(stages) {
+            Ok(panel) => {
+                self.playing = false;
+                self.segment_dialog = Some(Box::new(SegmentDialog { panel, start: segment.start, end: segment.end,
+                    owner: self.videos[self.active].spatial_id }));
+            }
+            Err(message) => self.notify(message),
+        }
+    }
+
+    fn finish_segment_dialog(&mut self) {
+        if self.segment_dialog.as_ref().is_some_and(|d| !d.panel.modal_open()) {
+            let d = self.segment_dialog.take().unwrap();
+            if d.panel.picker_applied && self.cut_mode && self.videos.get(self.active).is_some_and(|v| v.spatial_id == d.owner)
+                && let Some(cut) = self.cut.as_mut() {
+                cut.set_pipeline(d.start, d.end, d.panel.export_setup().1);
+            }
+        }
+    }
+
     fn begin_editor(&mut self, crop:bool, plugin:Option<(String,String)>) {
         if !self.ready() {return}
         if self.editor.is_some() { self.finish_editor(false); }
@@ -904,9 +947,7 @@ impl App {
         let return_mode=self.workspace_mode();
         let owner=if let Some((id,key))=plugin { crate::spatial::Owner::Plugin{id,key} }
             else if self.cut_mode && crop {
-                let segment=self.cut.as_ref().and_then(|c| c.segments().into_iter().find(|s|!s.cut &&
-                    if self.cut_picks.len()==1 { let p=self.cut_picks[0]; (s.start-p.0).abs()<1e-6 && (s.end-p.1).abs()<1e-6 }
-                    else { self.cut_picks.is_empty() && self.t>=s.start&&self.t<s.end }));
+                let segment = self.target_segment();
                 let Some(s)=segment else {self.notify("Select one kept clip to crop".into());return};
                 crate::spatial::Owner::Timeline{start:s.start,end:s.end}
             } else {crate::spatial::Owner::Source};
@@ -1189,6 +1230,7 @@ impl App {
     pub fn crop_cursor(&self) -> Option<CropCursor> {
         let (x, y) = self.cursor;
         if self.show_ui && self.cursor_inside && self.leave_prompt.is_none() {
+            if let Some(d) = &self.segment_dialog { return d.panel.text_field_at(self.vp,x,y).then_some(CropCursor::Text); }
             if self.processors.modal_open() {
                 return self.processors.text_field_at(self.vp, x, y).then_some(CropCursor::Text);
             }
@@ -1916,7 +1958,11 @@ impl App {
         }
         self.export_page.new_source();
         let incoming = self.videos.len();
-        self.cut = None;
+        self.segment_dialog = None;
+        // Appending a render leaves the edited source in its original slot.
+        if self.cut.as_ref().is_none_or(|c| c.pipelines().is_empty()) {
+            self.cut = None;
+        }
         self.cut_restore = None;
         self.cut_mode = false;
         self.source_status.clear();
@@ -1968,6 +2014,7 @@ impl App {
             seeking: false, stale: false, seek_sent: std::time::Instant::now(), last_frame: None };
         self.videos.insert(destination, copy);
         self.masks.insert(destination, mask);
+        self.segment_dialog = None;
         self.cut = None;
         self.cut_restore = None;
         // Insertion changes texture slots, including for paused survivors.
@@ -1996,6 +2043,7 @@ impl App {
         let idx = self.active.min(self.videos.len() - 1);
         self.videos.remove(idx);
         self.masks.remove(idx);
+        self.segment_dialog = None;
         self.cut = None;
         self.cut_restore = None;
         self.cut_mode = false;
@@ -2045,7 +2093,7 @@ impl App {
 
     pub fn edit_history(&self) -> crate::open::EditHistory {
         use crate::open::EditHistory;
-        if self.leave_prompt.is_some() || self.processors.modal_open() || self.export_page.open {
+        if self.leave_prompt.is_some() || self.segment_dialog.is_some() || self.processors.modal_open() || self.export_page.open {
             return EditHistory::default();
         }
         if self.mask_mode {
@@ -2158,6 +2206,26 @@ impl App {
         let Some(video) = self.videos.get(self.active) else { return; };
         let path = video.info.path.clone();
         let timeline = self.cut.as_ref().filter(|_| self.cut_mode && self.cut_video == self.active);
+        if let Some(cut) = timeline && cut.has_segment_pipelines() {
+            let keeps: Vec<_> = cut.segments().into_iter().filter(|s| !s.cut).map(|s| (s.start,s.end)).collect();
+            let export = crate::encode_recovery::Export {
+                chapters: (cut.chapters_edited || !cut.scanning()).then(|| cut.chapters.clone()),
+                inputs: crate::spatial::JobInputs { pipelines: cut.pipelines().iter().filter(|p| keeps.iter().any(|&(start,end)| start >= p.start && end <= p.end)).cloned().collect(), crops: cut.crops().to_vec(), ..Default::default() },
+                keeps, container: crate::export_page::Container::Mov, prores: true, lossless: false, bitrate_mbps: 40, crop: None, chain: Vec::new(),
+            };
+            let info = video.info.clone();
+            let registry = self.processors.export_setup().0;
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.source_copy = Some(rx);
+            self.notify("Rendering timeline pipelines…".into());
+            std::thread::spawn(move || {
+                let result = crate::media_io::next_render_path(&info.path.with_extension("mov"))
+                    .and_then(|dest| export.render_segments(&info, &dest, &registry))
+                    .map(Cmd::OpenExportAsSource).map_err(|e| format!("{e:#}"));
+                let _ = tx.send(result);
+            });
+            return;
+        }
         if timeline.is_some_and(|cut| !cut.crops().is_empty()) {
             self.notify("Use Export to render crop edits".into());
             return;
@@ -2206,6 +2274,11 @@ impl App {
     /// The Export page's Export press; `--export-run` makes it on open.
     pub fn start_pipeline_export(&mut self) {
         if !self.ready() { return; }
+        if let Some(cut) = self.cut.as_ref().filter(|_| self.cut_video == self.active)
+            && cut.has_segment_pipelines() {
+            self.export_page.status = "Render the segment pipelines on Timeline, then export the rendered source.".into();
+            return;
+        }
         self.update_export_copy_availability();
         let info = self.videos[self.active].info.clone();
         self.export_page.inputs = self.processors.job_inputs();
@@ -2587,20 +2660,25 @@ impl App {
         }
     }
     pub(crate) fn editing_text(&self) -> bool {
+        if let Some(d) = &self.segment_dialog { return d.panel.editing_text(); }
         if self.export_page.open { self.export_page.editing_filename() } else { self.processors.editing_text() }
     }
     /// Hand the focused field's layout from the frame just drawn to its
     /// cursor. True when that placed a waiting click: draw again.
     pub(crate) fn text_layout(&mut self, layout: crate::text_edit::FieldLayout) -> bool {
+        if let Some(d) = &mut self.segment_dialog { return d.panel.text_layout(layout); }
         if self.export_page.open { self.export_page.text_layout(layout) } else { self.processors.text_layout(layout) }
     }
     fn next_blink(&self) -> Option<Instant> {
+        if let Some(d) = &self.segment_dialog { return d.panel.editing_text().then(||d.panel.next_blink()); }
         self.editing_text().then(|| if self.export_page.open { self.export_page.next_blink() } else { self.processors.next_blink() })
     }
     pub(crate) fn edit_text(&mut self, edit: crate::text_edit::Edit) -> bool {
+        if let Some(d) = &mut self.segment_dialog { return d.panel.edit_text(edit); }
         if self.export_page.open { self.export_page.edit_text(edit) } else { self.processors.edit_text(edit) }
     }
     pub fn processor_text(&mut self, text: &str) -> bool {
+        if let Some(d) = &mut self.segment_dialog { return d.panel.text_input(text); }
         if self.export_page.open { self.export_page.text_input(text) } else { self.processors.text_input(text) }
     }
     pub fn set_processors(&mut self, registry: abner_processor_api::Registry) {
@@ -2610,7 +2688,7 @@ impl App {
 
     /// The timeline is up and takes its clip chords (⌘←, ⌃E, ⌘A, …).
     pub fn timeline_keys(&self) -> bool {
-        self.cut_mode && self.ready() && self.editor.is_none()
+        self.cut_mode && self.ready() && self.editor.is_none() && self.segment_dialog.is_none()
     }
 
     /// The bindable ⌘-chord for `c`, if a `[keys]` binding names one.
@@ -2621,6 +2699,7 @@ impl App {
 
     pub fn key(&mut self, mut k: Key) {
         if k == self.keys.quit { self.cmds.push(Cmd::Quit); return; }
+        if let Some(d) = &mut self.segment_dialog { d.panel.key(k); self.finish_segment_dialog(); return; }
         if self.fullscreen && !self.show_ui && k == self.keys.fullscreen_video {
             self.toggle_video_fullscreen();
             return;
@@ -2881,6 +2960,8 @@ impl App {
     }
 
     pub fn cursor_moved(&mut self, x: f32, y: f32) {
+        let viewport = self.page_viewport();
+        if let Some(d) = &mut self.segment_dialog { self.cursor = (x,y); self.cursor_inside = true; d.panel.pointer(x,y,viewport); return; }
         if self.detection_sensitivity_drag {
             self.set_detection_sensitivity(x);
             self.cursor = (x, y);
@@ -2966,7 +3047,7 @@ impl App {
     pub fn mouse_down_with_mods(&mut self, x: f32, y: f32, alt: bool, cmd: bool, shift: bool) {
         self.press_cmd = cmd;
         self.press_shift = shift;
-        if alt && self.show_ui && matches!(self.workspace_mode(), WorkspacePage::Sources | WorkspacePage::Timeline) && !self.workspace().mini && contains(self.workspace().source_list_clip(), x, y) {
+        if self.segment_dialog.is_none() && alt && self.show_ui && matches!(self.workspace_mode(), WorkspacePage::Sources | WorkspacePage::Timeline) && !self.workspace().mini && contains(self.workspace().source_list_clip(), x, y) {
             let rail = self.source_rail();
             if let Some(idx) = rail.visible.clone().find(|&i| contains(rail.card(i).row, x, y)) {
                 self.mouse_up();
@@ -2993,6 +3074,8 @@ impl App {
     }
 
     pub fn mouse_down(&mut self, x: f32, y: f32) {
+        let viewport = self.page_viewport();
+        if let Some(d) = &mut self.segment_dialog { d.panel.click(x, y, viewport); self.finish_segment_dialog(); return; }
         if self.processors.modal_open() { self.processors.click(x, y, self.page_viewport()); return; }
         if self.detection_press(x,y) {return;}
         if self.canvas_double_click(x, y) {
@@ -3191,6 +3274,7 @@ impl App {
     }
 
     pub fn mouse_up(&mut self) {
+        if let Some(d) = &mut self.segment_dialog { d.panel.release(); return; }
         self.export_page.release_text();
         self.detection_drag=None;self.detection_samples_drag=false;self.detection_sensitivity_drag=false;self.brush_slider_drag=false;
         // Dragged shut: the toggle reopens the rail at the width it had.
@@ -3262,6 +3346,8 @@ impl App {
     }
 
     pub fn scroll(&mut self, dx: f32, dy: f32) {
+        let viewport = self.page_viewport();
+        if let Some(d) = &mut self.segment_dialog { d.panel.scroll(dy, self.cursor, viewport); return; }
         if self.export_page.open && !self.show_ui && self.ready()
             && self.export_page.scroll_fullscreen(dy, self.cursor, self.vp, &self.videos[self.active].info) { return; }
         if self.export_page.open { if self.show_ui && self.export_page.scroll(dy,self.cursor,self.page_viewport()) { return; }
@@ -3315,7 +3401,7 @@ impl App {
     /// sits under it stays put, and every stream shares the resulting
     /// center. Positive delta = fingers spreading = zoom in.
     pub fn pinch(&mut self, delta: f32) {
-        if self.processors.modal_open() { return; }
+        if self.segment_dialog.is_some() || self.processors.modal_open() { return; }
         self.stroke_last = None;
         if self.ready() && !self.export_page.open && !self.processors.open && self.cut_mode && self.show_ui && self.cut_over_panel() {
             let lane = self.cut_lanes().video;
@@ -3901,6 +3987,10 @@ impl App {
                 draw_cut_footer_button(&mut items, r, "Fullscreen", hint, false,
                     self.cursor_inside && contains(r, self.cursor.0, self.cursor.1), false);
             }
+            if let Some(d) = &self.segment_dialog {
+                d.panel.draw_picker_with_caption(&mut items, self.page_viewport(),
+                    &format!("{} – {} · Applied when you render this segment on Timeline.", fmt_hms(d.start), fmt_hms(d.end)));
+            }
             if self.processors.open { self.processors.draw_picker(&mut items, self.page_viewport()); }
         }
         let animating = self.source_copy.is_some() || self.export_page.has_jobs() || self.export_page.playing() || self.processors.animating()
@@ -4478,6 +4568,7 @@ impl App {
         if self.cut_mode {
             out.push(Control::new(bar.trailing(88.), "Render", false, Action::CopySource));
             out.push(Control::new(bar.control(bar.content().x,92.),"Crop",false,Action::LaunchEditor(true)));
+            out.push(Control::new(bar.control(bar.content().x + 96., 72.), "Pipeline", false, Action::SegmentPipeline));
             self.cut_controls(&mut out);
             return out;
         }
@@ -4672,6 +4763,7 @@ impl App {
             Action::Brush(up) => self.resize_brush(if up { 1.25 } else { 0.8 }),
             Action::Save => self.save_mask(),
             Action::Export => self.export(),
+            Action::SegmentPipeline => self.open_segment_pipeline(),
             Action::Param(up) => self.adjust_param(up),
         }
     }
@@ -4834,6 +4926,7 @@ impl App {
             return ("FULL RE-ENCODE", 0xf08566);
         }
         if let Some(cut) = self.cut.as_ref().filter(|_| self.active == self.cut_video) {
+            if cut.has_segment_pipelines() { return ("FULL RE-ENCODE", 0xf08566); }
             if cut.scanning() { return ("CHECKING GOPs…", CUT_INK); }
             if !cut.copy_ready() { return ("PARTIAL RE-ENCODE", 0xb68aff); }
         }
@@ -6003,7 +6096,7 @@ impl App {
     }
 
     fn cut_action(&mut self, action: CutAction) {
-        if action==CutAction::Export && self.cut.as_ref().is_some_and(|c|!c.crops().is_empty()) {self.activate(Action::Tool(WorkspacePage::Export));return}
+        if action==CutAction::Export && self.cut.as_ref().is_some_and(|c| !c.crops().is_empty() || c.has_segment_pipelines()) {self.activate(Action::Tool(WorkspacePage::Export));return}
         if matches!(action, CutAction::In | CutAction::Out | CutAction::Undo | CutAction::ToggleSplit) {
             self.cut_restore = None;
         }
@@ -6545,7 +6638,13 @@ impl App {
                 let start = self.cut.as_ref().unwrap().chapters[idx].start;
                 let end = if self.wrap.is_finite() { (self.wrap - 0.05).max(0.0) } else { f64::MAX };
                 self.seek_all(start.min(end), true);
-            } else if let Some((_, start, _, _)) = self.cut_detail_rows().into_iter().find(|(r, ..)| contains(*r, x, y)) {
+            } else if let Some((_, start, segment_end, _)) = self.cut_detail_rows().into_iter().find(|(r, ..)| contains(*r, x, y)) {
+                if self.cut_tab == 3 {
+                    self.cut_picks.clear();
+                    if self.cut.as_ref().unwrap().segments().iter().any(|s| s.start == start && !s.cut) {
+                        self.cut_picks.push((start, segment_end, false));
+                    }
+                }
                 let end = if self.wrap.is_finite() { (self.wrap - 0.05).max(0.0) } else { f64::MAX };
                 self.seek_all(start.min(end), true);
             }
@@ -7217,8 +7316,8 @@ impl App {
 
         // ---- Figma timeline header ----
         let controls = self.controls();
-        for control in controls.iter().filter(|c|matches!(c.action,Action::LaunchEditor(_) | Action::CopySource)) {
-            let style = if matches!(control.action, Action::CopySource) { BarAction::SaveCopy } else { BarAction::Crop };
+        for control in controls.iter().filter(|c|matches!(c.action,Action::LaunchEditor(_) | Action::SegmentPipeline | Action::CopySource)) {
+            let style = match control.action { Action::CopySource => BarAction::SaveCopy, Action::SegmentPipeline => BarAction::Neutral, _ => BarAction::Crop };
             ButtonBar::action(items, control.r, style, &control.label,
                 self.cursor_inside && contains(control.r,self.cursor.0,self.cursor.1), self.control_dead(&control.action));
         }
@@ -7508,7 +7607,11 @@ impl App {
                 let hovered = self.cursor_inside && contains(r, self.cursor.0, self.cursor.1);
                 items.push(Item::Rect(RectItem { radius: 8.0, border_w: if on { 1.0 } else { 0.0 }, border_color: ACCENT,
                     ..RectItem::new(r, if on { hex_color(CUT_TOOL_ON) } else if hovered { mix(CUT_BG, 0xffffff, 0.07) } else { hex_color(CUT_LANE) }) }));
-                inspector_label(items, r.x + 10.0, r.y + 16.0, 12.0, ink, title, Align::Left, r.w - 20.0);
+                let cropped = self.cut_tab == 3 && cut.crop_at((start + end) / 2.).is_some();
+                if cropped {
+                    ButtonBar::crop_icon(items, r.x + r.w - 24., r.y + (r.h - 13.) / 2.);
+                }
+                inspector_label(items, r.x + 10.0, r.y + 16.0, 12.0, ink, title, Align::Left, r.w - if cropped { 40. } else { 20. });
                 inspector_label(items, r.x + 10.0, r.y + 32.0, 10.0, faint, format!("{} · {}", fmt_hms(start), fmt_span(end - start)), Align::Left, r.w - 20.0);
             }
         } else {
@@ -8511,7 +8614,7 @@ impl DetectionReview {
     }
 }
 #[derive(Clone, Copy)]
-enum Action { LaunchEditor(bool), ResetEdit, ApplyEdit, CancelEdit, DetectRun, DetectDiscard, DetectAccept, DetectOffset(i8), DetectWhere(bool), DetectRange(u8), DetectRetry(u8), LeaveDiscard, LeaveKeep, LeaveApply, Erase(bool), MaskView(u8), BrushPreset(u16), InvertMask, ClearMask, Fullscreen, CopySource, ToggleSources, ToggleInspector, ToggleDetail, Tool(WorkspacePage), View(Mode), Autodetect, DetectionArea, UndoMask, RedoMask, Brush(bool), Save, Export, Param(bool), Cut(CutAction) }
+enum Action { SegmentPipeline, LaunchEditor(bool), ResetEdit, ApplyEdit, CancelEdit, DetectRun, DetectDiscard, DetectAccept, DetectOffset(i8), DetectWhere(bool), DetectRange(u8), DetectRetry(u8), LeaveDiscard, LeaveKeep, LeaveApply, Erase(bool), MaskView(u8), BrushPreset(u16), InvertMask, ClearMask, Fullscreen, CopySource, ToggleSources, ToggleInspector, ToggleDetail, Tool(WorkspacePage), View(Mode), Autodetect, DetectionArea, UndoMask, RedoMask, Brush(bool), Save, Export, Param(bool), Cut(CutAction) }
 #[derive(Clone, Copy, PartialEq)]
 enum CutAction { TogglePosters, FrameChanges(bool), TimeDisplay(bool),
     // Set in / out: no key or button reaches these while the feature is disabled.
@@ -9436,6 +9539,59 @@ mod tests {
         fn create(&self, _: usize, _: usize, _: &serde_json::Value) -> Result<Box<dyn abner_processor_api::Session>, String> {
             unreachable!("editing a spatial input does not render")
         }
+    }
+
+    #[test]
+    fn segments_pane_marks_only_the_applied_crop() {
+        let clip = test_clip().unwrap();
+        let mut app = mk_app(&clip, 1);
+        app.set_cut_mode(true);
+        app.cut_tab = 3;
+        app.cut.as_mut().unwrap().split(2.);
+        let rows = app.cut_detail_rows();
+        assert_eq!(rows.len(), 2);
+        let row = rows[1].0;
+        app.mouse_down(row.x + 4., row.y + 4.);
+        app.begin_editor(true, None);
+        app.crop = Some(Crop { x: 0., y: 0., w: 120., h: 80. });
+        app.finish_editor(true);
+        let mut items = Vec::new();
+        app.build_cut_hud(&mut items, app.vp);
+        for (index, (r, ..)) in rows.iter().enumerate() {
+            let icon = figleaf::Rect::new(r.x + r.w - 24., r.y + (r.h - 13.) / 2., 14., 13.);
+            assert_eq!(items.iter().any(|i| matches!(i, Item::Shape(s) if s.rect == icon)), index == 1);
+        }
+    }
+
+    #[test]
+    fn timeline_pipeline_dialog_edits_only_the_selected_segment() {
+        let clip = test_clip().unwrap();
+        let mut app = mk_app(&clip, 1);
+        let mut registry = abner_processor_api::Registry::default();
+        registry.register(Box::new(TestProcessor)).unwrap();
+        app.set_processors(registry);
+        app.set_cut_mode(true);
+        app.cut.as_mut().unwrap().split(2.);
+        let segment = app.cut.as_ref().unwrap().segments().pop().unwrap();
+        app.cut_picks = vec![(segment.start, segment.end, false)];
+        let button = app.controls().into_iter().find(|c| matches!(c.action, Action::SegmentPipeline)).unwrap().r;
+        app.mouse_down(button.x + 5., button.y + 5.);
+        assert!(app.segment_dialog.is_some() && app.cut_mode && !app.processors.open);
+        app.key(Key::Tab);
+        app.key(Key::Space);
+        app.key(Key::Enter);
+        assert!(app.segment_dialog.is_none());
+        let cut = app.cut.as_ref().unwrap();
+        assert!(cut.pipeline_at(0.).is_empty());
+        assert_eq!(cut.pipeline_at(segment.start)[0].0, "test.processor");
+        assert!(app.processors.export_setup().1.is_empty());
+        app.open_segment_pipeline();
+        app.key(Key::Tab);
+        app.key(Key::Space);
+        app.key(Key::Escape);
+        assert_eq!(app.cut.as_ref().unwrap().pipeline_at(segment.start).len(), 1);
+        app.cut.as_mut().unwrap().undo();
+        assert!(!app.cut.as_ref().unwrap().has_segment_pipelines());
     }
 
     #[test]

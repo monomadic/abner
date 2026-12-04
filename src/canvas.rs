@@ -319,6 +319,17 @@ impl ButtonBar {
     pub fn primary(items: &mut Vec<Item>, r: RectPx, label: &str, hovered: bool, disabled: bool) {
         Self::paint_button(items, r, label, false, hovered, disabled, ButtonStyle::Primary);
     }
+    fn crop_image() -> &'static figleaf::Image {
+        static CROP: std::sync::LazyLock<figleaf::Image> = std::sync::LazyLock::new(||
+            crate::render::toolbar_icon_image(include_bytes!("../assets/sources-icons/crop.svg")));
+        &CROP
+    }
+
+    pub(crate) fn crop_icon(items: &mut Vec<Item>, x: f32, y: f32) {
+        items.push(Item::Shape(Shape::rect(Rect::new(x, y, 14., 13.))
+            .paint(figleaf::Paint::Image(figleaf::ImagePaint::new(Self::crop_image().clone())))));
+    }
+
     /// The Sources bar uses a 14×13 Figma icon and an SF Pro Medium label.
     pub fn action(items: &mut Vec<Item>, r: RectPx, action: BarAction, label: &str,
                          hovered: bool, disabled: bool) {
@@ -326,11 +337,10 @@ impl ButtonBar {
         use std::sync::LazyLock;
         use crate::render::toolbar_icon_image;
 
-        static CROP: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/sources-icons/crop.svg")));
         static MASK: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/sources-icons/mask.svg")));
         static COPY: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/sources-icons/save-copy.svg")));
         let (image, normal, hover) = match action {
-            BarAction::Crop => (Some(&*CROP), 0x535151, 0x636363),
+            BarAction::Crop => (Some(Self::crop_image()), 0x535151, 0x636363),
             BarAction::Mask => (Some(&*MASK), 0x535151, 0x636363),
             BarAction::SaveCopy => (Some(&*COPY), 0x005cff, 0x2878ff),
             BarAction::Primary => (None, 0x005cff, 0x2878ff),

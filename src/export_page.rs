@@ -2281,6 +2281,25 @@ mod tests {
             );
             let _ = std::fs::remove_file(dest);
         }
+        if prores_only {
+            let dest = dir.join("segment-chain.mov");
+            let inputs = crate::spatial::JobInputs {
+                pipelines: vec![crate::spatial::ClipPipeline { start: 0.125, end: 0.375,
+                    stages: vec![("test.red".into(), serde_json::json!({}))] }], ..Default::default()
+            };
+            crate::media_io::pipeline_export_with_inputs(&inputs, &info, &dest,
+                &[(0., 0.125), (0.125, 0.375), (0.375, 0.5)], &[], &registry, &[],
+                true, None, None, &Default::default(), &Mutex::default(), None, None, None, |_| Ok(())).unwrap();
+            let output = crate::fc::open(&dest).unwrap();
+            for (pts, red) in [(0.05, false), (0.25, true), (0.45, false)] {
+                let pixels = output.video_frame(filmcraft_media::FrameRequest::full(
+                    filmcraft_time::Tick::from_seconds_f64(pts))).unwrap().to_rgba8();
+                assert_eq!(pixels[0] > 200, red, "segment at {pts}");
+                assert!(pixels[1] < 40 && pixels[2] < 40);
+            }
+            assert!(crate::media_io::Input::open(&dest).unwrap().tracks.iter().any(|t| t.kind == crate::media_io::Kind::Audio));
+            std::fs::remove_file(dest).unwrap();
+        }
         if !prores_only {
             let dest = dir.join("explicit-hevc.mp4");
             let _ = std::fs::remove_file(&dest);
