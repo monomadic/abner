@@ -4,6 +4,8 @@
 //! the same reason switchblade mips its hires texture), plus a glyph
 //! atlas for the new text stack.
 
+mod footer_split;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -460,6 +462,7 @@ pub enum Item {
     /// effect the glyph atlas cannot draw (an inner shadow). Font 0 is the
     /// bundled header face. Everything else stays `Item::Text`.
     Label(figleaf::Text),
+    FooterSplit(RectPx),
     SourceFormatTags { bounds: figleaf::Rect, labels: [String; 4] },
     TagRow { x: f32, y: f32, width: f32, labels: Vec<String>, compact: bool },
     /// Soft rectangular shadow. Inner shades the canvas edge; outer sits
@@ -615,6 +618,7 @@ pub struct Gpu {
     shapes: figleaf::Canvas,
     /// Rasterizes figleaf labels: bundled header face (0), SF Pro Medium (1).
     labels: figleaf::text::coretext::CoreText,
+    footer_split: Option<([f32; 2], figleaf::Canvas)>,
     sampler: wgpu::Sampler,
     bgl: wgpu::BindGroupLayout,
     /// Kept so `set_video_dims` can build mip bind groups for textures
@@ -969,6 +973,7 @@ impl Gpu {
             figleaf,
             shapes: figleaf::Canvas::new(),
             labels,
+            footer_split: None,
             sampler,
             bgl,
             blit_bgl,
@@ -1602,6 +1607,24 @@ impl Gpu {
                         p1: if *clip_poster { 1.0 } else { 0.0 },
                         pad: 0.0,
                     })
+                }
+                Item::FooterSplit(r) => {
+                    let size = [r.w, r.h];
+                    if self.footer_split.as_ref().is_none_or(|(cached, _)| *cached != size) {
+                        let mut component = figleaf::Canvas::new();
+                        if let Err(error) = footer_split::draw_selection(&mut component,
+                            size.map(Some), [1, 6], &mut self.labels) {
+                            log::error!("Could not lay out the Split footer button: {error}");
+                            continue;
+                        }
+                        self.footer_split = Some((size, component));
+                    }
+                    let component = &self.footer_split.as_ref().unwrap().1;
+                    let first = shapes.items().len();
+                    shapes.append_at(component.clone(), [r.x, r.y]);
+                    for index in first..shapes.items().len() {
+                        push_figleaf_batch(&mut batches, clip, index);
+                    }
                 }
                 Item::SourceFormatTags { bounds, labels } => {
                     use figleaf::text::{Backend, Style};
