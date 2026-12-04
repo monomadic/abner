@@ -4597,7 +4597,7 @@ impl App {
         if !self.mask_mode {
             let content = bar.content();
             let params = matches!(self.mode, Mode::Delta | Mode::Checker | Mode::Blend);
-            let compact = content.w < 488. + if params { 56. } else { 0. };
+            let compact = content.w < 420. + if params { 56. } else { 0. };
             let mut x = content.x;
             for (label, width, compact_width, action) in [
                 ("Mask", 92., 42., Action::LaunchEditor(false)),
@@ -4614,9 +4614,7 @@ impl App {
                     x += 24. + ButtonBar::GAP;
                 }
             }
-            let short_copy = content.x + content.w - x < 160.;
-            let (label, width) = if short_copy { ("Copy", 52.) } else { ("Copy As New Source", 160.) };
-            out.push(Control::new(bar.trailing(width), label, false, Action::CopySource));
+            out.push(Control::new(bar.trailing_shortcut(92.), "Render Copy", false, Action::CopySource));
             out.extend(self.view_buttons(l.surface));
             return out;
         }
@@ -5072,7 +5070,7 @@ impl App {
                 let action = match control.action {
                     Action::LaunchEditor(true) => Some(BarAction::Crop),
                     Action::LaunchEditor(false) => Some(BarAction::Mask),
-                    Action::CopySource => Some(BarAction::SaveCopy),
+                    Action::CopySource => Some(BarAction::RenderCopy),
                     Action::OpenPipeline => Some(BarAction::Pipeline),
                     _ => None,
                 };
@@ -11169,9 +11167,10 @@ mod tests {
                 let copy = controls.iter().find(|c| matches!(c.action, Action::CopySource)).unwrap();
                 let bar = app.workspace().surface.button_bar.unwrap();
                 let content = bar.content();
-                assert_eq!(copy.label, if cut_mode { "Render" } else { "Copy As New Source" });
+                assert_eq!(copy.label, if cut_mode { "Render" } else { "Render Copy" });
                 assert!(copy.r.x >= content.x && copy.r.x + copy.r.w <= content.x + content.w);
-                assert_eq!(copy.r.y, content.y);
+                if cut_mode { assert_eq!(copy.r.y, content.y); }
+                else { let expected = bar.trailing_shortcut(92.); assert_eq!((copy.r.y, copy.r.h), (expected.y, expected.h)); }
                 assert!(controls.iter().filter(|c| c.r.y >= bar.r.y && c.r.y < bar.r.y + bar.r.h).all(|c|
                     matches!(c.action, Action::CopySource) || c.r.x + c.r.w <= copy.r.x));
                 let mut items = Vec::new();
