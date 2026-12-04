@@ -63,6 +63,7 @@ pub(crate) enum Action {
     OpenExport(usize),
     /// Drop every job that is not running or waiting from the queue.
     ClearQueue,
+    ToggleQueue,
     RevealDirectory,
     Pause,
     Resume,
@@ -215,6 +216,7 @@ pub(crate) struct Page {
     history: Vec<Page>,
     record: Option<PathBuf>,
     preview_source: Option<PathBuf>,
+    pub(crate) queue_fold: crate::app::SidebarFold,
     queue_scroll: usize,
     bitrate_mbps: u32,
     bitrate_edit: Option<String>,
@@ -264,6 +266,7 @@ impl Default for Page {
             history: Vec::new(),
             record: None,
             preview_source: None,
+            queue_fold: Default::default(),
             queue_scroll: 0,
             bitrate_mbps: 40,
             bitrate_edit: None,
@@ -356,6 +359,7 @@ impl Layout {
 }
 
 struct SettingsLayout {
+    grip: RectPx,
     panel: RectPx,
     queue: RectPx,
     x: f32,
@@ -368,7 +372,7 @@ struct SettingsLayout {
 }
 
 impl SettingsLayout {
-    fn new(l: Layout) -> Self {
+    fn new(l: Layout, open: f32) -> Self {
         let top = l.sidebar.y + crate::processor_gui::SOURCE_SUMMARY_H + 44.;
         let available = l.footer.y - top;
         // Match the Renders pane at normal heights. Compact the form and its
@@ -378,7 +382,12 @@ impl SettingsLayout {
         let section_gap = 8. + 16. * compact;
         let min_form = 202. + 48. * compact;
         let queue_height = (l.footer.y + l.footer.h) * 0.335;
-        let height = (available - bottom_pad - section_gap - queue_height.clamp(110., 268.)).max(min_form);
+        let pane_space = available - bottom_pad;
+        let queue_h = queue_height.clamp(110., 268.).min((pane_space - section_gap - min_form).max(0.)) * open;
+        let queue_y = l.footer.y - bottom_pad - queue_h;
+        let grip = RectPx { x: l.sidebar.x - SIDEBAR_PAD, y: queue_y - crate::app::RAIL_GRIP_H,
+            w: l.sidebar.w + 2. * SIDEBAR_PAD, h: crate::app::RAIL_GRIP_H };
+        let height = pane_space - queue_h - section_gap.max(grip.h);
         let panel = RectPx { x: l.sidebar.x + 5., y: top, w: l.sidebar.w - 10., h: height };
         let x = panel.x + 12.;
         let width = panel.w - 24.;
@@ -392,9 +401,8 @@ impl SettingsLayout {
         let button_width = width.min(174.);
         let export = RectPx { x: x + (width - button_width) / 2., y: top + height - spacing - button_height,
             w: button_width, h: button_height };
-        let queue_y = top + height + section_gap;
-        let queue = RectPx { y: queue_y, h: (l.footer.y - bottom_pad - queue_y).max(0.), ..panel };
-        Self { panel, queue, x, width, codec, container, directory, filename, export }
+        let queue = RectPx { y: queue_y, h: queue_h, ..panel };
+        Self { panel, grip, queue, x, width, codec, container, directory, filename, export }
     }
 }
 
@@ -566,7 +574,7 @@ impl Page {
         true
     }
     fn settings(&self, l: Layout) -> SettingsLayout {
-        SettingsLayout::new(l)
+        SettingsLayout::new(l, self.queue_fold.fraction())
     }
     pub fn editing_filename(&self) -> bool { self.open && (self.filename_edit.is_some() || self.bitrate_edit.is_some()) }
     pub fn finish_filename(&mut self) -> bool {
@@ -1175,14 +1183,15 @@ impl Page {
             ]);
         }
         actions.extend([
+            self.control(settings.grip, "Toggle export queue", false, Action::ToggleQueue),
             self.control(settings.filename, "", self.filename_edit.is_some(), Action::EditFilename),
             self.control(RectPx { w: 38., ..settings.directory }, "Change directory", false, Action::ChooseDirectory),
             self.control(RectPx { x: settings.directory.x + 38., w: settings.directory.w - 38., ..settings.directory }, "", false, Action::RevealDirectory),
             self.control(settings.export, "Export", false, Action::Export),
         ]);
         let jobs = self.history.len() + usize::from(self.record.is_some());
-        if jobs > 0 {
-            let head = self.queue_rect(l);
+        if jobs > 0 && settings.queue.h >= crate::app::SECTION_HEAD_H {
+            let head = settings.queue;
             actions.push(self.control(crate::app::sidebar_clear(head.x, head.y + crate::app::SECTION_HEAD_H / 2., head.w, jobs),
                 "Clear finished exports", false, Action::ClearQueue));
         }
@@ -1271,6 +1280,7 @@ impl Page {
         if !matches!(a, Action::EditFilename) && !self.finish_filename() { return None; }
         match a {
             Action::CloseLog => self.log.shown = false,
+            Action::ToggleQueue => self.queue_fold.toggle(),
             Action::ClearQueue => self.clear_queue(),
             Action::OpenExport(index) => {
                 if index < self.history.len() {
@@ -1392,22 +1402,24 @@ impl Page {
         }
         export_label(items,RectPx{x:settings.directory.x+50.,w:settings.directory.w-60.,..settings.directory},
             &self.directory().map(|p|p.display().to_string()).unwrap_or_default(),11.,ink,true,Align::Left);
-        let queue = self.queue_rect(l);
+        let queue = settings.queue;
+        if queue.h <= 0. { return; }
+        items.push(Item::Clip(Some(queue)));
         let jobs = self.history.len() + usize::from(self.record.is_some());
         let body = crate::app::sidebar_section_body(queue);
         items.push(Item::Rect(RectItem { radius: 14., border_w: 1., border_color: hex_color(0x2e2e2e),
             ..RectItem::new(body, hex_color(0x121212)) }));
-        surface(items, RectPx { x: l.sidebar.x - SIDEBAR_PAD, y: queue.y - 1.,
-            w: l.sidebar.w + 2. * SIDEBAR_PAD, h: 1. }, 0x242424, 0.);
-        if jobs == 0 {
+        if jobs == 0 && body.h > 0. {
             items.push(Item::Clip(Some(body)));
             items.push(Item::Text(crate::render::TextItem { regular: true, wrap: Some(body.w - 32.),
                 ..crate::render::TextItem::new(body.x + 16., body.y + 20., 11., crate::app::WORKSPACE_DIM,
                     "Exports appear here when you start a job.") }));
             items.push(Item::Clip(None));
         }
+        items.push(Item::Clip(Some(queue)));
         crate::app::sidebar_heading_reserving(items, queue.x, queue.y + crate::app::SECTION_HEAD_H / 2., queue.w, "Export Queue", Some(jobs),
             if jobs > 0 { crate::app::SIDEBAR_CLEAR_RESERVE } else { 0. });
+        items.push(Item::Clip(None));
     }
 
     fn draw_job_card(&self, items: &mut Vec<Item>, l: Layout, done: f64, elapsed: f64) {
@@ -1587,6 +1599,7 @@ impl Page {
                         ..TextItem::new(r.x+12.,r.y+r.h/2.,11.,ink,value)}));
                     if self.filename_edit.is_some() && let Some(Item::Text(text)) = items.last_mut() { self.filename_cursor.show(text); }
                 }
+                Action::ToggleQueue => crate::app::draw_rail_grip(items, r, r.w, hovered),
                 Action::ClearQueue => crate::app::draw_sidebar_clear(items, r, hovered, enabled),
                 Action::OpenExport(index)=>{
                     let page = self.history.get(index).unwrap_or(self);
@@ -2034,6 +2047,32 @@ mod tests {
         assert!(started.job_card().h > 0.);
         page.clear_queue();
         assert_eq!(page.layout(viewport).video.h, idle.video.h);
+    }
+
+    #[test]
+    fn queue_grip_reopens_the_folded_queue_with_its_job() {
+        let mut page = Page::default();
+        page.record = Some(PathBuf::from("queued.mov"));
+        let viewport = PageViewport::new((720., 480.), true);
+        let layout = page.layout(viewport);
+        let expanded = page.settings(layout);
+        let click_grip = |page: &mut Page| {
+            let grip = page.settings(layout).grip;
+            let action = page.click(viewport, grip.x + grip.w / 2., grip.y + grip.h / 2.);
+            assert_eq!(action, Some(Action::ToggleQueue));
+            page.apply(action.unwrap());
+        };
+        let settle = std::time::Duration::from_secs_f32(crate::app::DETAIL_SLIDE_S + 0.01);
+        click_grip(&mut page);
+        std::thread::sleep(settle);
+        let folded = page.settings(layout);
+        assert_eq!(folded.queue.h, 0.);
+        assert!(folded.panel.h > expanded.panel.h);
+        assert!(!page.sidebar_actions(layout).iter().any(|c| matches!(c.action, Action::ClearQueue | Action::OpenExport(_))));
+        click_grip(&mut page);
+        std::thread::sleep(settle);
+        assert_eq!(page.settings(layout).grip.y, expanded.grip.y);
+        assert!(page.sidebar_actions(layout).iter().any(|c| c.action == Action::OpenExport(0)));
     }
 
     #[test]

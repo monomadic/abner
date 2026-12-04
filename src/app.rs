@@ -4003,6 +4003,7 @@ impl App {
             if self.processors.open { self.processors.draw_picker(&mut items, self.page_viewport()); }
         }
         let animating = self.source_copy.is_some() || self.export_page.has_jobs() || self.export_page.playing() || self.processors.animating()
+            || (self.export_page.open && self.export_page.queue_fold.animating())
             || self.playing
             || !self.started
             || self.cut_thumb.play.is_some()
@@ -8830,6 +8831,34 @@ pub(crate) fn draw_dashed_hairline(items: &mut Vec<Item>, x0: f32, x1: f32, y: f
         x += 6.0;
     }
 }
+/// A sidebar pane that can reverse direction while its grip is sliding.
+pub(crate) struct SidebarFold {
+    open: bool,
+    started: Option<Instant>,
+}
+
+impl Default for SidebarFold {
+    fn default() -> Self { Self { open: true, started: None } }
+}
+
+impl SidebarFold {
+    pub(crate) fn fraction(&self) -> f32 {
+        let progress = self.started.map_or(1., |at| (at.elapsed().as_secs_f32() / DETAIL_SLIDE_S).min(1.));
+        if self.open { progress } else { 1. - progress }
+    }
+
+    pub(crate) fn toggle(&mut self) {
+        let fraction = self.fraction();
+        self.open = !self.open;
+        let done = if self.open { fraction } else { 1. - fraction };
+        self.started = Some(Instant::now() - std::time::Duration::from_secs_f32(done * DETAIL_SLIDE_S));
+    }
+
+    pub(crate) fn animating(&self) -> bool {
+        self.started.is_some_and(|at| at.elapsed().as_secs_f32() < DETAIL_SLIDE_S)
+    }
+}
+
 /// The grip, as the Figma draws it: an 8px #151515 strip along the
 /// inspector's top edge under a 1px near-black line, with three 5×4 discs
 /// (a #2a2a2a fill in a hairline #020202 outline) on a 6px pitch centred in

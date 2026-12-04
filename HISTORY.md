@@ -6,7 +6,7 @@ Sources and Timeline show shortcut keycaps on the warm charcoal bar below the pi
 
 ## 2026-12-05 — Export sidebar matches Process
 
-Export Settings and Export Queue use the Process sidebar’s heading alignment, inset charcoal panels, and bottom spacing. The destination fields use light text on dark controls, and the empty queue explains when jobs appear.
+Export Settings and Export Queue use the Process sidebar’s heading alignment, inset charcoal panels, and bottom spacing. The destination fields use light text on dark controls, and the empty queue explains when jobs appear. Clicking the three-dot divider folds or reopens the queue with the same slide as Process’s Renders pane.
 
 ## 2026-12-05 — Reopen a segment crop from the inspector
 

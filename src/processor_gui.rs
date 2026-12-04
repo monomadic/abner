@@ -10,7 +10,7 @@ use crate::canvas::{BarAction, BarPosition, CanvasVideo, Canvas, ButtonBar, Prev
 use abner_processor_api::{VideoFrame, FramePixels, PixelFormat};
 use crate::{
     app::{
-        ACCENT, CUT_HEADER_BLUE, CUT_STATUS_H, DETAIL_SLIDE_S, HEADER_H,
+        ACCENT, CUT_HEADER_BLUE, CUT_STATUS_H, HEADER_H,
         INSPECTOR_PATH, Icon, Key, RAIL_FOOTER_H, RAIL_GRIP_H,
         RAIL_INSPECTOR_H, SECTION_HEAD_H, SOURCE_INK, SOURCE_RING,
         SOURCE_SUBTLE, WORKSPACE_DIM, WORKSPACE_MUTED,
@@ -1381,10 +1381,7 @@ pub struct Panel {
     scales: Vec<Vec<ScaleOption>>,
     /// Last pointer position, for the rail's hover states.
     cursor: (f32, f32),
-    /// The focused-processor inspector under the list, folded by its grip
-    /// like the Sources rail's; `detail_at` times the 150 ms slide.
-    show_detail: bool,
-    detail_at: Option<Instant>,
+    detail_fold: crate::app::SidebarFold,
     pub seek: Option<f64>,
     pub toggle_play: bool,
     time: f64,
@@ -1517,8 +1514,7 @@ impl Default for Panel {
             categories: vec![],
             scales: vec![],
             cursor: (-1.0, -1.0),
-            show_detail: true,
-            detail_at: None,
+            detail_fold: Default::default(),
             seek: None,
             toggle_play: false,
             time: 0.0,
@@ -2010,8 +2006,7 @@ impl Panel {
         self.open && (self.busy || self.autoplay.is_some()
             || self.card_slides.values().any(|s| s.at.elapsed().as_secs_f32() < CARD_SLIDE_S)
             || self.switch_slides.iter().flatten().any(|s| s.at.elapsed().as_secs_f32() < SWITCH_SLIDE_S)
-            || self.detail_at
-                .is_some_and(|t| t.elapsed().as_secs_f32() < DETAIL_SLIDE_S))
+            || self.detail_fold.animating())
     }
     fn switch_position(&self, index: usize, now: Instant) -> f32 {
         self.switch_slides[index].map_or(f32::from(self.enabled[index]), |s| s.position(self.enabled[index], now))
@@ -2023,21 +2018,6 @@ impl Panel {
         self.enabled[index] = !self.enabled[index];
         self.switch_slides[index] = Some(SwitchSlide { from, at: now });
         self.changed();
-    }
-    /// 0 folded … 1 open.
-    fn detail_slide(&self) -> f32 {
-        let p = self.detail_at.map_or(1.0, |t| {
-            (t.elapsed().as_secs_f32() / DETAIL_SLIDE_S).clamp(0.0, 1.0)
-        });
-        if self.show_detail { p } else { 1.0 - p }
-    }
-    fn toggle_detail(&mut self) {
-        // Reversing mid-slide starts from where the panel is: back-date the
-        // start so the new direction's progress equals the distance covered.
-        let open = self.detail_slide();
-        self.show_detail = !self.show_detail;
-        let done = if self.show_detail { open } else { 1.0 - open };
-        self.detail_at = Some(Instant::now() - Duration::from_secs_f32(done * DETAIL_SLIDE_S));
     }
     pub fn enter(&mut self) {
         self.open = true;
@@ -2736,7 +2716,7 @@ impl Panel {
         let l = viewport.panel_width;
         if !self.added.iter().any(|x| *x) {
             let bottom = Self::bottom(vp) - 20.0;
-            let height = (vp.1 * 0.335).clamp(110.0, 268.0) * self.detail_slide();
+            let height = (vp.1 * 0.335).clamp(110.0, 268.0) * self.detail_fold.fraction();
             let pane = RectPx { x:viewport.panel_x + 15.0, y:bottom-height, w:l-30.0, h:height };
             return (RectPx { x:viewport.panel_x, w:l, y:pane.y-RAIL_GRIP_H, h:RAIL_GRIP_H }, pane);
         }
@@ -2747,7 +2727,7 @@ impl Panel {
         if bottom - self.list_top(vp) < needed {
             return (none, none);
         }
-        let t = self.detail_slide();
+        let t = self.detail_fold.fraction();
         let rows = self.visible().len() as f32 * CARD_PITCH;
         let group_end = self.list_top(vp) + rows + 12. + 32. + GROUP_PAD;
         let available = (bottom - group_end - RAIL_GRIP_H).max(RAIL_INSPECTOR_H);
@@ -3693,7 +3673,7 @@ impl Panel {
             let (grip, _) = self.detail(viewport);
             let renders = self.renders_list(viewport);
             if grip.h > 0.0 && hit(grip, x, y) {
-                self.toggle_detail();
+                self.detail_fold.toggle();
             } else if self.renders_clear(viewport).is_some_and(|r| hit(r, x, y)) {
                 self.clear_renders();
             } else if hit(renders, x, y) {
@@ -5748,7 +5728,7 @@ mod tests {
         let (grip, inspector) = p.detail(viewport);
         assert!(inspector.h > 0.0);
         p.click(grip.x + 20.0, grip.y + 5.0, viewport);
-        assert!(!p.show_detail && p.animating());
+        assert!(p.animating());
         p.move_selected(-1);
         assert_eq!(category_label(&p.categories[0]), "Uncategorized");
         assert_eq!(p.enabled, [false, true], "flags travel with their processor");
