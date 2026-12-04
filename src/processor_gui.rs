@@ -4594,6 +4594,10 @@ impl Panel {
         }
         let share = self.feedback.as_ref().and_then(|f| {
             let frames = f.frame.as_ref().map_or(1, |p| p.frame_count());
+            // A temporal batch can produce extra context frames that the preview discards.
+            let frames = if self.expected > 0 {
+                frames.min((self.expected as u64).saturating_sub(self.preview_count))
+            } else { frames };
             f.frame_fraction().map(|x| frame_share(f.index, f.count, x, frames))
         });
         let raw = if self.expected >= 1 {
@@ -5489,6 +5493,23 @@ mod tests {
         // The call returned before its frame landed: the bar holds.
         p.feedback = Some(feedback(None, None));
         assert!((p.render_fraction().unwrap() - (1.0 + 1.0 / 3.0) / 4.0).abs() < 1e-6);
+    }
+    #[test]
+    fn preview_counts_only_requested_outputs_of_a_temporal_batch() {
+        let mut p = populated(Registry::default());
+        p.busy = true;
+        p.feedback = Some(StageFeedback {
+            name: "Astra".into(), index: 0, count: 1,
+            progress: Progress { phase: "Encoding frames".into(), completed: 0, total: None },
+            frame: Some(FrameProgress { phase: "Encoding frames".into(), completed: 1, total: 2, frames: 8 }),
+            rates: StageClock::new(Instant::now()).rates,
+        });
+        for (expected, delivered, fraction) in [(1, 0, 0.5), (16, 0, 0.25), (4, 2, 0.75)] {
+            p.expected = expected;
+            p.preview_count = delivered;
+            p.render_floor.set(0.0);
+            assert_eq!(p.render_fraction(), Some(fraction));
+        }
     }
     #[test]
     fn frame_reports_end_with_their_call() {
