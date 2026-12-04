@@ -231,21 +231,29 @@ impl Factory for Interpolate {
                 Preset {
                     id: "leave-one-out".into(),
                     name: "Leave-one-out error".into(),
+                    description: "Rebuilds each frame from its two neighbours and shows it in place of the real one, so the before/after difference is the interpolation error."
+                        .into(),
                     settings: serde_json::to_value(Settings::default()).unwrap(),
                 },
                 Preset {
                     id: "midpoint".into(),
                     name: "Midpoint preview".into(),
+                    description: "Shows the frame interpolated halfway between each pair of source frames, at the source frame rate."
+                        .into(),
                     settings: serde_json::json!({"mode": "in-between", "phase": 0.5}),
                 },
                 Preset {
                     id: "retime-2x".into(),
                     name: "2x frame rate".into(),
+                    description: "Retimes to twice the source frame rate: one interpolated frame between every pair of source frames."
+                        .into(),
                     settings: serde_json::json!({"mode": "retime", "target": "2x"}),
                 },
                 Preset {
                     id: "retime-60".into(),
                     name: "60 fps".into(),
+                    description: "Retimes to a fixed 60 fps, whatever the source rate; most output frames are interpolated unless the source rate divides 60."
+                        .into(),
                     settings: serde_json::json!({"mode": "retime", "target": "60"}),
                 },
             ],

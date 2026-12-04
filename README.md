@@ -33,6 +33,10 @@ ID, name and settings, including nested values and automatic/null settings. File
 can be edited by hand and are loaded when the app starts. Presets affect settings;
 loading one does not turn a bypassed processor on.
 
+A preset can describe itself: hover its name to read the description as a tooltip.
+Built-in presets carry theirs. For a custom preset, add a `"description"` string to
+its file; saving over the preset from the app keeps it.
+
 ## Export
 
 Open the **Export** tab to write the enabled processor pipeline, or launch with

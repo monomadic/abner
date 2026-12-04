@@ -1604,7 +1604,7 @@ impl Panel {
         if let Some(root)=&preset_dir {for d in &mut descriptors {
             let (presets,errors)=crate::processor_presets::load(root,&d.id);
             for error in errors {log::warn!("Preset skipped: {error}");}
-            for (path,preset) in presets {let id=format!("user:{}",path.display());user_presets.insert(id.clone(),path);d.presets.push(abner_processor_api::Preset{id,name:preset.name,settings:preset.settings});}
+            for (path,preset) in presets {let id=format!("user:{}",path.display());user_presets.insert(id.clone(),path);d.presets.push(abner_processor_api::Preset{id,name:preset.name,description:preset.description,settings:preset.settings});}
         }}
         let capabilities = descriptors
             .iter()
@@ -3066,12 +3066,20 @@ impl Panel {
             return;
         };
         let d = &mut self.descriptors[self.selected];
-        match crate::processor_presets::save(root, &d.id, &name, &self.settings) {
+        // Saving over a custom preset keeps the description written in its file.
+        let description = d
+            .presets
+            .iter()
+            .find(|p| p.name == name.trim() && self.user_presets.contains_key(&p.id))
+            .map(|p| p.description.clone())
+            .unwrap_or_default();
+        match crate::processor_presets::save(root, &d.id, &name, &description, &self.settings) {
             Ok(path) => {
                 let id = format!("user:{}", path.display());
                 let preset = abner_processor_api::Preset {
                     id: id.clone(),
                     name: name.trim().into(),
+                    description,
                     settings: self.settings.clone(),
                 };
                 self.preset = if let Some(i) = d.presets.iter().position(|p| p.id == id) {
@@ -4484,7 +4492,14 @@ impl Panel {
     /// settings column so it covers the picture, never another setting.
     fn draw_tooltip(&self, items: &mut Vec<Item>, viewport: PageViewport, clip: RectPx) {
         let vp = viewport.size;
-        if self.card_drag.is_some() || self.dragging.is_some() || !hit(clip, self.cursor.0, self.cursor.1) {
+        if self.card_drag.is_some() || self.dragging.is_some() {
+            return;
+        }
+        if let Some((tip, y)) = self.preset_tip(vp) {
+            self.push_tip(items, viewport, y, tip.into());
+            return;
+        }
+        if !hit(clip, self.cursor.0, self.cursor.1) {
             return;
         }
         let Some((i, f)) = self
@@ -4504,15 +4519,29 @@ impl Panel {
             Some(tip.map_or_else(||bounds.clone(),|tip|format!("{tip}\n\n{bounds}")))
         }else{tip};
         let Some(tip)=tip else{return;};
+        self.push_tip(items, viewport, self.row(i, vp).y, tip);
+    }
+    /// The selected preset's description while the pointer is over its name
+    /// (not while the name is being typed), and the y of that field.
+    fn preset_tip(&self, vp: (f32, f32)) -> Option<(&str, f32)> {
+        let field = self.preset_buttons(vp)[0];
+        if self.preset_name.is_some() || !hit(field, self.cursor.0, self.cursor.1) {
+            return None;
+        }
+        let preset = self.descriptors.get(self.selected)?.presets.get(self.preset)?;
+        let tip = preset.description.trim();
+        (!tip.is_empty()).then_some((tip, field.y))
+    }
+    fn push_tip(&self, items: &mut Vec<Item>, viewport: PageViewport, y: f32, tip: String) {
+        let vp = viewport.size;
         let right = if self.picker.is_some() { self.picker_layout(vp).settings.x } else { vp.0 - self.right(vp) };
         let wrap = (right - viewport.sidebar_width - 40.0).clamp(120.0, 300.0);
-        let row = self.row(i, vp);
         items.push(Item::Text(TextItem {
             interface: true, tooltip:true,
             align: Align::Right,
             wrap: Some(wrap),
             bg: Some(TextBg { radius: 5.0, pad_x: 10.0, pad_y: 8.0, shadow:[0.,0.,0.,0.65],shadow_dy:3., ..TextBg::new(hex_color(0xf4f0dd)) }),
-            ..TextItem::new(right - 18.0, row.y + 8.0, 11.0, hex_color(0x161a1d), tip)
+            ..TextItem::new(right - 18.0, y + 8.0, 11.0, hex_color(0x161a1d), tip)
         }));
     }
 }
@@ -7265,8 +7294,17 @@ mod tests {
         click(&mut reloaded,2);assert_eq!(reloaded.settings["strength"],json!(0.75));assert!(!reloaded.enabled[0]);
         reloaded.settings["strength"]=json!(0.9);click(&mut reloaded,3);reloaded.key(Key::Enter);
         assert_eq!(reloaded.user_presets.len(),1);assert_eq!(crate::processor_presets::load(&root,"example.buffered").0[0].1.settings["strength"],json!(0.9));
+        // A description written into the file by hand survives a save over the preset.
+        std::fs::write(&file,std::fs::read_to_string(&file).unwrap().replace("\"settings\"","\"description\": \"Gentle.\",\n  \"settings\"")).unwrap();
+        let mut kept=Panel::with_presets(registry(),Some(root.clone()));kept.open=true;kept.added.fill(true);
+        click(&mut kept,2);let field=kept.preset_buttons(vp)[0];kept.cursor=(field.x+field.w/2.,field.y+field.h/2.);
+        assert_eq!(kept.preset_tip(vp).map(|t|t.0),Some("Gentle."));
+        click(&mut kept,3);assert_eq!(kept.preset_tip(vp),None,"no tooltip over the name being typed");kept.key(Key::Enter);
+        assert_eq!(crate::processor_presets::load(&root,"example.buffered").0[0].1.description,"Gentle.");
+        assert_eq!(kept.preset_tip(vp).map(|t|t.0),Some("Gentle."));
+        kept.cursor=(0.,0.);assert_eq!(kept.preset_tip(vp),None);
         click(&mut reloaded,4);assert!(!file.exists());assert_eq!(reloaded.settings["strength"],json!(0.5));
-        reloaded.descriptors[0].presets.push(abner_processor_api::Preset{id:"builtin".into(),name:"Built-in".into(),settings:json!({"strength":0.25})});
+        reloaded.descriptors[0].presets.push(abner_processor_api::Preset{id:"builtin".into(),name:"Built-in".into(),description:"A quarter strength.".into(),settings:json!({"strength":0.25})});
         click(&mut reloaded,2);click(&mut reloaded,4);assert_eq!(reloaded.descriptors[0].presets.len(),1);assert!(reloaded.status.contains("Built-in presets cannot"));
         for vp in [(720., 480.), (1280., 800.), (1440., 900.)] {
             let [name, previous, next, save, delete] = reloaded.preset_buttons(vp);

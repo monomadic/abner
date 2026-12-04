@@ -12,6 +12,10 @@ pub(crate) struct Document {
     version: u32,
     pub processor: String,
     pub name: String,
+    /// The preset's hover tooltip. There is no editor for it in the app: it is
+    /// written by hand in the file, and saving over the preset keeps it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub settings: Value,
 }
 pub(crate) fn directory() -> Option<PathBuf> {
@@ -93,6 +97,7 @@ pub(crate) fn save(
     root: &Path,
     processor: &str,
     name: &str,
+    description: &str,
     settings: &Value,
 ) -> Result<PathBuf, String> {
     let name = name.trim();
@@ -115,6 +120,7 @@ pub(crate) fn save(
         version: 1,
         processor: processor.into(),
         name: name.into(),
+        description: description.trim().into(),
         settings: settings.clone(),
     };
     let mut bytes = serde_json::to_vec_pretty(&d).map_err(|e| e.to_string())?;
@@ -159,7 +165,8 @@ mod tests {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let settings = serde_json::json!({"strength":0.75,"automatic":null,"enabled":true,"mode":"high","nested":{"steps":[1,2]}});
-        let path = save(&root, "test/processor", "My / preset", &settings).unwrap();
+        let path = save(&root, "test/processor", "My / preset", "", &settings).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("description"));
         assert!(path.starts_with(&root));
         assert!(
             std::fs::read_to_string(&path)
@@ -175,10 +182,13 @@ mod tests {
             &root,
             "test/processor",
             "My / preset",
+            " Full strength. ",
             &serde_json::json!({"strength":1}),
         )
         .unwrap();
-        assert_eq!(load(&root, "test/processor").0.len(), 1);
+        let (loaded, _) = load(&root, "test/processor");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].1.description, "Full strength.");
         std::fs::write(path.parent().unwrap().join("broken.json"), "{bad").unwrap();
         let (loaded, errors) = load(&root, "test/processor");
         assert_eq!(loaded.len(), 1);

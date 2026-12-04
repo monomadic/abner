@@ -26,10 +26,15 @@ impl Cancellation {
         }
     }
 }
-#[derive(Clone, Serialize)]
+/// `Default` exists so a literal can end in `..Default::default()` and keep
+/// compiling when a field is added.
+#[derive(Clone, Default, Serialize)]
 pub struct Preset {
     pub id: String,
     pub name: String,
+    /// What the preset is for, in a sentence or two. The host shows it as the
+    /// hover tooltip of the preset's name; empty means no tooltip.
+    pub description: String,
     pub settings: serde_json::Value,
 }
 pub type Result<T> = std::result::Result<T, String>;
@@ -48,6 +53,8 @@ pub struct Descriptor {
     /// A numeric `propertyOrder` on a property places it in the editor,
     /// lowest first; properties without one follow, sorted by key.
     pub settings_schema: serde_json::Value,
+    /// Named settings overlays the host offers beside its own "Default".
+    /// Each one's `description` is its hover tooltip.
     pub presets: Vec<Preset>,
 }
 /// Legacy packed full-range RGB16, SDR Rec.709; no alpha. Use `VideoFrame`

@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-04 — Preset descriptions
+
+A processor preset has a `description` (`abner_processor_api::Preset`, empty = none), and hovering the preset's name on Process or in the Render Pipeline dialog shows it in the same tooltip a setting uses (`Panel::preset_tip`, `push_tip`); nothing shows while the name is being typed. The built-in interpolator's four presets describe themselves. A custom preset takes an optional `"description"` in its JSON file: there is no editor for it in the app, and saving over the preset keeps what the file had. The field is a source break for every processor that builds a `Preset` literal; `Preset` now derives `Default`, so a literal ending in `..Default::default()` survives the next one.
+
 ## 2026-12-04 — Timeline clip keys: B / E trim, clip moves, ⌘A
 
 On the timeline `B` makes the playhead the beginning of the clip it is in and `E` its end: a split there, snapped as `S` snaps (the nearest keyframe, or the frame with frame snap), with the part of the clip before / after it removed, one undo step (`Cut::trim_clip`, `CutAction::Trim`). When the snapped start lands past the playhead, the playhead moves onto the clip's new first frame. A trim whose snapped point is the clip's own edge does nothing and the status line says why. `E` no longer exports; that is ⌘E and the footer's Export button.
