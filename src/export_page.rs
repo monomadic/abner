@@ -1360,10 +1360,8 @@ impl Page {
         let ink = hex_color(0xf4f3ed);
         // The clip card and its rule, as the Process sidebar leads with them.
         let name = info.path.file_name().unwrap_or_default().to_string_lossy();
-        crate::processor_gui::draw_source_card(items, RectPx { y: l.sidebar.y + 10., h: 42., ..l.sidebar },
-            source, [info.width, info.height], &name, info.fps, &info.codec);
-        surface(items, RectPx { x: l.sidebar.x - SIDEBAR_PAD, y: l.sidebar.y + crate::processor_gui::SOURCE_SUMMARY_H - 1.,
-            w: l.sidebar.w + 2. * SIDEBAR_PAD, h: 1. }, 0x373737, 0.);
+        crate::processor_gui::draw_source_summary(items, RectPx { x: l.sidebar.x - SIDEBAR_PAD,
+            w: l.sidebar.w + 2. * SIDEBAR_PAD, ..l.sidebar }, source, [info.width, info.height], &name, info.fps, &info.codec);
         let panel = settings.panel;
         crate::app::sidebar_heading(items, panel.x, panel.y - 21., panel.w, "Export Settings", None);
         items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(panel.x, panel.y, panel.w, panel.h))

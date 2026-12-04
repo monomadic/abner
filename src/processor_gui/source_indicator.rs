@@ -27,15 +27,12 @@ static TRIM_RIGHT: LazyLock<Image> = LazyLock::new(|| {
     ))
 });
 
-impl Panel {
-    pub(super) fn draw_source_indicator(&self, items: &mut Vec<Item>, card: RectPx) {
-        draw_source_card(items, card, self.source, self.source_dims, &self.filename, self.fps, &self.source_codec);
-    }
-}
-/// The clip card: stripe ground, cover-fitted live thumbnail, name and the
-/// format tags. The Process and Export sidebars both lead with it.
-pub(crate) fn draw_source_card(items: &mut Vec<Item>, card: RectPx, slot: usize, dims: [u32; 2],
+/// Active clip summary shared by Timeline, Process and Export.
+pub(crate) fn draw_source_summary(items: &mut Vec<Item>, sidebar: RectPx, slot: usize, dims: [u32; 2],
     filename: &str, fps: f64, codec: &str) {
+    let card = RectPx { x: sidebar.x + RAIL_PAD_X, y: sidebar.y + 10., w: sidebar.w - 2. * RAIL_PAD_X, h: 42. };
+    items.push(Item::Rect(RectItem::new(RectPx { y: sidebar.y + SOURCE_SUMMARY_H - 1., h: 1., ..sidebar },
+        hex_color(0x373737))));
     {
         // Keep the stripe pitch constant as the sidebar resizes. Figma crops
         // the upper-left 19.0667% × 80% of its texture at the 260pt design width.

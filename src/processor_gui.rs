@@ -3,7 +3,7 @@
 mod picker;
 mod preview_disk;
 mod source_indicator;
-pub(crate) use source_indicator::draw_source_card;
+pub(crate) use source_indicator::draw_source_summary;
 use crate::app::PageViewport;
 use picker::Picker;
 use crate::canvas::{BarAction, BarPosition, CanvasVideo, Canvas, ButtonBar, PreviewButton, PreviewTransport, TimelineAttachment};
@@ -4116,10 +4116,8 @@ impl Panel {
 
     fn draw_chain_heading(&self, items: &mut Vec<Item>, viewport: PageViewport) {
         let x = viewport.panel_x + RAIL_PAD_X;
-        let w = viewport.panel_width - 2. * RAIL_PAD_X;
-        self.draw_source_indicator(items, RectPx { x, y: HEADER_H + 10., w, h: 42. });
-        items.push(Item::Rect(RectItem::new(RectPx { x: viewport.panel_x, y: HEADER_H + SOURCE_SUMMARY_H - 1.,
-            w: viewport.panel_width, h: 1. }, hex_color(0x373737))));
+        draw_source_summary(items, RectPx { x: viewport.panel_x, y: HEADER_H, w: viewport.panel_width, h: SOURCE_SUMMARY_H },
+            self.source, self.source_dims, &self.filename, self.fps, &self.source_codec);
         let add = Self::heading_add(viewport);
         crate::app::sidebar_heading(items, x, add.y + 12., (add.x - x - 4.).min(115.),
             "Processors", Some(self.added.iter().filter(|v| **v).count()));

@@ -5107,9 +5107,16 @@ impl App {
         let secondary = hex_color(SOURCE_SECONDARY);
         let rail = SourceRailLayout::new(l, &self.videos, self.source_scroll);
         let first = rail.visible.start;
-        items.push(Item::Clip(Some(RectPx { x: 0., y: HEADER_H, w: l.rail, h: RAIL_HEAD_H })));
+        let heading_y = l.list.y - 10. - RAIL_HEAD_H;
+        items.push(Item::Clip(Some(RectPx { x: 0., y: HEADER_H, w: l.rail, h: heading_y + RAIL_HEAD_H - HEADER_H })));
+        if self.cut_mode && l.panel > 0. {
+            let info = &self.videos[self.active].info;
+            let name = info.path.file_name().unwrap_or_default().to_string_lossy();
+            crate::processor_gui::draw_source_summary(items, RectPx { x: l.list.x, y: HEADER_H, w: l.panel,
+                h: crate::processor_gui::SOURCE_SUMMARY_H }, self.active, [info.width, info.height], &name, info.fps, &info.codec);
+        }
         if l.panel >= SOURCE_COMPACT_W {
-            sidebar_heading(items, l.list.x + 12., HEADER_H + RAIL_HEAD_H / 2., l.panel - 24., "Sources", Some(self.videos.len()));
+            sidebar_heading(items, l.list.x + 12., heading_y + RAIL_HEAD_H / 2., l.panel - 24., "Sources", Some(self.videos.len()));
         }
         items.push(Item::Clip(None));
         // The mini strip: one keycap per clip, ringed on the focused one.
@@ -8386,7 +8393,8 @@ impl Workspace {
         let rail = if !visible { 0.0 } else { sliding_rail_width(full, slide) };
         let mini = visible && panel <= 0.0;
         let ox = rail - panel;
-        let list_y = HEADER_H + RAIL_HEAD_H + 10.0;
+        let summary_h = if cut && panel > 0. { crate::processor_gui::SOURCE_SUMMARY_H } else { 0. };
+        let list_y = HEADER_H + summary_h + RAIL_HEAD_H + 10.0;
         let list_of = |bottom: f32, grip_y: f32| if mini {
             RectPx { x: 0.0, y: list_y, w: RAIL_MINI_W, h: (bottom - list_y).max(RAIL_MINI_PITCH) }
         } else {

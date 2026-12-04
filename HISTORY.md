@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-04 — Timeline clip summary
+
+Timeline shows the active clip’s live thumbnail, filename and format tags above the Sources list, using the same card as Process and Export.
+
 ## 2026-12-04 — Preset descriptions
 
 A processor preset has a `description` (`abner_processor_api::Preset`, empty = none), and hovering the preset's name on Process or in the Render Pipeline dialog shows it in the same tooltip a setting uses (`Panel::preset_tip`, `push_tip`); nothing shows while the name is being typed. The built-in interpolator's four presets describe themselves. A custom preset takes an optional `"description"` in its JSON file: there is no editor for it in the app, and saving over the preset keeps what the file had. The field is a source break for every processor that builds a `Preset` literal; `Preset` now derives `Default`, so a literal ending in `..Default::default()` survives the next one.
