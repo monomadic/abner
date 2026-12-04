@@ -1313,6 +1313,16 @@ impl Gpu {
         );
     }
 
+    /// The height `text` takes word-wrapped to `width` in a figleaf face, as
+    /// an `Item::Label` with `wrap()` draws it. Layout that must make room
+    /// for a paragraph asks here instead of estimating.
+    pub fn wrapped_height(&mut self, text: &str, font: usize, size: f32, line_height: f32, width: f32) -> Option<f32> {
+        use figleaf::text::{ParagraphStyle, TextRun, TextTruncation, layout_text};
+        let run = [TextRun::new(text).font(font).size(size, line_height)];
+        let lines = layout_text(&mut self.labels, &run, [width, 1e6], true, ParagraphStyle::default(), TextTruncation::Disabled, None).ok()?;
+        Some(lines.iter().map(|l| l.height + l.spacing_after).sum())
+    }
+
     /// Where the caret can sit in the field the last `render` drew focused.
     pub fn take_field(&mut self) -> FieldLayout {
         std::mem::take(&mut self.field)

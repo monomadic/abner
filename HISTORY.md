@@ -1,5 +1,11 @@
 # abner — history
 
+## 2026-12-05 — Whole processor descriptions in the Render Pipeline dialog
+
+The dialog's description wraps instead of ending in an ellipsis on one line, and the heading grows by the lines it needs, down to a floor that keeps the settings their room (a longer text ends in an ellipsis there). Layout cannot measure text, so the runner asks the renderer for the wrapped height before the frame is laid out (`Panel::description_query`, `Gpu::wrapped_height`), once per processor and width.
+
+This was found as a slow tag: Interpolation selects a processor with a 391-character description, and figleaf's one-line truncation shaped every prefix of the paragraph on each frame (about 305 ms). figleaf's `ellipsize` now bisects for the cut (about 9 ms for the same text).
+
 ## 2026-12-05 — Figleaf workspace header
 
 The workspace header follows the dark Signal instance in Abner Design System v2, with centered workspace buttons, 13-point semibold labels and a charcoal selected button with an orange outline. Each workspace button centers its 20-point icon slot and SF Pro Rounded label together with a one-point gap and four points of trailing padding. Edit opens the timeline and Render opens the processor workspace. Sidebar icons remain visible at both ends of the header. The footer shows the encode status when space permits.

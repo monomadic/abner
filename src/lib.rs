@@ -1210,6 +1210,12 @@ impl ApplicationHandler for Runner {
                 gpu.resize(size.width, size.height);
                 gpu.set_scale(scale);
                 let vp = (size.width as f32 / scale, size.height as f32 / scale);
+                if let Some((text, width)) = self.app.description_query(vp) {
+                    use processor_gui::picker::{DESCRIPTION_FONT, DESCRIPTION_LINE, DESCRIPTION_SIZE};
+                    // An unmeasurable text keeps its one line and is not asked again.
+                    let height = gpu.wrapped_height(&text, DESCRIPTION_FONT, DESCRIPTION_SIZE, DESCRIPTION_LINE, width).unwrap_or(0.0);
+                    self.app.set_description_height(width, height);
+                }
                 let desc = self.app.tick(dt, vp, scale);
                 update_native_header_controls(window, &self.app);
                 window.set_cursor_visible(!self.app.brush_cursor_visible());

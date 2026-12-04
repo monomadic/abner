@@ -1,6 +1,6 @@
 //! Runtime-schema controls and cancellable, bounded display previews.
 //! No processor identity or implementation belongs in this module.
-mod picker;
+pub(crate) mod picker;
 mod dropdown;
 use dropdown::{Dropdown, DropdownTarget};
 mod preview_disk;

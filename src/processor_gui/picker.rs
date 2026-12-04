@@ -32,6 +32,9 @@ pub(super) struct Picker {
     pub(super) search_focus: bool,
     pub(super) list_scroll: f32,
     pub(super) message: String,
+    /// The selected processor's description as the renderer wrapped it:
+    /// (processor, width, height). Layout cannot measure text itself.
+    pub(super) description: Option<(usize, f32, f32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -43,6 +46,8 @@ pub(super) struct PickerLayout {
     pub(super) list: RectPx,
     detail: RectPx,
     pub(super) heading: RectPx,
+    /// The description's box inside the heading, whole lines tall.
+    description: RectPx,
     pub(super) settings: RectPx,
     pub(super) about: RectPx,
     pub(super) fields: RectPx,
@@ -51,7 +56,9 @@ pub(super) struct PickerLayout {
     pub(super) close: RectPx,
 }
 impl PickerLayout {
-    pub(super) fn new(vp: (f32, f32), chip_bottom: f32) -> Self {
+    /// `description` is the wrapped description's measured height; the
+    /// heading grows by what that needs past its one built-in line.
+    pub(super) fn new(vp: (f32, f32), chip_bottom: f32, description: f32) -> Self {
         let w = (vp.0 - 32.0).clamp(320.0, 880.0);
         let h = (vp.1 - 32.0).clamp(300.0, 688.0);
         let panel = RectPx {
@@ -93,6 +100,18 @@ impl PickerLayout {
             w: detail.w - 40.0,
             h: if short { 60.0 } else { 93.0 },
         };
+        // Whole extra lines only, and never so many that the settings under
+        // the heading lose their room; the label ends in an ellipsis then.
+        let room = (detail.y + detail.h - heading.y - heading.h - SETTINGS_MIN_H).max(0.0);
+        let extra = (description - DESCRIPTION_LINE).max(0.0).min(room);
+        let extra = (extra / DESCRIPTION_LINE).floor() * DESCRIPTION_LINE;
+        let description = RectPx {
+            x: heading.x,
+            y: heading.y + if short { 43.0 } else { 58.0 },
+            w: heading.w,
+            h: DESCRIPTION_LINE + extra,
+        };
+        let heading = RectPx { h: heading.h + extra, ..heading };
         let sw = if w >= 820.0 {
             258.0
         } else {
@@ -132,6 +151,7 @@ impl PickerLayout {
             list,
             detail,
             heading,
+            description,
             settings,
             about,
             fields,
@@ -248,6 +268,7 @@ impl Panel {
             search_focus: false,
             list_scroll: 0.0,
             message: String::new(),
+            description: None,
         });
         self.text_cursor = Default::default();
         self.open = true;
@@ -388,7 +409,7 @@ impl Panel {
         if self.picker.is_none() {
             return vec![];
         }
-        let panel = PickerLayout::new(vp, 0.0).panel;
+        let panel = PickerLayout::new(vp, 0.0, 0.0).panel;
         use figleaf::layout::{Node, Tree};
 
         let width = panel.w - 39.0;
@@ -432,10 +453,34 @@ impl Panel {
     }
     pub(super) fn picker_layout(&self, vp: (f32, f32)) -> PickerLayout {
         let bottom = self.picker_chips(vp).last().map_or(
-            PickerLayout::new(vp, 0.0).panel.y + HEADER_HEIGHT + 28.0,
+            PickerLayout::new(vp, 0.0, 0.0).panel.y + HEADER_HEIGHT + 28.0,
             |(r, ..)| r.y + r.h + 5.0,
         );
-        PickerLayout::new(vp, bottom)
+        let description = self.picker.as_ref().and_then(|p| p.description)
+            .filter(|(i, ..)| *i == self.selected && self.catalog_visible().contains(i))
+            .map_or(0.0, |(.., h)| h);
+        PickerLayout::new(vp, bottom, description)
+    }
+    /// The text and width the renderer should wrap for the layout, when the
+    /// shown description has not been measured at this width yet.
+    pub(crate) fn description_query(&self, vp: (f32, f32)) -> Option<(String, f32)> {
+        let p = self.picker.as_ref().filter(|_| self.open)?;
+        let text = self.picker_description()?;
+        let width = self.picker_layout(vp).description.w;
+        (!p.description.is_some_and(|(i, w, _)| i == self.selected && w == width))
+            .then(|| (text.to_owned(), width))
+    }
+    pub(crate) fn set_description_height(&mut self, width: f32, height: f32) {
+        let selected = self.selected;
+        if let Some(p) = &mut self.picker { p.description = Some((selected, width, height)); }
+    }
+    fn picker_description(&self) -> Option<&str> {
+        let d = self.descriptors.get(self.selected)?;
+        // Older SeedVR2 adapters omit the description shown in the catalog design.
+        self.info_description().or(match d.id.as_str() {
+            "bytedance.seedvr2-research" => Some("Restore and upscale footage a few frames at a time."),
+            _ => None,
+        })
     }
     pub(super) fn picker_pitch(&self, i: usize) -> f32 {
         match self.fields[i].kind {
@@ -959,15 +1004,12 @@ impl Panel {
                 picker_center(items, tag, &name, 9.5, 0xff8800, MONO_FONT);
                 x += width + 5.;
             }
-            // Older SeedVR2 adapters omit the description shown in the catalog design.
-            let description = self.info_description().or(match d.id.as_str() {
-                "bytedance.seedvr2-research" => {
-                    Some("Restore and upscale footage a few frames at a time.")
-                }
-                _ => None,
-            });
-            if let Some(description) = description {
-                interface_text(items, h.x, h.y + if l.panel.h < 500. { 43. } else { 58. }, 12.0, description, 0xa0a0a0, h.w);
+            if let Some(description) = self.picker_description() {
+                items.push(Item::Label(
+                    label(description, l.description, DESCRIPTION_SIZE, hex_color(0xa0a0a0), INTERFACE_FONT)
+                        .size(DESCRIPTION_SIZE, DESCRIPTION_LINE)
+                        .wrap(),
+                ));
             }
             items.push(Item::Shape(ui_shape(
                 RectPx {
@@ -1132,6 +1174,13 @@ fn text_center(items: &mut Vec<Item>, r: RectPx, label: &str, size: f32, color: 
     }));
 }
 const MONO_FONT: usize = 3;
+/// The dialog's description: wrapped, and measured by the renderer in the
+/// same face, size and line height it is drawn in.
+pub(crate) const DESCRIPTION_FONT: usize = INTERFACE_FONT;
+pub(crate) const DESCRIPTION_SIZE: f32 = 12.0;
+pub(crate) const DESCRIPTION_LINE: f32 = 16.0;
+/// What the settings and About columns keep however long a description is.
+const SETTINGS_MIN_H: f32 = 200.0;
 const INTERFACE_FONT: usize = 2;
 
 fn figleaf_rect(r: RectPx) -> figleaf::Rect {
@@ -1680,6 +1729,29 @@ mod tests {
         assert_eq!(p.visible().len(), 1);
         assert!(!p.enabled[0]);
         assert!(p.export_setup().1.is_empty());
+    }
+    #[test]
+    fn measured_description_grows_the_heading_by_whole_lines_and_leaves_the_settings_room() {
+        let mut p = catalog();
+        p.open_picker();
+        let vp = (1280.0, 800.0);
+        let plain = p.picker_layout(vp);
+        let selected = p.selected;
+        p.descriptions.insert(p.descriptors[selected].id.clone(), "A description.".into());
+        assert_eq!(p.description_query(vp).map(|q| q.1), Some(plain.description.w));
+        p.set_description_height(plain.description.w, 5.0 * DESCRIPTION_LINE);
+        assert!(p.description_query(vp).is_none(), "measured once per processor and width");
+        let grown = p.picker_layout(vp);
+        assert_eq!(grown.description.h, 5.0 * DESCRIPTION_LINE);
+        assert_eq!(grown.heading.h, plain.heading.h + 4.0 * DESCRIPTION_LINE);
+        assert_eq!(grown.settings.y, plain.settings.y + 4.0 * DESCRIPTION_LINE);
+        // An absurd height stops where the settings would lose their room.
+        p.set_description_height(plain.description.w, 4000.0);
+        let capped = p.picker_layout(vp);
+        assert!(capped.settings.h >= SETTINGS_MIN_H - 20.0 && capped.description.h % DESCRIPTION_LINE == 0.0);
+        // Another processor's measurement is not this one's.
+        p.picker.as_mut().unwrap().description = Some((selected + 1, plain.description.w, 80.0));
+        assert_eq!(p.picker_layout(vp).heading.h, plain.heading.h);
     }
     #[test]
     fn modal_geometry_keeps_controls_inside_small_and_large_windows() {
