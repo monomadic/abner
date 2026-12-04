@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-05 — Process preview tags and Renders list spacing
+
+Render cards sit inside a padded scrolling area. Renders and Export Queue use a plain Clear label. The Process preview bar shows height and frame-rate tags for the displayed image.
+
 ## 2026-12-05 — Group workspace footer actions
 
 Sources, Timeline, Process, and Export group their actions at the left of the bottom bar with raised shortcut keycaps. The build stamp stays at the right when it fits. Fullscreen shows the Return arrow for the default Enter binding.

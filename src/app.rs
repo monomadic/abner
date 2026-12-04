@@ -8707,8 +8707,6 @@ pub(crate) fn sidebar_clear(x: f32, cy: f32, width: f32, count: usize) -> RectPx
 
 pub(crate) fn draw_sidebar_clear(items: &mut Vec<Item>, r: RectPx, hovered: bool, enabled: bool) {
     let live = hovered && enabled;
-    items.push(Item::Rect(RectItem { radius: 8., border_w: 1., border_color: hex_color(if live { 0x666666 } else { 0x2e2e2e }),
-        ..RectItem::new(r, hex_color(if live { 0x242424 } else { 0x121212 })) }));
     inspector_label(items, r.x + r.w / 2., r.y + r.h / 2., 11., hex_color(if !enabled { 0x5a5a5a } else if live { 0xe6e6e6 } else { 0x9a9a9a }),
         "Clear", Align::Center, r.w);
 }

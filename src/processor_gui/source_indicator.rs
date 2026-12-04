@@ -98,11 +98,12 @@ pub(crate) fn draw_source_summary(items: &mut Vec<Item>, sidebar: RectPx, slot: 
             .extension()
             .unwrap_or_default()
             .to_string_lossy();
+        let [resolution, cadence] = resolution_tags(dims, fps);
         items.push(Item::SourceFormatTags {
             bounds: Rect::new(name.x, card.y + 24., width, 11.),
             labels: [
-                format!("{}P", dims[1]),
-                format!("{}FPS", fps_label(fps)),
+                resolution,
+                cadence,
                 codec.to_uppercase(),
                 extension.to_uppercase(),
             ],

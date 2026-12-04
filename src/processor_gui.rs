@@ -182,6 +182,7 @@ const INFO_DESCRIPTION_H: f32 = 56.0;
 const PROCESSOR_ICON: usize = 12;
 const RENDER_ROW: f32 = 44.0;
 const RENDER_PITCH: f32 = 48.0;
+const RENDER_PAD: f32 = 10.;
 /// One Render press, kept in the renders pane: where it was made and the
 /// whole chain as it stood, so a click puts the page back there. Its frames
 /// are tagged with `id` in RAM. Completed snapshots can also be opened from disk.
@@ -458,6 +459,9 @@ fn chain_rate(registry: &Registry, chain: &[(String, Value)], fps: f64) -> Resul
 /// A frame rate as the UI writes it: 60, 29.97, 23.976.
 fn fps_label(fps: f64) -> String {
     format!("{fps:.3}").trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+fn resolution_tags(dims: [u32; 2], fps: f64) -> [String; 2] {
+    [format!("{}P", dims[1]), format!("{}FPS", fps_label(fps))]
 }
 fn numeric(min: f64, max: f64, integer: bool, fraction: f64) -> Value {
     let v = min + fraction.clamp(0.0, 1.0) * (max - min);
@@ -2452,7 +2456,7 @@ impl Panel {
         } as usize;
         self.open_render(ids[next]);
         let row = (ids.len() - 1 - next) as f32 * RENDER_PITCH;
-        let view = RAIL_INSPECTOR_H - SECTION_HEAD_H;
+        let view = RAIL_INSPECTOR_H - SECTION_HEAD_H - 2. * RENDER_PAD;
         self.renders_scroll = self.renders_scroll.clamp((row + RENDER_ROW - view).max(0.0), row);
     }
     /// Put the listed processors first, in that order; the rest keep theirs.
@@ -2994,10 +2998,15 @@ impl Panel {
         let (_, pane) = self.detail(viewport);
         crate::app::sidebar_section_body(pane)
     }
+    fn render_rows_area(&self, viewport: PageViewport) -> RectPx {
+        let list = self.renders_list(viewport);
+        RectPx { x: list.x + RENDER_PAD, y: list.y + RENDER_PAD,
+            w: (list.w - 2. * RENDER_PAD).max(0.), h: (list.h - 2. * RENDER_PAD).max(0.) }
+    }
     /// Row `n` of the pane, newest render first.
     fn render_row(&self, n: usize, viewport: PageViewport) -> RectPx {
-        let list = self.renders_list(viewport);
-        RectPx { x: list.x + 10.0, y: list.y + n as f32 * RENDER_PITCH - self.renders_scroll, w: list.w - 20.0, h: RENDER_ROW }
+        let area = self.render_rows_area(viewport);
+        RectPx { y: area.y + n as f32 * RENDER_PITCH - self.renders_scroll, h: RENDER_ROW, ..area }
     }
     fn render_delete(row: RectPx) -> RectPx {
         RectPx { x: row.x + row.w - 28.0, y: row.y + (row.h - 22.0) / 2.0, w: 22.0, h: 22.0 }
@@ -3630,7 +3639,7 @@ impl Panel {
                 if hit(renders, cursor.0, cursor.1) {
                     self.renders_scroll = (self.renders_scroll - dy).clamp(
                         0.0,
-                        (self.visible_renders().count() as f32 * RENDER_PITCH - 4.0 - renders.h).max(0.0),
+                        (self.visible_renders().count() as f32 * RENDER_PITCH - 4.0 - self.render_rows_area(viewport).h).max(0.0),
                     );
                     return true;
                 }
@@ -3712,7 +3721,7 @@ impl Panel {
         }
         if viewport.panel_visible() && x < viewport.panel_x + viewport.panel_width {
             let (grip, _) = self.detail(viewport);
-            let renders = self.renders_list(viewport);
+            let renders = self.render_rows_area(viewport);
             if grip.h > 0.0 && hit(grip, x, y) {
                 self.detail_fold.toggle();
             } else if self.renders_clear(viewport).is_some_and(|r| hit(r, x, y)) {
@@ -4247,13 +4256,15 @@ impl Panel {
                     ..TextItem::new(pane.x + 16.0, list.y + 20.0, 11.0, WORKSPACE_DIM,
                         "Nothing rendered for this source yet. Click a render to return to its frame, chain and settings.") }));
             }
+            let rows = self.render_rows_area(viewport);
+            items.push(Item::Clip(Some(rows)));
             for (n, r) in self.visible_renders().rev().enumerate() {
                 let row = self.render_row(n, viewport);
-                if row.y + row.h < list.y || row.y > list.y + list.h {
+                if row.y + row.h < rows.y || row.y > rows.y + rows.h {
                     continue;
                 }
                 let current = self.current == Some(r.id);
-                let hover = over(row) && over(list);
+                let hover = over(row) && over(rows);
                 let live = self.busy && self.rendering == r.id;
                 let queued = self.queue.iter().any(|j| j.id == r.id);
                 items.push(Item::Rect(RectItem { radius: 8.0, border_w: if current { 2.0 } else { 0.0 },
@@ -4466,7 +4477,6 @@ impl Panel {
             hex_color(0x000000),
         )));
         if viewport.panel_visible() { self.draw_rail(items, viewport); }
-        let v = self.viewer(viewport);
         let cached = self.shown().filter(|_| self.show_rendered);
         let board = self.canvas_layout(viewport);
         board.draw(items, true, |items| {
@@ -4478,39 +4488,12 @@ impl Panel {
         });
         items.push(Item::Clip(Some(r)));
         let header = board.button_bar.unwrap().r;
-        let resolution = |dims: [u32; 2]| match dims {
-            [3840, 2160] | [4096, 2160] => "4k".to_owned(),
-            [7680, 4320] => "8k".to_owned(),
-            [w, h] if w as u64 * 9 == h as u64 * 16 => format!("{h}p"),
-            [w, h] => format!("{w}×{h}"),
-        };
-        let describe = |dims| {
-            let size = resolution(dims);
-            if self.retimed { format!("{size} {}fps", fps_label(self.fps)) } else { size }
-        };
-        let output = self.shown().map_or_else(|| "—".to_owned(), |f| {
-            let size = resolution(f.output);
-            if self.retimed { format!("{size} {}fps", fps_label(self.rate)) } else { size }
+        let (dims, fps) = cached.map_or((self.source_dims, self.fps), |frame| (frame.output, self.rate));
+        let [resolution, cadence] = resolution_tags(dims, fps);
+        items.push(Item::SourceFormatTags {
+            bounds: figleaf::Rect::new(header.x + 12., header.y + (header.h - 11.) / 2., (header.w - 24.).max(0.), 11.),
+            labels: [resolution, cadence, String::new(), String::new()],
         });
-        // What the rendered picture on screen is, beside the sizes: a
-        // retimed frame's own time and the original it is paired with, or
-        // that its input went in downsized.
-        let note = cached.map_or_else(String::new, |f| {
-            if self.retimed {
-                format!(" · frame at {:.3}s · original holds {:.3}s", f.pts, f.source_pts)
-            } else if f.downsized {
-                " · input downsized".into()
-            } else {
-                String::new()
-            }
-        });
-        let first = if cached.is_some() { "Rendered" } else { "Source" };
-        let order = if self.comparing() && self.comparison != Mode::Overlay {
-            if self.show_rendered { "Rendered / Source" } else { "Source / Rendered" }
-        } else { first };
-        ui_label(items, v.x + 12.0, header.y + header.h / 2.0, 10.0,
-            hex_color(0xa3a5a8), format!("{order} · {} → {output}{note}", describe(self.source_dims)),
-            Align::Left, (v.w - 24.).max(1.));
         items.push(Item::Clip(Some(r)));
         self.draw_progress(items, viewport, r);
         if !self.added.iter().any(|v| *v) { items.push(Item::Rect(RectItem::new(self.progress_panel(viewport), [0.0, 0.0, 0.0, 0.72]))); }
@@ -5203,6 +5186,9 @@ mod tests {
         let vp=(1280.,800.);
         let viewport = PageViewport::new(vp, true);
         let row=p.render_row(0,viewport);
+        let list=p.renders_list(viewport);
+        assert_eq!(row.y - list.y, row.x - list.x);
+        assert!(row.y > list.y);
         p.click(row.x+8.,row.y+8.,viewport);
         assert_eq!(p.current,Some(second),"clicks use filtered row indices");
         let bin=Panel::render_delete(row);
@@ -5225,6 +5211,8 @@ mod tests {
         let mut panel = Panel::default();
         panel.open = true;
         panel.source_dims = [1920, 1080];
+        panel.fps = 29.97;
+        panel.rate = 59.94;
         let mut preview = mark(0.0);
         preview.output = [3840, 2160];
         panel.frames.push(preview);
@@ -5240,6 +5228,11 @@ mod tests {
                     let picture = items.iter().find_map(|item| match item {
                         Item::Video { r, p0: 0.0, .. } => Some(r), _ => None,
                     }).unwrap();
+                    if show_ui {
+                        let expected = if rendered { ["2160P", "59.94FPS"] } else { ["1080P", "29.97FPS"] };
+                        assert!(items.iter().any(|item| matches!(item, Item::SourceFormatTags { bounds, labels }
+                            if bounds.x >= viewport.sidebar_width && labels[..2] == expected)));
+                    }
                     let expected = if rendered { 3840.0 } else { 1920.0 };
                     assert!((picture.w * scale - expected).abs() < 0.01);
                 }
