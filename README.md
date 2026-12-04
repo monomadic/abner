@@ -276,13 +276,9 @@ The bundle links no third-party libraries and needs no Homebrew media helpers.
 drop a new square PNG there and both the bundle's `.icns` and the bare binary's Dock
 icon follow. Double-clicking a video on the bundle doesn't load it yet (see TASKS.md).
 
-To check MOV/MP4 chunk offsets independently on finished export fixtures, build
-`moover-validate` in the sibling moover checkout (`cargo build --bin moover-validate`),
-then run this from Abner:
-
-```sh
-ABNER_MOOVER_VALIDATE=../moover/target/debug/moover-validate cargo test --lib media_io::tests::
-```
+`cargo test --lib media_io::tests::` runs the media export tests. They use
+the pinned moover dev-dependency to check chunk bounds and overlaps in finished
+MOV/MP4 fixtures after Abner writes chapters and metadata.
 
 `cargo test` runs the regression suite: master-clock draining, exact seek, two-player
 sync, framestep adoption, reader-thread cleanup (including a source that cannot be read,

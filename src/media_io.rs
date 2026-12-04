@@ -4049,13 +4049,9 @@ fn vt_samples(
 #[cfg(test)]
 mod tests {
     use super::*;
-    // Set ABNER_MOOVER_VALIDATE to the moover-validate executable for an
-    // independent check of the final chunk layout, after chapter/tag fixups.
     fn validate_movie(path: &Path) {
-        let Some(tool) = std::env::var_os("ABNER_MOOVER_VALIDATE") else { return; };
-        let status = std::process::Command::new(&tool).arg(path).status()
-            .unwrap_or_else(|e| panic!("starting {tool:?}: {e}"));
-        assert!(status.success(), "moover rejected {}", path.display());
+        moover::verify::validate_output(path)
+            .unwrap_or_else(|e| panic!("moover rejected {}: {e}", path.display()));
     }
 
     struct Dir(std::path::PathBuf);
@@ -4307,6 +4303,7 @@ mod tests {
         let copied = render_timeline_file(&tagged, vec![(0., 1.), (1., 5.)], None, false).unwrap();
         assert_eq!(std::fs::read(&copied).unwrap(), std::fs::read(&tagged).unwrap());
         let rendered = render_timeline_file(&tagged, vec![(0., 2.), (3., 5.)], None, true).unwrap();
+        validate_movie(&rendered);
         assert_ne!(copied, rendered);
         let tags = movie_tags(&Input::open(&tagged).unwrap()).unwrap();
         assert!(tags.user.windows(6).any(|v| v == b"take 7"));
@@ -4478,6 +4475,7 @@ mod tests {
             &AtomicBool::new(false),
         )
         .unwrap();
+        validate_movie(&rendered);
         let rendered = Input::open(&rendered).unwrap();
         assert_eq!(rendered.tracks[rendered.video().unwrap()].samples.len(), 24);
         assert_eq!(
@@ -4538,6 +4536,7 @@ mod tests {
             Some((16, 8, 64, 48)),
         )
         .unwrap();
+        validate_movie(&crop);
         let input = Input::open(&crop).unwrap();
         let video = &input.tracks[input.video().unwrap()];
         assert_eq!(video.samples.len(), 24);
@@ -4595,6 +4594,7 @@ mod tests {
         assert!(silence.channels[0].iter().all(|s| s.abs() < 0.01));
         let copy = dir.0.join("copy.mp4");
         export(&encoded, &copy, &[(0., 1.5)], true, &[], None).unwrap();
+        validate_movie(&copy);
         let copied = Input::open(&copy).unwrap();
         assert_eq!(copied.tracks[copied.video().unwrap()].samples.len(), 18);
         let mkv = dir.0.join("copy.mkv");
@@ -4746,6 +4746,7 @@ mod tests {
                 .fold(0., f64::max);
             let dest = dir.0.join(format!("{codec}-copy.mp4"));
             export(&source, &dest, &[(0., end)], true, &[], None).unwrap();
+            validate_movie(&dest);
             let copied = Input::open(&dest).unwrap();
             let ct = &copied.tracks[copied.video().unwrap()];
             assert_eq!(ct.samples.len(), t.samples.len());
@@ -4814,6 +4815,7 @@ mod tests {
             .fold(0., f64::max);
         let copied = dir.0.join("copy.mov");
         export(&rotated, &copied, &[(0., end)], true, &[], None).unwrap();
+        validate_movie(&copied);
         let output = Input::open(&copied).unwrap();
         if let (Container::Mp4(a), Container::Mp4(b)) = (&input.container, &output.container) {
             assert_eq!(a.tracks[0].matrix, b.tracks[0].matrix);
@@ -4837,6 +4839,7 @@ mod tests {
             &AtomicBool::new(false),
         )
         .unwrap();
+        validate_movie(&rendered);
         let metadata = crate::media_metadata::read(&rendered).unwrap();
         assert_eq!((metadata.info.width, metadata.info.height), (64, 96));
         let srt = dir.0.join("sub.srt");
@@ -4876,6 +4879,7 @@ mod tests {
             &AtomicBool::new(false),
         )
         .unwrap();
+        validate_movie(&rendered);
         let out = cues(&rendered).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].text, "Native, 世界");
@@ -5046,6 +5050,7 @@ mod tests {
                 pictures += usize::from(f.has_picture());
                 Ok(())
             }).unwrap();
+        validate_movie(&dest);
         assert_eq!((frames, pictures), (24, 0));
         let planes = |path: &Path| {
             let frame = crate::fc::open(path).unwrap()
@@ -5122,6 +5127,7 @@ mod tests {
             let dest = dir.0.join(format!("out-{name}"));
             pipeline_export_with_inputs(&Default::default(), &info, &dest, &[(0., 1.)], &[], &registry, &[],
                 false, Some(40_000), None, &Default::default(), &Mutex::default(), None, None, None, |_| Ok(())).unwrap();
+            validate_movie(&dest);
             (src, dest)
         };
         let profile = |path: &Path| {
