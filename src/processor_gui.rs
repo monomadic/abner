@@ -3770,6 +3770,18 @@ impl Panel {
                 3=>self.save_preset(),
                 4=>self.delete_preset(),
                 0 if self.preset_name.is_some()=>self.text_cursor.press(x),
+                #[cfg(target_os = "macos")]
+                0 => {
+                    if !self.finish_field_edit() { return true; }
+                    let field = self.preset_buttons(vp)[0];
+                    let presets = &self.descriptors[self.selected].presets;
+                    let names = std::iter::once("Default").chain(presets.iter().map(|p| p.name.as_str()));
+                    let selected = self.preset.checked_add(1).unwrap_or(0);
+                    if let Some(index) = crate::open::choose_preset(names, selected, field.x, field.y + field.h, field.w) {
+                        self.preset = index.checked_sub(1).unwrap_or(usize::MAX);
+                        self.apply_preset();
+                    }
+                }
                 1|2=>{let count=self.descriptors[self.selected].presets.len()+1;let at=if self.preset<count-1{self.preset+1}else{0};let next=if button==1{(at+count-1)%count}else{(at+1)%count};self.preset=if next==0{usize::MAX}else{next-1};self.apply_preset();},
                 _=>{}
             }

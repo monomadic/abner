@@ -56,6 +56,37 @@ static NSMenuItem *ab_item(NSMenu *menu, NSString *title, SEL action, NSString *
     return item;
 }
 
+@interface AbPresetTarget : NSObject
+@property(nonatomic) NSInteger selection;
+- (void)choosePreset:(NSMenuItem *)sender;
+@end
+
+@implementation AbPresetTarget
+- (void)choosePreset:(NSMenuItem *)sender {
+    self.selection = sender.tag;
+}
+@end
+
+// The field's lower-left corner is supplied in logical points from the top
+// of the content view, the same coordinate space as the painted selector.
+NSInteger ab_choose_preset(const char *const *names, size_t count, size_t selected,
+                           double x, double y, double width) {
+    NSView *view = NSApp.keyWindow.contentView;
+    if (view == nil) return -1;
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Presets"];
+    menu.minimumWidth = width;
+    AbPresetTarget *target = [AbPresetTarget new];
+    target.selection = -1;
+    for (size_t i = 0; i < count; i++) {
+        NSString *name = [NSString stringWithUTF8String:names[i]];
+        NSMenuItem *item = ab_item(menu, name, @selector(choosePreset:), @"", 0, i, target);
+        item.state = i == selected ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    NSPoint anchor = NSMakePoint(x, view.isFlipped ? y : NSMaxY(view.bounds) - y);
+    [menu popUpMenuPositioningItem:nil atLocation:anchor inView:view];
+    return target.selection;
+}
+
 static void ab_add_menu(NSMenu *bar, NSMenu *menu, NSInteger at) {
     NSMenuItem *heading = [[NSMenuItem alloc] initWithTitle:menu.title action:nil keyEquivalent:@""];
     heading.submenu = menu;

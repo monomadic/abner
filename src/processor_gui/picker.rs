@@ -206,7 +206,16 @@ impl Panel {
             }));
             set_caret(items, &self.text_cursor);
         } else {
-            interface_center(items, field, name, 10.0, 0xc8c8c8);
+            let mut label = field;
+            if cfg!(target_os = "macos") {
+                label.w -= 14.0;
+                items.push(Item::TriangleDown {
+                    r: RectPx { x: field.x + field.w - 12.0, y: field.y + 10.0, w: 7.0, h: 4.0 },
+                    color: hex_color(0xc8c8c8),
+                    radius: 0.5,
+                });
+            }
+            interface_center(items, label, name, 10.0, 0xc8c8c8);
         }
         for (button, index) in buttons.into_iter().zip(PRESET_ICONS) {
             items.push(Item::FrameIcon { x: button.x, y: button.y, index });
