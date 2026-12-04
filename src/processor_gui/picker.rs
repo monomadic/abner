@@ -18,7 +18,7 @@ pub(super) enum CatalogFilter {
     Starred,
     Category(Category),
 }
-const PROCESSOR_GLYPH: usize = 17;
+use crate::render::PROCESSOR_GLYPH;
 const PRESET_ICONS: [usize; 4] = [18, 19, 20, 21];
 const HEADER_HEIGHT: f32 = 98.0;
 

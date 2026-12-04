@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-05 — Reopen a segment pipeline from the inspector
+
+Kept segments with a pipeline show the processor glyph in the Segments pane. Clicking it opens that segment’s Render Pipeline dialog in place, including when another segment is selected.
+
 ## 2026-12-04 — Segment crops and render pipelines
 
 The Timeline Segments pane marks applied crops. Pipeline opens the Render Pipeline dialog for the selected kept segment, or the one under the playhead when nothing is selected. Timeline Save includes those stages and their settings. Timeline Render runs each segment’s stages with its crop and opens the resulting ProRes MOV as a source for further processing or export. Multi-segment renders use the source canvas size and retain each segment’s output frame timing.

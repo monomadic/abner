@@ -919,11 +919,15 @@ impl App {
             self.notify("Select one kept segment for its pipeline".into());
             return;
         };
-        let stages = self.cut.as_ref().unwrap().pipeline_at((segment.start + segment.end) / 2.);
+        self.open_pipeline_for_range(segment.start, segment.end);
+    }
+
+    fn open_pipeline_for_range(&mut self, start: f64, end: f64) {
+        let stages = self.cut.as_ref().unwrap().pipeline_at((start + end) / 2.);
         match self.processors.segment_picker(stages) {
             Ok(panel) => {
                 self.playing = false;
-                self.segment_dialog = Some(Box::new(SegmentDialog { panel, start: segment.start, end: segment.end,
+                self.segment_dialog = Some(Box::new(SegmentDialog { panel, start, end,
                     owner: self.videos[self.active].spatial_id }));
             }
             Err(message) => self.notify(message),
@@ -6638,7 +6642,11 @@ impl App {
                 let start = self.cut.as_ref().unwrap().chapters[idx].start;
                 let end = if self.wrap.is_finite() { (self.wrap - 0.05).max(0.0) } else { f64::MAX };
                 self.seek_all(start.min(end), true);
-            } else if let Some((_, start, segment_end, _)) = self.cut_detail_rows().into_iter().find(|(r, ..)| contains(*r, x, y)) {
+            } else if let Some((row, start, segment_end, _)) = self.cut_detail_rows().into_iter().find(|(r, ..)| contains(*r, x, y)) {
+                if self.segment_pipeline_button(row, start, segment_end).is_some_and(|r| contains(r, x, y)) {
+                    self.open_pipeline_for_range(start, segment_end);
+                    return true;
+                }
                 if self.cut_tab == 3 {
                     self.cut_picks.clear();
                     if self.cut.as_ref().unwrap().segments().iter().any(|s| s.start == start && !s.cut) {
@@ -7225,6 +7233,14 @@ impl App {
         Some((track, RectPx { y, h, ..track }))
     }
 
+    fn segment_pipeline_button(&self, row: RectPx, start: f64, end: f64) -> Option<RectPx> {
+        let cut = self.cut.as_ref()?;
+        let mid = (start + end) / 2.;
+        if self.cut_tab != 3 || cut.pipeline_at(mid).is_empty()
+            || cut.cuts().iter().any(|&(a, b)| mid >= a && mid < b) { return None; }
+        Some(RectPx { x: row.x + row.w - 34., y: row.y + (row.h - 28.) / 2., w: 28., h: 28. })
+    }
+
     /// Subtitle and segment lists share their drawing and seek targets.
     fn cut_detail_rows(&self) -> Vec<(RectPx, f64, f64, String)> {
         let Some(cut) = &self.cut else { return Vec::new() };
@@ -7608,11 +7624,21 @@ impl App {
                 items.push(Item::Rect(RectItem { radius: 8.0, border_w: if on { 1.0 } else { 0.0 }, border_color: ACCENT,
                     ..RectItem::new(r, if on { hex_color(CUT_TOOL_ON) } else if hovered { mix(CUT_BG, 0xffffff, 0.07) } else { hex_color(CUT_LANE) }) }));
                 let cropped = self.cut_tab == 3 && cut.crop_at((start + end) / 2.).is_some();
-                if cropped {
-                    ButtonBar::crop_icon(items, r.x + r.w - 24., r.y + (r.h - 13.) / 2.);
+                let pipeline = self.segment_pipeline_button(r, start, end);
+                let mut text_width = r.w - 20.;
+                if let Some(button) = pipeline {
+                    if self.cursor_inside && contains(button, self.cursor.0, self.cursor.1) {
+                        items.push(Item::Rect(RectItem { radius: 5., ..RectItem::new(button, hex_color(0x454545)) }));
+                    }
+                    items.push(Item::FrameIcon { x: button.x + 5.5, y: button.y + 5.5, index: crate::render::PROCESSOR_GLYPH });
+                    text_width -= 30.;
                 }
-                inspector_label(items, r.x + 10.0, r.y + 16.0, 12.0, ink, title, Align::Left, r.w - if cropped { 40. } else { 20. });
-                inspector_label(items, r.x + 10.0, r.y + 32.0, 10.0, faint, format!("{} · {}", fmt_hms(start), fmt_span(end - start)), Align::Left, r.w - 20.0);
+                if cropped {
+                    ButtonBar::crop_icon(items, r.x + text_width - 4., r.y + (r.h - 13.) / 2.);
+                    text_width -= 20.;
+                }
+                inspector_label(items, r.x + 10.0, r.y + 16.0, 12.0, ink, title, Align::Left, text_width);
+                inspector_label(items, r.x + 10.0, r.y + 32.0, 10.0, faint, format!("{} · {}", fmt_hms(start), fmt_span(end - start)), Align::Left, text_width);
             }
         } else {
             // ---- streams ----
@@ -9585,7 +9611,23 @@ mod tests {
         assert!(cut.pipeline_at(0.).is_empty());
         assert_eq!(cut.pipeline_at(segment.start)[0].0, "test.processor");
         assert!(app.processors.export_setup().1.is_empty());
-        app.open_segment_pipeline();
+        app.cut_tab = 3;
+        app.cut_picks = vec![(0., segment.start, false)];
+        let rows = app.cut_detail_rows();
+        let mut items = Vec::new();
+        app.build_cut_hud(&mut items, app.vp);
+        let icons: Vec<_> = items.iter().filter_map(|item| match item {
+            Item::FrameIcon { x, y, index: crate::render::PROCESSOR_GLYPH } => Some((*x, *y)),
+            _ => None,
+        }).collect();
+        assert_eq!(icons.len(), 1);
+        let (x, y) = icons[0];
+        assert!(contains(rows[1].0, x, y));
+        let before = app.t;
+        app.mouse_down(x + 8., y + 8.);
+        let dialog = app.segment_dialog.as_ref().unwrap();
+        assert_eq!((dialog.start, dialog.end), (segment.start, segment.end));
+        assert_eq!(app.t, before);
         app.key(Key::Tab);
         app.key(Key::Space);
         app.key(Key::Escape);

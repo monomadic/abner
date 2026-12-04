@@ -127,6 +127,8 @@ fn decode_logo() -> Logo {
     }
 }
 
+pub(crate) const PROCESSOR_GLYPH: usize = 17;
+
 // Original Figma card-instance exports, including their intrinsic view boxes.
 const FRAME_ICON_SVGS: [&[u8]; 29] = [
     include_bytes!("../assets/frame-icons/key.svg"), include_bytes!("../assets/frame-icons/i.svg"),
