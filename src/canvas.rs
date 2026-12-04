@@ -10,7 +10,7 @@ pub(crate) struct ButtonBar {
     pub r: RectPx,
 }
 
-pub(crate) enum BarAction { Crop, Mask, Pipeline, SaveCopy, Export }
+pub(crate) enum BarAction { Crop, Mask, Pipeline, SaveCopy, RenderCopy, Export }
 
 enum ButtonStyle {
     Standard,
@@ -400,6 +400,7 @@ impl ButtonBar {
                 Self::button(items, r, label, false, hovered, disabled);
                 return;
             }
+            BarAction::RenderCopy => ("", 0., false),
             BarAction::Crop => ("C", 22., true),
             BarAction::Mask => ("M", 22., true),
             BarAction::Pipeline => ("⌘P", 28., true),
@@ -416,10 +417,10 @@ impl ButtonBar {
         items.push(Item::Shape(button));
         let compact = has_icon && r.w < if matches!(action, BarAction::Pipeline) { 112. } else { 88. };
         let inset = if compact { 0. } else if has_icon { 29. } else { 6. };
-        let bounds = Rect::new(r.x + inset, r.y, if compact { r.w } else { r.w - inset - 4. - cap_width }, r.h);
+        let bounds = if matches!(action, BarAction::RenderCopy) { rect(r) } else { Rect::new(r.x + inset, r.y, if compact { r.w } else { r.w - inset - 4. - cap_width }, r.h) };
         items.push(Item::Label(Text::new(label, bounds).font(1).size(11.5, 14.)
             .color(ink).align(if compact || !has_icon { Align::Center } else { Align::Start }, Align::Center).clip(bounds)));
-        if compact { return; }
+        if compact || key.is_empty() { return; }
 
         static MASK: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/sources-icons/toolbar-mask.svg")));
         static PIPE: LazyLock<[figleaf::Image; 3]> = LazyLock::new(|| [
