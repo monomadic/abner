@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-05 — Export sidebar matches Process
+
+Export Settings and Export Queue use the Process sidebar’s heading alignment, inset charcoal panels, and bottom spacing. The destination fields use light text on dark controls, and the empty queue explains when jobs appear.
+
 ## 2026-12-05 — Reopen a segment crop from the inspector
 
 Clicking a kept segment’s crop icon opens its editor with the saved crop. The editor uses the current frame when it belongs to the segment and otherwise seeks to the segment’s start.

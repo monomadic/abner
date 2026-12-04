@@ -357,6 +357,7 @@ impl Layout {
 
 struct SettingsLayout {
     panel: RectPx,
+    queue: RectPx,
     x: f32,
     width: f32,
     codec: f32,
@@ -368,22 +369,32 @@ struct SettingsLayout {
 
 impl SettingsLayout {
     fn new(l: Layout) -> Self {
-        // Leave room for the queue heading and a job even at minimum window height.
-        let scale = ((l.sidebar.h - 254.) / 282.).clamp(0.58, 1.);
-        let top = l.sidebar.y + 98. + 17. * ((scale - 0.6) / 0.4).clamp(0., 1.);
-        let field_height = (32. * scale).max(24.);
-        let y = |offset: f32| top + offset * scale;
-        let x = l.sidebar.x + 11.;
-        let width = l.sidebar.w - 22.;
+        let top = l.sidebar.y + crate::processor_gui::SOURCE_SUMMARY_H + 44.;
+        let available = l.footer.y - top;
+        // Match the Renders pane at normal heights. Compact the form and its
+        // margins together so one queue row remains reachable in a short window.
+        let compact = ((available - 295.) / 160.).clamp(0., 1.);
+        let bottom_pad = 6. + 14. * compact;
+        let section_gap = 8. + 16. * compact;
+        let min_form = 202. + 48. * compact;
+        let queue_height = (l.footer.y + l.footer.h) * 0.335;
+        let height = (available - bottom_pad - section_gap - queue_height.clamp(110., 268.)).max(min_form);
+        let panel = RectPx { x: l.sidebar.x + 5., y: top, w: l.sidebar.w - 10., h: height };
+        let x = panel.x + 12.;
+        let width = panel.w - 24.;
+        let field_height = 24. + 6. * compact;
+        let button_height = 26. + 6. * compact;
+        let spacing = ((height - 4. * 14. - 2. * 21. - 2. * field_height - button_height) / 6.).min(16.);
+        let codec = top + spacing + 14.;
+        let container = codec + 21. + spacing + 14.;
+        let directory = RectPx { x, y: container + 21. + spacing + 14., w: width, h: field_height };
+        let filename = RectPx { y: directory.y + field_height + spacing + 14., ..directory };
         let button_width = width.min(174.);
-        let export = RectPx { x: x + (width - button_width) / 2., y: y(282.), w: button_width, h: 32. };
-        let panel = RectPx { y: top, h: export.y + 47. - top, ..l.sidebar };
-        Self {
-            panel, x, width, codec: y(38.), container: y(91.),
-            directory: RectPx { x, y: y(148.), w: width, h: field_height },
-            filename: RectPx { x, y: y(211.), w: width, h: field_height },
-            export,
-        }
+        let export = RectPx { x: x + (width - button_width) / 2., y: top + height - spacing - button_height,
+            w: button_width, h: button_height };
+        let queue_y = top + height + section_gap;
+        let queue = RectPx { y: queue_y, h: (l.footer.y - bottom_pad - queue_y).max(0.), ..panel };
+        Self { panel, queue, x, width, codec, container, directory, filename, export }
     }
 }
 
@@ -539,9 +550,7 @@ impl Page {
     }
     pub fn has_jobs(&self) -> bool { self.busy() || self.history.iter().any(Self::busy) }
     fn queue_rect(&self, l: Layout) -> RectPx {
-        let panel = self.settings(l).panel;
-        let y = panel.y + panel.h + 10.;
-        RectPx { y, h: (l.footer.y - y - 6.).max(0.), ..l.sidebar }
+        self.settings(l).queue
     }
     pub fn scroll(&mut self, dy: f32, cursor: (f32,f32), viewport: PageViewport) -> bool {
         let log = self.layout(viewport).log;
@@ -1365,10 +1374,8 @@ impl Page {
         crate::processor_gui::draw_source_summary(items, RectPx { x: l.sidebar.x - SIDEBAR_PAD,
             w: l.sidebar.w + 2. * SIDEBAR_PAD, ..l.sidebar }, source, [info.width, info.height], &name, info.fps, &info.codec);
         let panel = settings.panel;
-        crate::app::sidebar_heading(items, panel.x, panel.y - 21., panel.w, "Export Settings", None);
-        items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(panel.x, panel.y, panel.w, panel.h))
-            .radius(14.).stroke(1., hex_color(0x2e2e2e), figleaf::StrokeAlign::Inside)));
-        surface(items, RectPx { x: settings.x, y: settings.export.y - 11., w: settings.width, h: 1. }, 0x303030, 0.);
+        crate::app::sidebar_heading(items, l.sidebar.x, panel.y - 18., l.sidebar.w, "Export Settings", None);
+        surface(items, panel, 0x0f0f0f, 10.);
         for (title, y) in [("Codec", settings.codec), ("Container", settings.container),
             ("Directory", settings.directory.y), ("Filename", settings.filename.y)] {
             export_label(items, RectPx { x: settings.x, y: y - 14., w: settings.width, h: 12. },
@@ -1378,23 +1385,27 @@ impl Page {
             export_label(items, RectPx { x: settings.x, y: settings.codec, w: settings.width, h: 21. },
                 "Lossless · Loop forever", 10., ink, false, Align::Left);
         }
-        // Figma 547:5962 / 547:5966: light recessed fields with dark type.
-        // The edge is the frame's white @ 62% over the fill, baked opaque.
-        let field_ink = hex_color(0x324738);
-        let field = |items:&mut Vec<Item>,r:RectPx| {
-            items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(r.x,r.y,r.w,r.h)).radius(7.)
-                .fill(hex_color(0x9fa89f)).stroke(1.,hex_color(0xdbdedb),figleaf::StrokeAlign::Inside)
-                .shadow(figleaf::Shadow::inner([0.,0.,0.,0.45],[0.,2.],6.))));
-        };
-        field(items,settings.filename);
-        field(items,settings.directory);
+        for (r, focused) in [(settings.directory, false), (settings.filename, self.filename_edit.is_some())] {
+            items.push(Item::Rect(RectItem { radius: 7., border_w: 1.,
+                border_color: hex_color(if focused { crate::app::SOURCE_RING } else { 0x505050 }),
+                ..RectItem::new(r, hex_color(0x191919)) }));
+        }
         export_label(items,RectPx{x:settings.directory.x+50.,w:settings.directory.w-60.,..settings.directory},
-            &self.directory().map(|p|p.display().to_string()).unwrap_or_default(),11.,field_ink,true,Align::Left);
+            &self.directory().map(|p|p.display().to_string()).unwrap_or_default(),11.,ink,true,Align::Left);
         let queue = self.queue_rect(l);
         let jobs = self.history.len() + usize::from(self.record.is_some());
         let body = crate::app::sidebar_section_body(queue);
         items.push(Item::Rect(RectItem { radius: 14., border_w: 1., border_color: hex_color(0x2e2e2e),
-            ..RectItem::new(body, hex_color(0x000000)) }));
+            ..RectItem::new(body, hex_color(0x121212)) }));
+        surface(items, RectPx { x: l.sidebar.x - SIDEBAR_PAD, y: queue.y - 1.,
+            w: l.sidebar.w + 2. * SIDEBAR_PAD, h: 1. }, 0x242424, 0.);
+        if jobs == 0 {
+            items.push(Item::Clip(Some(body)));
+            items.push(Item::Text(crate::render::TextItem { regular: true, wrap: Some(body.w - 32.),
+                ..crate::render::TextItem::new(body.x + 16., body.y + 20., 11., crate::app::WORKSPACE_DIM,
+                    "Exports appear here when you start a job.") }));
+            items.push(Item::Clip(None));
+        }
         crate::app::sidebar_heading_reserving(items, queue.x, queue.y + crate::app::SECTION_HEAD_H / 2., queue.w, "Export Queue", Some(jobs),
             if jobs > 0 { crate::app::SIDEBAR_CLEAR_RESERVE } else { 0. });
     }
@@ -1498,7 +1509,6 @@ impl Page {
         }
         use crate::render::{TextItem, VAlign};
         let l = self.layout(viewport);
-        let field_ink = hex_color(0x324738);
         let ink = hex_color(0xf4f3ed);
         let dim = hex_color(0xc6c8c0);
         surface(items,l.transport,0x000000,0.);
@@ -1574,7 +1584,7 @@ impl Page {
                 Action::EditFilename=>{
                     let value=self.filename_edit.clone().unwrap_or_else(||self.destination_name());
                     items.push(Item::Text(TextItem{regular:true,valign:VAlign::Middle,max_width:Some(r.w-24.),
-                        ..TextItem::new(r.x+12.,r.y+r.h/2.,11.,field_ink,value)}));
+                        ..TextItem::new(r.x+12.,r.y+r.h/2.,11.,ink,value)}));
                     if self.filename_edit.is_some() && let Some(Item::Text(text)) = items.last_mut() { self.filename_cursor.show(text); }
                 }
                 Action::ClearQueue => crate::app::draw_sidebar_clear(items, r, hovered, enabled),
