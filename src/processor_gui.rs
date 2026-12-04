@@ -2759,7 +2759,7 @@ impl Panel {
         footer_button(vp, None, 132.)
     }
     pub(crate) fn segment_button(vp: (f32, f32)) -> RectPx {
-        footer_button(vp, Some(Self::render_button(vp)), 132.)
+        footer_button(vp, Some(Self::render_button(vp)), 144.)
     }
     /// Top of the processor list below the source summary and chain heading.
     fn group_top(&self, vp: (f32, f32)) -> f32 {

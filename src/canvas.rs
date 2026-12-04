@@ -12,6 +12,8 @@ pub(crate) struct ButtonBar {
 
 pub(crate) enum BarAction { Crop, Mask, Pipeline, SaveCopy, RenderCopy, Preview, Export }
 
+pub(crate) enum CapStyle { Canvas, Footer, Join, Delete }
+
 enum ButtonStyle {
     Standard,
     Primary,
@@ -442,28 +444,45 @@ impl ButtonBar {
         }
         let x = r.x + r.w - 4. - cap_width;
         let y = r.y + (r.h - 22.) / 2.;
-        Self::shortcut_cap(items, x, y, cap_width, key, ink);
+        Self::shortcut_cap(items, x, y, cap_width, key, CapStyle::Canvas, ink);
     }
 
-    pub(crate) fn shortcut_cap(items: &mut Vec<Item>, x: f32, y: f32, cap_width: f32, key: &str, ink: [f32; 4]) {
-        use figleaf::{LinearGradient, StrokeAlign, Text, paint::Align};
-        let gradient = |top, bottom| LinearGradient::between([0., 0.], [0.6, 1.])
-            .stop(0., hex_color(top)).stop(1., hex_color(bottom));
-        items.push(Item::Shape(Shape::rect(Rect::new(x, y, cap_width, 22.)).radius(6.)
-            .gradient(gradient(0x343638, 0x111213)).stroke(1., hex_color(0xa8a8a8), StrokeAlign::Inside)
-            .shadow(Shadow::drop([0., 0., 0., 0.65], [0., 1.], 1.5))));
-        let face = Rect::new(x + 2., y + 1., cap_width - 4., 17.);
-        items.push(Item::Shape(Shape::rect(face).radius(3.).gradient(gradient(0x2c2b2b, 0x46494b))
-            .stroke(0.7, hex_color(0x666665), StrokeAlign::Inside)));
+    pub(crate) fn shortcut_cap(items: &mut Vec<Item>, x: f32, y: f32, width: f32, key: &str, style: CapStyle, ink: [f32; 4]) {
+        use figleaf::{LinearGradient, Shadow, StrokeAlign, Text, paint::Align};
+        let footer = !matches!(style, CapStyle::Canvas);
+        let delete = matches!(style, CapStyle::Delete);
+        let opacity = ink[3];
+        let gradient = |top, bottom, start, end| LinearGradient::between([0., 0.], [0.6, 1.])
+            .stop(start, hex_color(top)).stop(end, hex_color(bottom));
+        let (rim, radius) = match style {
+            CapStyle::Delete => (0x854ae4, 5.),
+            CapStyle::Join => (0xffffff, 6.),
+            _ if footer && width >= 30. => (0xa8a8a8, 7.),
+            _ => (0xa8a8a8, 6.),
+        };
+        let outer = Shape::rect(Rect::new(x, y, width, 22.)).radius(radius)
+            .gradient(if delete { gradient(0x4c4c4c, 0x1c1c1c, 0.167, 1.) }
+                else { gradient(0x343638, 0x111213, 0.062, 0.938) })
+            .stroke(1., hex_color(rim), StrokeAlign::Inside)
+            .shadow(Shadow::drop([0., 0., 0., 0.8], [0., 1.], 1.))
+            .shadow(Shadow::drop([0., 0., 0., 0.5], [0., 1.], 2.));
+        items.push(Item::Shape(outer.opacity(opacity)));
+        let face = Rect::new(x + 2., y + 1., width - 4., 17.);
+        items.push(Item::Shape(Shape::rect(face).radius(if radius == 7. || delete { 4. } else { 3. })
+            .gradient(gradient(if delete { 0x232323 } else { 0x2c2b2b }, 0x46494b, 0.183, 0.961))
+            .stroke(0.7, hex_color(0x666665), StrokeAlign::Inside)
+            .shadow(Shadow::inner([1., 1., 1., 0.16], [0., 1.], 0.))
+            .shadow(Shadow::inner([0., 0., 0., 0.32], [0., -1.], 2.)).opacity(opacity)));
         // Return uses the ↵ outline so the cap also works in faces lacking U+21B5.
         if key == "↵" {
             static RETURN: std::sync::LazyLock<figleaf::Image> = std::sync::LazyLock::new(||
                 crate::render::toolbar_icon_image(include_bytes!("../assets/frame-icons/footer-return.svg")));
-            let glyph = Rect::new(x + (cap_width - 13.) / 2., y + 3.5, 13., 12.);
+            let glyph = Rect::new(x + (width - 13.) / 2., y + 3.5, 13., 12.);
             items.push(Item::Shape(Shape::rect(glyph).paint(figleaf::Paint::Image(figleaf::ImagePaint::new(RETURN.clone())))));
             return;
         }
-        items.push(Item::Label(Text::new(key, face).font(1).size(12., 14.).color(ink)
+        items.push(Item::Label(Text::new(key, face).font(if delete { 0 } else if footer { 6 } else { 1 })
+            .size(if delete { 10. } else { 12. }, 13.).color(ink)
             .align(Align::Center, Align::Center)));
     }
 

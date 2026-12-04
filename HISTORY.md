@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-05 — Figleaf footer buttons
+
+The workspace footers use the Bottom Bar component’s outlined 28-point buttons, SF Pro labels and raised shortcut caps. Timeline uses the design’s Split and Join vectors, drive and sparkles glyphs, and purple destructive action. The action widths contract at the minimum window size.
+
 ## 2026-12-05 — Whole processor descriptions in the Render Pipeline dialog
 
 The dialog's description wraps instead of ending in an ellipsis on one line, and the heading grows by the lines it needs, down to a floor that keeps the settings their room (a longer text ends in an ellipsis there). Layout cannot measure text, so the runner asks the renderer for the wrapped height before the frame is laid out (`Panel::description_query`, `Gpu::wrapped_height`), once per processor and width.
