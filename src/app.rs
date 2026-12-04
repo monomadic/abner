@@ -4567,7 +4567,7 @@ impl App {
             ));
         }
         if self.cut_mode {
-            out.push(Control::new(bar.trailing(88.), "Render", false, Action::CopySource));
+            out.push(Control::new(bar.trailing_shortcut(88.), "Render", false, Action::CopySource));
             let (crop, pipeline) = if bar.content().w >= 312. { (92., 120.) } else { (42., 58.) };
             let x = bar.content().x;
             out.push(Control::new(bar.shortcut(x, crop), "Crop", false, Action::LaunchEditor(true)));
@@ -7279,7 +7279,7 @@ impl App {
         // ---- Figma timeline header ----
         let controls = self.controls();
         for control in controls.iter().filter(|c|matches!(c.action,Action::LaunchEditor(_) | Action::OpenPipeline | Action::CopySource)) {
-            let style = match control.action { Action::CopySource => BarAction::SaveCopy, Action::OpenPipeline => BarAction::Pipeline, _ => BarAction::Crop };
+            let style = match control.action { Action::CopySource => BarAction::RenderCopy, Action::OpenPipeline => BarAction::Pipeline, _ => BarAction::Crop };
             ButtonBar::action(items, control.r, style, &control.label,
                 self.cursor_inside && contains(control.r,self.cursor.0,self.cursor.1), self.control_dead(&control.action));
         }
@@ -11138,8 +11138,8 @@ mod tests {
                 let content = bar.content();
                 assert_eq!(copy.label, if cut_mode { "Render" } else { "Render Copy" });
                 assert!(copy.r.x >= content.x && copy.r.x + copy.r.w <= content.x + content.w);
-                if cut_mode { assert_eq!(copy.r.y, content.y); }
-                else { let expected = bar.trailing_shortcut(92.); assert_eq!((copy.r.y, copy.r.h), (expected.y, expected.h)); }
+                let expected = bar.trailing_shortcut(if cut_mode { 88. } else { 92. });
+                assert_eq!((copy.r.x, copy.r.y, copy.r.w, copy.r.h), (expected.x, expected.y, expected.w, expected.h));
                 assert!(controls.iter().filter(|c| c.r.y >= bar.r.y && c.r.y < bar.r.y + bar.r.h).all(|c|
                     matches!(c.action, Action::CopySource) || c.r.x + c.r.w <= copy.r.x));
                 let mut items = Vec::new();

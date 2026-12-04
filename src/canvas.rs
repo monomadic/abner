@@ -10,7 +10,7 @@ pub(crate) struct ButtonBar {
     pub r: RectPx,
 }
 
-pub(crate) enum BarAction { Crop, Mask, Pipeline, SaveCopy, RenderCopy, Export }
+pub(crate) enum BarAction { Crop, Mask, Pipeline, RenderCopy, Export }
 
 enum ButtonStyle {
     Standard,
@@ -396,10 +396,6 @@ impl ButtonBar {
         use crate::render::toolbar_icon_image;
 
         let (key, cap_width, has_icon) = match action {
-            BarAction::SaveCopy => {
-                Self::button(items, r, label, false, hovered, disabled);
-                return;
-            }
             BarAction::RenderCopy => ("", 0., false),
             BarAction::Crop => ("C", 22., true),
             BarAction::Mask => ("M", 22., true),
