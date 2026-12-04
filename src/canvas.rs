@@ -9,7 +9,7 @@ pub(crate) struct ButtonBar {
     pub r: RectPx,
 }
 
-pub(crate) enum BarAction { Crop, Mask, SaveCopy, Neutral, Selected, Primary }
+pub(crate) enum BarAction { Crop, Mask, Pipeline, SaveCopy, Neutral, Selected, Primary }
 
 enum ButtonStyle {
     Standard,
@@ -250,9 +250,9 @@ pub(crate) fn zoomed(base: RectPx, zoom: f32, center: (f32, f32)) -> RectPx {
     }
 }
 impl ButtonBar {
-    pub const HEIGHT: f32 = 30.0;
+    pub const HEIGHT: f32 = 40.0;
     pub const PADDING_X: f32 = 12.0;
-    pub const PADDING_Y: f32 = 4.0;
+    pub const PADDING_Y: f32 = 8.0;
     pub const GAP: f32 = 4.0;
     pub const GROUP_GAP: f32 = 8.0;
 
@@ -294,15 +294,7 @@ impl ButtonBar {
             BarPosition::Above => Canvas::TOP_CORNERS,
             BarPosition::Below => Canvas::BOTTOM_CORNERS,
         };
-        let r = self.r;
-        use figleaf::{Rect, Shadow, Shape};
-        let frame = Shape::rect(Rect::new(r.x, r.y, r.w, r.h)).radii(radii);
-        items.push(Item::Shape(frame.clone().fill(hex_color(0x3b3b3a))));
-        items.push(Item::Shape(frame.shadow(Shadow::inner(
-            [0.0, 0.0, 0.0, 0.29],
-            [0.0, 2.0],
-            2.9,
-        ))));
+        items.push(Item::Shape(Shape::rect(rect(self.r)).radii(radii).fill(hex_color(0x3c3837))));
     }
 
     pub fn button(
@@ -330,35 +322,69 @@ impl ButtonBar {
             .paint(figleaf::Paint::Image(figleaf::ImagePaint::new(Self::crop_image().clone())))));
     }
 
-    /// The Sources bar uses a 14×13 Figma icon and an SF Pro Medium label.
+    /// Shortcut buttons are taller than the neighboring plain actions.
+    pub fn shortcut(&self, x: f32, width: f32) -> RectPx {
+        RectPx { x, y: self.r.y + (self.r.h - 30.) / 2., w: width, h: 30. }
+    }
+
     pub fn action(items: &mut Vec<Item>, r: RectPx, action: BarAction, label: &str,
-                         hovered: bool, disabled: bool) {
-        use figleaf::{ImagePaint, Paint, Text, paint::Align};
+                  hovered: bool, disabled: bool) {
+        use figleaf::{ImagePaint, LinearGradient, Paint, StrokeAlign, Text, paint::Align};
         use std::sync::LazyLock;
         use crate::render::toolbar_icon_image;
 
-        static MASK: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/sources-icons/mask.svg")));
-        static COPY: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/sources-icons/save-copy.svg")));
-        let (image, normal, hover) = match action {
-            BarAction::Crop => (Some(Self::crop_image()), 0x535151, 0x636363),
-            BarAction::Mask => (Some(&*MASK), 0x535151, 0x636363),
-            BarAction::SaveCopy => (Some(&*COPY), 0x005cff, 0x2878ff),
-            BarAction::Primary => (None, 0x005cff, 0x2878ff),
-            BarAction::Selected => (None, 0x302d2b, 0x403d3b),
-            BarAction::Neutral => (None, 0x535151, 0x636363),
+        let pipeline = matches!(action, BarAction::Pipeline);
+        if !matches!(action, BarAction::Crop | BarAction::Mask | BarAction::Pipeline) {
+            Self::paint_button(items, r, label, matches!(action, BarAction::Selected), hovered, disabled,
+                if matches!(action, BarAction::Primary) { ButtonStyle::Primary }
+                else if matches!(action, BarAction::SaveCopy) { ButtonStyle::Standard }
+                else { ButtonStyle::Compact { primary: false } });
+            return;
+        }
+        let ink = hex_color(if disabled { 0x888482 } else { 0xf4f3ed });
+        let button = Shape::rect(rect(r)).radius(8.)
+            .fill(hex_color(if hovered && !disabled { 0x504b49 } else { 0x3c3837 }))
+            .stroke(1., hex_color(0x6e6c69), StrokeAlign::Inside)
+            .shadow(Shadow::drop([0., 0., 0., 0.39], [0., 1.], 1.5));
+        items.push(Item::Shape(button));
+        let cap_width = if pipeline { 28. } else { 22. };
+        let compact = r.w < if pipeline { 112. } else { 88. };
+        let label_x = if compact { r.x } else { r.x + 29. };
+        let bounds = Rect::new(label_x, r.y, if compact { r.w } else { r.w - 33. - cap_width }, r.h);
+        items.push(Item::Label(Text::new(label, bounds).font(1).size(11.5, 14.)
+            .color(ink).align(if compact { Align::Center } else { Align::Start }, Align::Center).clip(bounds)));
+        if compact { return; }
+
+        static MASK: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/sources-icons/toolbar-mask.svg")));
+        static PIPE: LazyLock<[figleaf::Image; 3]> = LazyLock::new(|| [
+            toolbar_icon_image(include_bytes!("../assets/sources-icons/pipeline-outline.svg")),
+            toolbar_icon_image(include_bytes!("../assets/sources-icons/pipeline-right.svg")),
+            toolbar_icon_image(include_bytes!("../assets/sources-icons/pipeline-left.svg")),
+        ]);
+        let mut icon = |image: &figleaf::Image, dx, dy, w, h| {
+            let glyph = Rect::new(r.x + 17.5 + dx - w / 2., r.y + r.h / 2. + dy - h / 2., w, h);
+            items.push(Item::Shape(Shape::rect(glyph).paint(Paint::Image(ImagePaint::new(image.clone())))));
         };
-        let fill = if disabled { 0x393939 } else if hovered { hover } else { normal };
-        items.push(Item::Shape(Shape::rect(rect(r)).radius(4.).fill(hex_color(fill))));
-        let (bounds, align) = if let Some(icon) = image {
-            let glyph = Rect::new(r.x + 10., r.y + (r.h - 13.) / 2., 14., 13.);
-            items.push(Item::Shape(Shape::rect(glyph).paint(Paint::Image(ImagePaint::new(icon.clone())))));
-            (Rect::new(r.x + 28., r.y, (r.w - 30.).max(1.), r.h), Align::Start)
+        if pipeline {
+            icon(&PIPE[0], -0.2, -0.22, 17.405, 13.531);
+            icon(&PIPE[1], 4.99, -0.21, 6.507, 7.627);
+            icon(&PIPE[2], -4.39, -0.21, 9.026, 13.522);
         } else {
-            (rect(r), Align::Center)
-        };
-        items.push(Item::Label(Text::new(label, bounds).font(1).size(12., 16.)
-            .color(hex_color(if disabled { 0x858587 } else { 0xe6e6e6 }))
-            .align(align, Align::Center).clip(bounds)));
+            icon(&MASK, 0., 0., 11., 11.);
+        }
+        let x = r.x + r.w - 4. - cap_width;
+        let y = r.y + (r.h - 22.) / 2.;
+        let gradient = |top, bottom| LinearGradient::between([0., 0.], [0.6, 1.])
+            .stop(0., hex_color(top)).stop(1., hex_color(bottom));
+        items.push(Item::Shape(Shape::rect(Rect::new(x, y, cap_width, 22.)).radius(6.)
+            .gradient(gradient(0x343638, 0x111213)).stroke(1., hex_color(0xa8a8a8), StrokeAlign::Inside)
+            .shadow(Shadow::drop([0., 0., 0., 0.65], [0., 1.], 1.5))));
+        let face = Rect::new(x + 2., y + 1., cap_width - 4., 17.);
+        items.push(Item::Shape(Shape::rect(face).radius(3.).gradient(gradient(0x2c2b2b, 0x46494b))
+            .stroke(0.7, hex_color(0x666665), StrokeAlign::Inside)));
+        let key = match action { BarAction::Crop => "C", BarAction::Mask => "M", _ => "⌘P" };
+        items.push(Item::Label(Text::new(key, face).font(1).size(12., 14.).color(ink)
+            .align(Align::Center, Align::Center)));
     }
 
     /// Center labels in controls that share a narrow bar.
@@ -388,7 +414,7 @@ impl ButtonBar {
         } else if hovered {
             0x5b5959
         } else {
-            0x514f4f
+            0x4c4847
         });
         // Follow figleaf's abner_button_bar example through the host's ordered
         // figleaf canvas, including CoreText labels (not the legacy quad atlas).
@@ -397,7 +423,7 @@ impl ButtonBar {
             .fill(fill)
             .stroke(
                 if primary { 0.0 } else { 1.0 },
-                hex_color(if selected { 0x211f1e } else { 0x383636 }),
+                hex_color(if selected { 0x211f1e } else { 0x605f5e }),
                 StrokeAlign::Inside,
             );
         items.push(Item::Shape(if selected {

@@ -60,6 +60,7 @@ pub enum Key {
     /// ⌘W: close the focused clip.
     Close,
     DuplicateSources,
+    OpenPipeline,
     OpenFiles,
     /// ⌘ plus a digit: on the launch window, open that recent file; with
     /// clips up it is the bare digit (pick that clip), as it always was.
@@ -2829,6 +2830,10 @@ impl App {
             if !self.cut_mode { self.select((self.active + 1) % self.videos.len()); }
             return;
         }
+        if k == Key::OpenPipeline && !self.mask_mode && !self.processors.open && !self.export_page.open {
+            self.activate(Action::OpenPipeline);
+            return;
+        }
         if !self.cut_mode {
             k = match k { Key::PreviousKeyframe => Key::Left, Key::NextKeyframe => Key::Right, k => k };
         }
@@ -2890,7 +2895,7 @@ impl App {
                 }
             }
             Key::Backspace => self.speed = 1.0,
-            Key::Up | Key::Down | Key::Close | Key::ActualSize | Key::CmdDigit(_) | Key::Undo | Key::Redo | Key::Render | Key::SaveProject | Key::PreviousKeyframe | Key::NextKeyframe | Key::KeyframeBack | Key::KeyframeForward | Key::ClipStart | Key::ClipEnd | Key::NextClip | Key::SelectAll | Key::DuplicateSources | Key::OpenFiles | Key::PrevMode | Key::NextMode | Key::Cmd(_) => {} // handled above
+            Key::OpenPipeline | Key::Up | Key::Down | Key::Close | Key::ActualSize | Key::CmdDigit(_) | Key::Undo | Key::Redo | Key::Render | Key::SaveProject | Key::PreviousKeyframe | Key::NextKeyframe | Key::KeyframeBack | Key::KeyframeForward | Key::ClipStart | Key::ClipEnd | Key::NextClip | Key::SelectAll | Key::DuplicateSources | Key::OpenFiles | Key::PrevMode | Key::NextMode | Key::Cmd(_) => {} // handled above
             Key::Char('V') => self.mode = self.mode.cycle(-1),
             Key::Char(c @ '1'..='9') => {
                 let idx = c as usize - '1' as usize;
@@ -4571,23 +4576,37 @@ impl App {
         }
         if self.cut_mode {
             out.push(Control::new(bar.trailing(88.), "Render", false, Action::CopySource));
-            out.push(Control::new(bar.control(bar.content().x,92.),"Crop",false,Action::LaunchEditor(true)));
-            out.push(Control::new(bar.control(bar.content().x + 96., 72.), "Pipeline", false, Action::SegmentPipeline));
+            let (crop, pipeline) = if bar.content().w >= 312. { (92., 120.) } else { (42., 58.) };
+            let x = bar.content().x;
+            out.push(Control::new(bar.shortcut(x, crop), "Crop", false, Action::LaunchEditor(true)));
+            out.push(Control::new(bar.shortcut(x + crop + ButtonBar::GAP, pipeline), "Pipeline", false, Action::OpenPipeline));
             self.cut_controls(&mut out);
             return out;
         }
         if !self.mask_mode {
-            let action = |x, w| bar.control(x, w);
-            let x = bar.r.x + 12.;
-            out.push(Control::new(action(x, 67.), "Crop", false, Action::LaunchEditor(true)));
-            out.push(Control::new(action(x + 71., 69.), "Mask", false, Action::LaunchEditor(false)));
-            out.push(Control::new(action(bar.r.x + bar.r.w - 111., 99.), "Save Copy", false, Action::CopySource));
-            out.extend(self.view_buttons(l.surface));
-            if matches!(self.mode, Mode::Delta | Mode::Checker | Mode::Blend) {
-                for (i, (label, up)) in [("−", false), ("+", true)].into_iter().enumerate() {
-                    out.push(Control::new(action(x + 152. + 28. * i as f32, 24.), label, false, Action::Param(up)));
+            let content = bar.content();
+            let params = matches!(self.mode, Mode::Delta | Mode::Checker | Mode::Blend);
+            let compact = content.w < 488. + if params { 56. } else { 0. };
+            let mut x = content.x;
+            for (label, width, compact_width, action) in [
+                ("Mask", 92., 42., Action::LaunchEditor(false)),
+                ("Crop", 92., 42., Action::LaunchEditor(true)),
+                ("Pipeline", 120., 58., Action::OpenPipeline),
+            ] {
+                let w = if compact { compact_width } else { width };
+                out.push(Control::new(bar.shortcut(x, w), label, false, action));
+                x += w + ButtonBar::GAP;
+            }
+            if params {
+                for (label, up) in [("−", false), ("+", true)] {
+                    out.push(Control::new(bar.control(x, 24.), label, false, Action::Param(up)));
+                    x += 24. + ButtonBar::GAP;
                 }
             }
+            let short_copy = content.x + content.w - x < 160.;
+            let (label, width) = if short_copy { ("Copy", 52.) } else { ("Copy As New Source", 160.) };
+            out.push(Control::new(bar.trailing(width), label, false, Action::CopySource));
+            out.extend(self.view_buttons(l.surface));
             return out;
         }
         let apply=bar.trailing(76.);
@@ -4767,7 +4786,8 @@ impl App {
             Action::Brush(up) => self.resize_brush(if up { 1.25 } else { 0.8 }),
             Action::Save => self.save_mask(),
             Action::Export => self.export(),
-            Action::SegmentPipeline => self.open_segment_pipeline(),
+            Action::OpenPipeline if self.cut_mode => self.open_segment_pipeline(),
+            Action::OpenPipeline => self.select_workspace_mode(WorkspacePage::Process),
             Action::Param(up) => self.adjust_param(up),
         }
     }
@@ -5080,6 +5100,7 @@ impl App {
                     Action::LaunchEditor(true) => Some(BarAction::Crop),
                     Action::LaunchEditor(false) => Some(BarAction::Mask),
                     Action::CopySource => Some(BarAction::SaveCopy),
+                    Action::OpenPipeline => Some(BarAction::Pipeline),
                     _ => None,
                 };
                 if let Some(action) = action {
@@ -5119,7 +5140,7 @@ impl App {
             };
             if !parameter.is_empty() {
                 let bar = l.surface.button_bar.unwrap();
-                ui_label(items, bar.r.x + 226., bar.r.y + 15., 11., WORKSPACE_DIM, parameter, Align::Left, 90.);
+                ui_label(items, bar.content().x + 376., bar.r.y + bar.r.h / 2., 11., WORKSPACE_DIM, parameter, Align::Left, 90.);
             }
         }
 
@@ -7342,8 +7363,8 @@ impl App {
 
         // ---- Figma timeline header ----
         let controls = self.controls();
-        for control in controls.iter().filter(|c|matches!(c.action,Action::LaunchEditor(_) | Action::SegmentPipeline | Action::CopySource)) {
-            let style = match control.action { Action::CopySource => BarAction::SaveCopy, Action::SegmentPipeline => BarAction::Neutral, _ => BarAction::Crop };
+        for control in controls.iter().filter(|c|matches!(c.action,Action::LaunchEditor(_) | Action::OpenPipeline | Action::CopySource)) {
+            let style = match control.action { Action::CopySource => BarAction::SaveCopy, Action::OpenPipeline => BarAction::Pipeline, _ => BarAction::Crop };
             ButtonBar::action(items, control.r, style, &control.label,
                 self.cursor_inside && contains(control.r,self.cursor.0,self.cursor.1), self.control_dead(&control.action));
         }
@@ -8651,7 +8672,7 @@ impl DetectionReview {
     }
 }
 #[derive(Clone, Copy)]
-enum Action { SegmentPipeline, LaunchEditor(bool), ResetEdit, ApplyEdit, CancelEdit, DetectRun, DetectDiscard, DetectAccept, DetectOffset(i8), DetectWhere(bool), DetectRange(u8), DetectRetry(u8), LeaveDiscard, LeaveKeep, LeaveApply, Erase(bool), MaskView(u8), BrushPreset(u16), InvertMask, ClearMask, Fullscreen, CopySource, ToggleSources, ToggleInspector, ToggleDetail, Tool(WorkspacePage), View(Mode), Autodetect, DetectionArea, UndoMask, RedoMask, Brush(bool), Save, Export, Param(bool), Cut(CutAction) }
+enum Action { OpenPipeline, LaunchEditor(bool), ResetEdit, ApplyEdit, CancelEdit, DetectRun, DetectDiscard, DetectAccept, DetectOffset(i8), DetectWhere(bool), DetectRange(u8), DetectRetry(u8), LeaveDiscard, LeaveKeep, LeaveApply, Erase(bool), MaskView(u8), BrushPreset(u16), InvertMask, ClearMask, Fullscreen, CopySource, ToggleSources, ToggleInspector, ToggleDetail, Tool(WorkspacePage), View(Mode), Autodetect, DetectionArea, UndoMask, RedoMask, Brush(bool), Save, Export, Param(bool), Cut(CutAction) }
 #[derive(Clone, Copy, PartialEq)]
 enum CutAction { TogglePosters, FrameChanges(bool), TimeDisplay(bool),
     // Set in / out: no key or button reaches these while the feature is disabled.
@@ -9634,7 +9655,7 @@ mod tests {
         app.cut.as_mut().unwrap().split(2.);
         let segment = app.cut.as_ref().unwrap().segments().pop().unwrap();
         app.cut_picks = vec![(segment.start, segment.end, false)];
-        let button = app.controls().into_iter().find(|c| matches!(c.action, Action::SegmentPipeline)).unwrap().r;
+        let button = app.controls().into_iter().find(|c| matches!(c.action, Action::OpenPipeline)).unwrap().r;
         app.mouse_down(button.x + 5., button.y + 5.);
         assert!(app.segment_dialog.is_some() && app.cut_mode && !app.processors.open);
         app.key(Key::Tab);
@@ -10928,9 +10949,9 @@ mod tests {
             ] {
                 assert_eq!(picture.y, HEADER_H);
                 assert_eq!((bar.r.x, bar.r.y, bar.r.w, bar.r.h),
-                    (picture.x, picture.y + picture.h, picture.w, 30.));
+                    (picture.x, picture.y + picture.h, picture.w, 40.));
                 let button = bar.trailing(60.);
-                assert_eq!((button.y, button.h), (bar.r.y + 4., 22.));
+                assert_eq!((button.y, button.h), (bar.r.y + 8., 24.));
             }
         }
     }
@@ -11154,22 +11175,39 @@ mod tests {
                 let copy = controls.iter().find(|c| matches!(c.action, Action::CopySource)).unwrap();
                 let bar = app.workspace().surface.button_bar.unwrap();
                 let content = bar.content();
-                assert_eq!(copy.label, if cut_mode { "Render" } else { "Save Copy" });
+                assert_eq!(copy.label, if cut_mode { "Render" } else { "Copy As New Source" });
                 assert!(copy.r.x >= content.x && copy.r.x + copy.r.w <= content.x + content.w);
-                assert_eq!(copy.r.y, if cut_mode { content.y } else { bar.r.y + 4. });
-                assert!(controls.iter().filter(|c| c.r.y == copy.r.y).all(|c|
+                assert_eq!(copy.r.y, content.y);
+                assert!(controls.iter().filter(|c| c.r.y >= bar.r.y && c.r.y < bar.r.y + bar.r.h).all(|c|
                     matches!(c.action, Action::CopySource) || c.r.x + c.r.w <= copy.r.x));
                 let mut items = Vec::new();
                 if cut_mode { app.build_cut_hud(&mut items, vp); }
                 else { app.build_hud(&mut items, vp); }
                 assert!(items.iter().any(|i| matches!(i, Item::Label(t) if t.string == copy.label)));
                 if !cut_mode {
-                    for label in ["Crop", "Mask"] {
+                    for label in ["Mask", "M", "Crop", "C", "Pipeline", "⌘P"] {
                         assert!(items.iter().any(|i| matches!(i, Item::Label(t) if t.string == label)));
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn compact_source_bar_keeps_all_actions_reachable() {
+        let Some(clip) = test_clip() else { return };
+        let mut app = mk_app(&clip, 2);
+        app.vp = (720., 480.);
+        app.set_sources_width(324.);
+        app.mode = Mode::Blend;
+        let bar = app.workspace().surface.button_bar.unwrap();
+        let controls = app.controls();
+        let mut buttons: Vec<_> = controls.iter().filter(|c| c.r.y >= bar.r.y && c.r.y < bar.r.y + bar.r.h).collect();
+        buttons.sort_by(|a, b| a.r.x.total_cmp(&b.r.x));
+        assert_eq!(buttons.len(), 6);
+        assert!(buttons.windows(2).all(|pair| pair[0].r.x + pair[0].r.w <= pair[1].r.x));
+        app.key(Key::OpenPipeline);
+        assert_eq!(app.workspace_mode(), WorkspacePage::Process);
     }
 
     #[test]

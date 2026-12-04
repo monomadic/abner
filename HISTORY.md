@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-05 — Canvas button bars
+
+Sources and Timeline show shortcut keycaps on the warm charcoal bar below the picture. Pipeline (⌘P) opens Process for the source or the segment pipeline on Timeline. Narrow bars use shorter controls to keep the actions reachable. Process and Export share the new bar dimensions and surface.
+
 ## 2026-12-05 — Export sidebar matches Process
 
 Export Settings and Export Queue use the Process sidebar’s heading alignment, inset charcoal panels, and bottom spacing. The destination fields use light text on dark controls, and the empty queue explains when jobs appear.

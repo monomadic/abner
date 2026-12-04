@@ -1054,6 +1054,8 @@ impl ApplicationHandler for Runner {
                     {
                         s.chars().next().and_then(|c| self.app.bound_cmd(c))
                     }
+                    WinitKey::Character(s) if command && !control && !self.mods.alt_key() && !self.mods.shift_key()
+                        && s.eq_ignore_ascii_case("p") => Some(Key::OpenPipeline),
                     WinitKey::Character(s) if self.mods.super_key() && s.eq_ignore_ascii_case("d") => Some(Key::DuplicateSources),
                     WinitKey::Character(s) if self.mods.super_key() && s.eq_ignore_ascii_case("o") => Some(Key::OpenFiles),
                     // ⌘W closes the focused clip, like a document window.
