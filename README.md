@@ -385,8 +385,9 @@ to reorder them. Each processor retains its own settings when focus moves.
 The viewer shares the app’s pan and zoom. Its transport offers previous rendered
 frame, frame back, play/pause, frame forward and next rendered frame. Click or drag
 the timeline to seek; Space plays/pauses, ← / → step, `[` / `]` change source, and
-`+` duplicates the focused source. **Source | Rendered** or Tab compares the result
-at the same view. **Render frame** (R) processes through the focused processor;
+`+` duplicates the focused source. The selector above the picture offers Single, Wipe, Blend, Checker,
+Difference and Side by side when a render covers the playhead. Tab swaps the source
+and rendered images at the current zoom. Clicking Single again also flips the image. **Render frame** (R) processes through the focused processor;
 preview length offers one frame, five frames, one second or five seconds.
 **Render segment** starts at the kept segment’s beginning and stops at its end or
 the preview cache budget. The progress panel reports decoding and processor work.

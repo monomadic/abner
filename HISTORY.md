@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-05 — Process preview comparisons
+
+Sources and Process share the six-mode selector above the picture, starting with Single. On Process, Tab swaps the source and rendered frames in the current comparison. With no render at the playhead, the viewer shows the source and dims the selector.
+
 ## 2026-12-05 — Canvas view selector and shortcut caps
 
 The Sources canvas uses a compact eight-segment selector with a blue active view. Crop and Mask open the focused source’s editors. Process shows the Tab shortcut on its Source and Rendered controls, and Export shows ⌘E on its canvas action.

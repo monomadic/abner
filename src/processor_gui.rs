@@ -4,9 +4,9 @@ mod picker;
 mod preview_disk;
 mod source_indicator;
 pub(crate) use source_indicator::draw_source_summary;
-use crate::app::PageViewport;
+use crate::app::{Mode, PageViewport};
 use picker::Picker;
-use crate::canvas::{BarAction, BarPosition, CanvasVideo, Canvas, ButtonBar, PreviewButton, PreviewTransport, TimelineAttachment};
+use crate::canvas::{ BarPosition, CanvasVideo, Canvas, ButtonBar, PreviewButton, PreviewTransport, TimelineAttachment};
 use abner_processor_api::{VideoFrame, FramePixels, PixelFormat};
 use crate::{
     app::{
@@ -1440,6 +1440,7 @@ pub struct Panel {
     /// The stage and phase last logged, so a phase is logged once.
     log_phase: (String, String),
     show_rendered: bool,
+    comparison: Mode,
     /// `--processor-render`: a Render press waiting for the first tick.
     render_queued: bool,
     render_elapsed: Duration,
@@ -1555,6 +1556,7 @@ impl Default for Panel {
             settings_hidden: false,
             log_phase: Default::default(),
             show_rendered: true,
+            comparison: Mode::Overlay,
             render_queued: false,
             render_elapsed: Duration::ZERO,
             preview_count: 0,
@@ -2881,25 +2883,10 @@ impl Panel {
         if top <= v.y { return v; }
         RectPx { y: top, h: v.h - (top - v.y), ..v }
     }
-    /// The Source | Rendered switch at the right end of the bar under the
-    /// picture, level with the format summary. Tab flips the same flag; the zoom is shared, so both sides
-    /// show the same region of the picture.
-    fn compare_switch(&self, viewport: PageViewport) -> RectPx {
-        self.canvas_layout(viewport).button_bar.unwrap().trailing_shortcut(202.)
+    fn comparing(&self) -> bool {
+        !self.editor_bar && self.active_editor.is_none() && self.shown().is_some()
     }
-    fn compare_half(&self, viewport: PageViewport, rendered: bool) -> RectPx {
-        let s = self.compare_switch(viewport);
-        let width=(s.w-ButtonBar::GAP)/2.;
-        RectPx { x:s.x+if rendered {width+ButtonBar::GAP}else{0.},w:width,..s }
-    }
-    fn draw_compare_switch(&self, items: &mut Vec<Item>, viewport: PageViewport) {
-        let available = self.shown().is_some();
-        for (rendered, label) in [(false, "Source"), (true, "Rendered")] {
-            let button = self.compare_half(viewport, rendered);
-            let style = BarAction::Compare { selected: (available && self.show_rendered) == rendered };
-            ButtonBar::action(items, button, style, label, hit(button, self.cursor.0, self.cursor.1), !available);
-        }
-    }
+
     fn progress_panel(&self, viewport: PageViewport) -> RectPx {
         let vp = viewport.size;
         let (l, r) = (viewport.sidebar_width, self.right(vp));
@@ -3665,8 +3652,13 @@ impl Panel {
             self.log.shown = false;
             return true;
         }
-        if self.shown().is_some() && let Some(rendered) = [false, true].into_iter().find(|&side| hit(self.compare_half(viewport, side), x, y)) {
-            self.show_rendered = rendered;
+        if !self.editor_bar && self.active_editor.is_none()
+            && let Some(button) = self.canvas_layout(viewport).view_buttons(self.comparison)
+                .into_iter().find(|b| b.contains(x, y)) {
+            if self.comparing() {
+                if button.selected && button.action == Mode::Overlay { self.show_rendered = !self.show_rendered; }
+                self.comparison = button.action;
+            }
             return true;
         }
         if viewport.panel_visible() && x < viewport.panel_x + viewport.panel_width {
@@ -4330,46 +4322,83 @@ impl Panel {
         items.push(Item::Rect(RectItem::new(RectPx { y: pane.y + pane.h - 1., h: 1., ..pane }, hex_color(0x303030))));
         items.push(Item::Clip(None));
     }
-    /// Use the dimensions and fit of the image actually displayed, including
-    /// A/B source selection and the fullscreen viewer's different fit geometry.
+    fn preview_area(&self, viewport: PageViewport, show_ui: bool) -> RectPx {
+        if !show_ui {
+            return self.fullscreen_split(viewport.size).map_or(
+                RectPx { x: 0., y: 0., w: viewport.size.0, h: viewport.size.1 }, |(r, _)| r);
+        }
+        let mut area = self.picture_area(viewport);
+        if !self.editor_bar && self.active_editor.is_none() {
+            // The fit already has 24 points of margin on each edge.
+            let inset = (Canvas::new(area).selector_height() + 5. - 24.).min(area.h);
+            area.y += inset;
+            area.h -= inset;
+        }
+        area
+    }
+
+    fn preview_cell(&self, mut area: RectPx, second: bool) -> RectPx {
+        if self.comparison == Mode::SideBySide && self.comparing() {
+            area.w /= 2.;
+            if second { area.x += area.w; }
+        }
+        area
+    }
+
+    fn preview_fit(&self, cell: RectPx, rendered: bool, show_ui: bool) -> ([u32; 2], RectPx) {
+        let dims = self.shown().filter(|_| rendered).map_or(self.source_dims, |f| f.output);
+        let base = Canvas::new(cell).fit_inset((dims[0], dims[1]), if show_ui { 24. } else { 0. });
+        (dims, base)
+    }
+
+    pub(crate) fn preview_base(&self, viewport: PageViewport, show_ui: bool, x: Option<f32>) -> ([u32; 2], RectPx) {
+        let area = self.preview_area(viewport, show_ui);
+        let first = self.preview_cell(area, false);
+        let second = x.is_some_and(|x| x >= first.x + first.w) && first.w < area.w;
+        self.preview_fit(self.preview_cell(area, second), self.show_rendered != second, show_ui)
+    }
+
     pub(crate) fn actual_zoom(&self, viewport: PageViewport, show_ui: bool, scale: f32) -> Option<f32> {
-        let vp = viewport.size;
-        let dims = self.shown().filter(|_| self.show_rendered)
-            .map_or(self.source_dims, |f| f.output);
-        let dims = (dims[0], dims[1]);
-        if dims.0 == 0 || dims.1 == 0 { return None; }
-        let base = if show_ui {
-            Canvas::new(self.picture_area(viewport)).fit(dims)
-        } else {
-            crate::app::App::fit_rect(dims, RectPx { x: 0.0, y: 0.0, w: vp.0, h: vp.1 })
-        };
-        (base.w > 0.0).then(|| dims.0 as f32 / (base.w * scale.max(0.1)))
+        let (dims, base) = self.preview_base(viewport, show_ui, None);
+        (dims[0] > 0 && base.w > 0.).then(|| dims[0] as f32 / (base.w * scale.max(0.1)))
+    }
+
+    fn draw_preview(&self, items: &mut Vec<Item>, area: RectPx, slot: usize, view: (f32, (f32, f32)),
+        show_ui: bool, settings: &crate::config::Compare, mut draw: impl FnMut(&mut Vec<Item>, CanvasVideo)) {
+        let mode = if self.comparing() { self.comparison } else { Mode::Overlay };
+        let rendered_first = self.show_rendered && self.shown().is_some();
+        let (a, b) = if rendered_first { (slot + 1, self.source) } else { (self.source, slot + 1) };
+        for second in [false, true] {
+            if second && mode != Mode::SideBySide { break; }
+            let cell = self.preview_cell(area, second);
+            let (_, base) = self.preview_fit(cell, rendered_first != second, show_ui);
+            let picture = crate::canvas::zoomed(base, view.0, view.1);
+            let mut video = CanvasVideo::source(if second { b } else { a }, picture);
+            if mode == Mode::SideBySide {
+                items.push(Item::Clip(Some(cell)));
+            } else if mode != Mode::Overlay {
+                video = CanvasVideo::comparison(a, b, picture, mode, self.cursor.0, settings);
+            }
+            draw(items, video);
+        }
     }
 
     /// `view` is the app's shared zoom/center, which the viewer's canvas
     /// applies exactly as the timeline's does.
     pub fn draw(&self, items: &mut Vec<Item>, viewport: PageViewport, slot: usize, view: (f32, (f32, f32)), show_ui: bool,
-        draw_video: impl FnOnce(&mut Vec<Item>, CanvasVideo)) {
+        settings: &crate::config::Compare, draw_video: impl FnMut(&mut Vec<Item>, CanvasVideo)) {
         let vp = viewport.size;
         if !self.open {
             return;
         }
         if !show_ui {
-            let cached = self.shown().filter(|_| self.show_rendered);
-            let dims = cached.map_or(self.source_dims, |f| f.output);
-            let source = if cached.is_some() { slot + 1 } else { self.source };
             let viewport = RectPx { x: 0.0, y: 0.0, w: vp.0, h: vp.1 };
-            // While a render runs its log takes the black bars' place: under
-            // a wide picture, beside a tall one.
             let split = self.fullscreen_split(vp);
             let area = split.map_or(viewport, |(area, _)| area);
-            let picture = crate::app::App::zoomed(
-                crate::app::App::fit_rect((dims[0], dims[1]), area), view.0, view.1);
             items.push(Item::Clip(Some(viewport)));
             items.push(Item::Rect(RectItem::new(viewport, [0.0, 0.0, 0.0, 1.0])));
             items.push(Item::Clip(Some(area)));
-            items.push(Item::Video { a: source, b: source, r: picture,
-                uv: [0.0, 0.0, 1.0, 1.0], mode: VideoMode::Tex, p0: 0.0, p1: 0.0 });
+            self.draw_preview(items, area, slot, view, false, settings, |items, video| video.draw(items, false));
             if let Some((_, panel)) = split {
                 items.push(Item::Clip(Some(viewport)));
                 self.log.draw(items, panel, self.cursor, &self.log_head(false), Some(viewport));
@@ -4393,15 +4422,14 @@ impl Panel {
         if viewport.panel_visible() { self.draw_rail(items, viewport); }
         let v = self.viewer(viewport);
         let cached = self.shown().filter(|_| self.show_rendered);
-        let dims = cached.map_or(self.source_dims, |f| f.output);
-        let source = if cached.is_some() {
-            slot + 1
-        } else {
-            self.source
-        };
         let board = self.canvas_layout(viewport);
-        let picture = Canvas::new(self.picture_area(viewport)).picture((dims[0], dims[1]), view);
-        board.draw(items, true, |items| draw_video(items, CanvasVideo::source(source, picture)));
+        board.draw(items, true, |items| {
+            self.draw_preview(items, self.preview_area(viewport, true), slot, view, true, settings, draw_video);
+            if !self.editor_bar && self.active_editor.is_none() {
+                board.clip(items);
+                board.draw_selector(items, self.comparison, self.comparing(), Some(self.cursor));
+            }
+        });
         items.push(Item::Clip(Some(r)));
         let header = board.button_bar.unwrap().r;
         let resolution = |dims: [u32; 2]| match dims {
@@ -4430,10 +4458,13 @@ impl Panel {
                 String::new()
             }
         });
+        let first = if cached.is_some() { "Rendered" } else { "Source" };
+        let order = if self.comparing() && self.comparison != Mode::Overlay {
+            if self.show_rendered { "Rendered / Source" } else { "Source / Rendered" }
+        } else { first };
         ui_label(items, v.x + 12.0, header.y + header.h / 2.0, 10.0,
-            hex_color(0xa3a5a8), format!("{} → {output}{note}", describe(self.source_dims)),
-            Align::Left, (self.compare_switch(viewport).x - v.x - 24.0).max(1.0));
-        self.draw_compare_switch(items, viewport);
+            hex_color(0xa3a5a8), format!("{order} · {} → {output}{note}", describe(self.source_dims)),
+            Align::Left, (v.w - 24.).max(1.));
         items.push(Item::Clip(Some(r)));
         self.draw_progress(items, viewport, r);
         if !self.added.iter().any(|v| *v) { items.push(Item::Rect(RectItem::new(self.progress_panel(viewport), [0.0, 0.0, 0.0, 0.72]))); }
@@ -5174,7 +5205,7 @@ mod tests {
                     panel.show_rendered = rendered;
                     let zoom = panel.actual_zoom(viewport, show_ui, scale).unwrap();
                     let mut items = Vec::new();
-                    panel.draw(&mut items, viewport, 1, (zoom, (0.5, 0.5)), show_ui, |items, video| video.draw(items, true));
+                    panel.draw(&mut items, viewport, 1, (zoom, (0.5, 0.5)), show_ui, &crate::config::Config::default().compare, |items, video| video.draw(items, true));
                     let picture = items.iter().find_map(|item| match item {
                         Item::Video { r, p0: 0.0, .. } => Some(r), _ => None,
                     }).unwrap();
@@ -5197,7 +5228,7 @@ mod tests {
         panel.source_dims = [720, 720];
         panel.source = 2;
         let mut items = Vec::new();
-        panel.draw(&mut items, PageViewport::new((1920.0, 1080.0), true), 3, (1.0, (0.5, 0.5)), false, |items, video| video.draw(items, true));
+        panel.draw(&mut items, PageViewport::new((1920.0, 1080.0), true), 3, (1.0, (0.5, 0.5)), false, &crate::config::Config::default().compare, |items, video| video.draw(items, true));
         assert_eq!(items.len(), 5);
         assert!(matches!(&items[1], Item::Rect(r) if r.r.x == 0.0 && r.r.y == 0.0 && r.r.h == 1080.0));
         assert!(matches!(&items[3], Item::Video { a: 2, r, .. } if r.y == 0.0 && r.h == 1080.0));
@@ -5209,7 +5240,7 @@ mod tests {
         let (area, log) = panel.fullscreen_split((1920.0, 1080.0)).unwrap();
         assert!(area.h == 1080.0 && log.x >= area.x + area.w && log.x + log.w <= 1920.0);
         let mut items = Vec::new();
-        panel.draw(&mut items, PageViewport::new((1920.0, 1080.0), true), 3, (1.0, (0.5, 0.5)), false, |items, video| video.draw(items, true));
+        panel.draw(&mut items, PageViewport::new((1920.0, 1080.0), true), 3, (1.0, (0.5, 0.5)), false, &crate::config::Config::default().compare, |items, video| video.draw(items, true));
         assert!(items.iter().any(|i| matches!(i, Item::Video { r, .. } if r.h == 1080.0 && r.x + r.w <= log.x)));
         assert!(items.iter().any(|i| matches!(i, Item::Text(t) if t.text == "working")));
         assert!(panel.scroll_fullscreen(10.0, (log.x + 80.0, log.y + 80.0), (1920.0, 1080.0)));
@@ -5466,13 +5497,11 @@ mod tests {
         assert!(p.seek.is_none(), "A/B does not seek or switch sources");
         let vp = (1280.0, 800.0);
         let viewport = PageViewport::new(vp, true);
-        // The on-canvas switch sets the same flag as Tab.
-        let source = p.compare_half(viewport, false);
-        assert!(p.click(source.x + 5.0, source.y + 5.0, viewport));
-        assert!(!p.show_rendered);
-        let rendered = p.compare_half(viewport, true);
-        assert!(p.click(rendered.x + 5.0, rendered.y + 5.0, viewport));
-        assert!(p.show_rendered);
+        let single = p.canvas_layout(viewport).view_buttons(Mode::Overlay)[0].r;
+        for rendered in [false, true] {
+            assert!(p.click(single.x + 5., single.y + 5., viewport));
+            assert_eq!(p.show_rendered, rendered);
+        }
         assert!(p.seek.is_none() && p.dirty.is_none(), "the switch neither seeks nor renders");
         // The progress panel is not there until a preview is asked for: the
         // footer's Render frame brings it up.
@@ -5866,7 +5895,7 @@ mod tests {
         assert_eq!(lifted.x, first.x + 15.0);
         assert_eq!(lifted.y, second.y + second.h - 11.0);
         let mut items = Vec::new();
-        p.draw(&mut items, viewport, 0, (1.0, (0.5, 0.5)), true, |items, video| video.draw(items, true));
+        p.draw(&mut items, viewport, 0, (1.0, (0.5, 0.5)), true, &crate::config::Config::default().compare, |items, video| video.draw(items, true));
         let label = items.iter().rev().find_map(|item| match item {
             Item::Text(t) if t.text == p.descriptors[0].name => Some(t),
             _ => None,
@@ -6904,6 +6933,49 @@ mod tests {
         }
     }
     #[test]
+    fn process_selector_compares_and_swaps_the_current_pair() {
+        let mut panel = Panel::default();
+        panel.enter();
+        panel.source_dims = [320, 180];
+        panel.source = 2;
+        panel.frames.push(mark(0.));
+        let viewport = PageViewport::new((1280., 800.), true);
+        let canvas = panel.canvas_layout(viewport);
+        let settings = crate::config::Config::default().compare;
+        let pictures = |panel: &Panel| {
+            let mut items = Vec::new();
+            panel.draw_preview(&mut items, canvas.r, 3, (1., (0.5, 0.5)), true, &settings,
+                |items, video| video.draw(items, false));
+            items.into_iter().filter_map(|item| match item {
+                Item::Video { a, b, mode, .. } => Some((a, b, mode)), _ => None,
+            }).collect::<Vec<_>>()
+        };
+        for button in canvas.view_buttons(Mode::Overlay) {
+            panel.click(button.r.x + 3., button.r.y + 3., viewport);
+            assert_eq!(panel.comparison, button.action);
+            let (a, b) = if panel.show_rendered { (4, 2) } else { (2, 4) };
+            let expected = |a, b| match button.action {
+                Mode::Overlay => vec![(a, a, VideoMode::Tex)],
+                Mode::SideBySide => vec![(a, a, VideoMode::Tex), (b, b, VideoMode::Tex)],
+                Mode::Split => vec![(a, b, VideoMode::Split)],
+                Mode::Blend => vec![(a, b, VideoMode::Blend)],
+                Mode::Delta => vec![(a, b, VideoMode::Delta)],
+                Mode::Checker => vec![(a, b, VideoMode::Checker)],
+            };
+            assert_eq!(pictures(&panel), expected(a, b));
+            assert!(panel.key(Key::Tab));
+            assert_eq!(pictures(&panel), expected(b, a));
+        }
+        panel.time = 2.;
+        let before = (panel.comparison, panel.show_rendered);
+        let single = &canvas.view_buttons(Mode::Overlay)[0];
+        panel.click(single.r.x + 3., single.r.y + 3., viewport);
+        panel.key(Key::Tab);
+        assert_eq!((panel.comparison, panel.show_rendered), before);
+        assert_eq!(pictures(&panel), vec![(2, 2, VideoMode::Tex)]);
+    }
+
+    #[test]
     fn retimed_comparison_uses_output_span_in_window_and_fullscreen() {
         let mut p = Panel::default();
         p.open = true;
@@ -6917,7 +6989,7 @@ mod tests {
         p.time = 0.06;
         for show_ui in [true, false] {
             let mut items = vec![];
-            p.draw(&mut items, PageViewport::new((1280.0, 720.0), true), 1, (1.0, (0.5, 0.5)), show_ui, |items, video| video.draw(items, true));
+            p.draw(&mut items, PageViewport::new((1280.0, 720.0), true), 1, (1.0, (0.5, 0.5)), show_ui, &crate::config::Config::default().compare, |items, video| video.draw(items, true));
             assert!(items.iter().any(|i| matches!(i, Item::Video { a: 2, .. })));
         }
         p.key(Key::Tab);
@@ -7246,12 +7318,6 @@ mod tests {
             assert_eq!(canvas.y, HEADER_H);
             let bar=p.canvas_layout(viewport).button_bar.unwrap();
             assert_eq!(bar.r.y, canvas.y + canvas.h);
-            for rendered in [false,true] {
-                let button=p.compare_half(viewport,rendered);
-                assert_eq!(button.y,bar.r.y + 5.);
-                assert_eq!(button.h,30.);
-                assert!(button.x>=bar.content().x && button.x+button.w<=bar.content().x+bar.content().w);
-            }
             assert!(canvas.y + canvas.h < p.transport(viewport).y);
             let row = p.transport(viewport);
             let first = row.buttons().next().unwrap().1;

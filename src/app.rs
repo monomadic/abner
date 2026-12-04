@@ -430,10 +430,7 @@ pub struct App {
     /// reopened.
     show_detail: bool,
     detail_slide: f32,
-    /// Delta amplification.
-    gain: f32,
-    blend: f32,
-    checker_px: f32,
+    compare: crate::config::Compare,
     fullscreen: bool,
     cursor: (f32, f32),
     /// Last pointer position while a drag-pan is held.
@@ -883,9 +880,7 @@ impl App {
             side_slide: 1.0,
             show_detail: true,
             detail_slide: 1.0,
-            gain: cfg.compare.delta_gain,
-            blend: cfg.compare.blend,
-            checker_px: cfg.compare.checker_size,
+            compare: cfg.compare.clone(),
             fullscreen: false,
             cursor: (0.0, 0.0),
             drag: None,
@@ -2585,14 +2580,14 @@ impl App {
     fn adjust_param(&mut self, up: bool) {
         match self.mode {
             Mode::Blend => {
-                self.blend = (self.blend + if up { 0.1 } else { -0.1 }).clamp(0.0, 1.0);
+                self.compare.blend = (self.compare.blend + if up { 0.1 } else { -0.1 }).clamp(0.0, 1.0);
             }
             Mode::Checker => {
-                self.checker_px =
-                    (self.checker_px * if up { 1.5 } else { 1.0 / 1.5 }).clamp(4.0, 512.0);
+                self.compare.checker_size =
+                    (self.compare.checker_size * if up { 1.5 } else { 1.0 / 1.5 }).clamp(4.0, 512.0);
             }
             _ => {
-                self.gain = (self.gain * if up { 1.5 } else { 1.0 / 1.5 }).clamp(1.0, 64.0);
+                self.compare.delta_gain = (self.compare.delta_gain * if up { 1.5 } else { 1.0 / 1.5 }).clamp(1.0, 64.0);
             }
         }
     }
@@ -3087,7 +3082,10 @@ impl App {
         if let Some(d) = &mut self.segment_dialog { d.panel.click(x, y, viewport); self.finish_segment_dialog(); return; }
         if self.processors.modal_open() { self.processors.click(x, y, self.page_viewport()); return; }
         if self.detection_press(x,y) {return;}
-        if self.canvas_double_click(x, y) {
+        let selector_hit = self.ready() && self.show_ui && !self.mask_mode && !self.export_page.open
+            && !self.cut_mode && Canvas::new(self.canvas()).view_buttons(self.mode).iter().any(|b| b.contains(x, y));
+        if selector_hit { self.canvas_click = None; }
+        if !selector_hit && self.canvas_double_click(x, y) {
             self.toggle_video_fullscreen();
             return;
         }
@@ -3502,12 +3500,15 @@ impl App {
 
     /// The side-by-side cell under `x`; `None` when one picture is shown.
     fn side_by_side_cell(&self, x: f32) -> Option<usize> {
-        if self.export_page.open || self.shown_mode() != Mode::SideBySide || self.single() { return None; }
+        if self.processors.open || self.export_page.open || self.shown_mode() != Mode::SideBySide || self.single() { return None; }
         let c = self.workspace().canvas;
         Some((((x - c.x).max(0.0) / (c.w / self.videos.len() as f32).max(1.0)) as usize).min(self.videos.len() - 1))
     }
 
     fn gesture_base(&self, x: f32, _y: f32) -> RectPx {
+        if self.processors.open && !self.mask_mode {
+            return self.processors.preview_base(self.page_viewport(), self.show_ui, Some(x)).1;
+        }
         self.base_rect(self.side_by_side_cell(x).unwrap_or(self.active))
     }
 
@@ -3878,7 +3879,7 @@ impl App {
             crate::spatial::Owner::Plugin {id,key} => Some((id.clone(),key.clone(),self.crop.is_some())),
             _ => None,
         });
-        self.processors.draw(&mut items, self.page_viewport(), n, self.view(), self.show_ui, |items, preview| {
+        self.processors.draw(&mut items, self.page_viewport(), n, self.view(), self.show_ui, &self.compare, |items, preview| {
             if self.mask_mode { self.draw_processor_editor_video(items); }
             else { preview.draw(items, true); }
         });
@@ -4542,28 +4543,7 @@ impl App {
     }
 
     fn view_buttons(&self, canvas: Canvas) -> impl Iterator<Item = Control> {
-        // Figma segment widths include one shared border pixel. Narrow canvases
-        // give up horizontal padding equally, preserving room for longer labels.
-        let segments = [
-            ("Crop", 48., Action::LaunchEditor(true)),
-            ("Mask", 51., Action::LaunchEditor(false)),
-            ("Wipe", 49., Action::View(Mode::Split)),
-            ("Single", 55., Action::View(Mode::Overlay)),
-            ("Blend", 53., Action::View(Mode::Blend)),
-            ("Checker", 67., Action::View(Mode::Checker)),
-            ("Difference", 78., Action::View(Mode::Delta)),
-            ("Side by side", 87., Action::View(Mode::SideBySide)),
-        ];
-        let count = segments.len() as f32;
-        let full: f32 = segments.iter().map(|(_, w, _)| w - 1.).sum::<f32>() + 1.;
-        let width = full.min((canvas.r.w - 12.).max(0.));
-        let trim = (full - width) / count;
-        let mut x = canvas.r.x + (canvas.r.w - width) / 2.;
-        segments.into_iter().map(move |(label, w, action)| {
-            let r = RectPx { x, y: canvas.r.y + 12., w: w - trim, h: 19. };
-            x += r.w - 1.;
-            Control::new(r, label, matches!(action, Action::View(mode) if mode == self.mode), action)
-        })
+        canvas.view_buttons(self.mode).into_iter().map(|b| Control::new(b.r, &b.label, b.selected, Action::View(b.action)))
     }
 
     fn header_controls(&self) -> Vec<Control> {
@@ -4792,6 +4772,7 @@ impl App {
             }
             Action::ToggleInspector => self.show_inspector = !self.show_inspector,
             Action::ToggleDetail => self.show_detail = !self.show_detail,
+            Action::View(_) if self.videos.len() < 2 => {},
             Action::View(mode) => {
                 if self.videos.iter().any(|v|v.input_crop.is_some()) && !matches!(mode,Mode::Overlay|Mode::SideBySide) {self.notify("Use Single or Side by side for cropped sources".into());}
                 else {self.mode=mode;}
@@ -5014,7 +4995,7 @@ impl App {
         let n = self.videos.len();
         let a = self.active;
         let b = (a + 1) % n;
-        let mode = if self.single() { Mode::Overlay } else { self.shown_mode() };
+        let mode = if self.single() || n == 1 { Mode::Overlay } else { self.shown_mode() };
         match mode {
             Mode::Overlay => CanvasVideo { uv: self.image_uv(a), ..CanvasVideo::source(a, self.content_rect(a)) }
                 .draw(items, self.show_ui),
@@ -5038,26 +5019,7 @@ impl App {
             }
             Mode::Delta | Mode::Split | Mode::Checker | Mode::Blend => {
                 let r = self.content_rect(a);
-                let (mode, p0) = match self.mode {
-                    Mode::Delta => (VideoMode::Delta, 0.0),
-                    // Divider follows the pointer, in the (possibly
-                    // zoomed) rect's own coordinates.
-                    Mode::Split => (
-                        VideoMode::Split,
-                        ((self.cursor.0 - r.x) / r.w.max(1.0)).clamp(0.0, 1.0),
-                    ),
-                    Mode::Checker => (VideoMode::Checker, self.checker_px),
-                    _ => (VideoMode::Blend, self.blend),
-                };
-                CanvasVideo {
-                    a,
-                    b,
-                    r,
-                    uv: [0., 0., 1., 1.],
-                    mode,
-                    p0,
-                    p1: self.gain,
-                }.draw(items, self.show_ui);
+                CanvasVideo::comparison(a, b, r, mode, self.cursor.0, &self.compare).draw(items, self.show_ui);
             }
         }
 
@@ -5068,32 +5030,7 @@ impl App {
         if self.cut_mode && self.show_ui {
             self.build_cut_chips(items, board);
         } else if self.show_ui && !self.mask_mode {
-            self.draw_view_buttons(items, board);
-        }
-    }
-
-    fn draw_view_buttons(&self, items: &mut Vec<Item>, canvas: Canvas) {
-        use figleaf::{Rect, Shadow, Shape, StrokeAlign, Text, paint::Align as Place};
-        let controls: Vec<_> = self.view_buttons(canvas).collect();
-        let first = controls[0].r;
-        let last = controls.last().unwrap().r;
-        let frame = Rect::new(first.x, first.y, last.x + last.w - first.x, first.h);
-        items.push(Item::Shape(Shape::rect(frame).radius(5.).fill(hex_color(0x201e1d))
-            .shadow(Shadow::drop([0., 0., 0., 0.86], [0., 1.], 1.4))));
-        // Paint the selection last so both of its shared edges stay blue.
-        for control in controls.iter().filter(|c| !c.selected).chain(controls.iter().filter(|c| c.selected)) {
-            let r = control.r;
-            let hovered = self.cursor_inside && contains(r, self.cursor.0, self.cursor.1);
-            let left = if r.x == first.x { 5. } else { 0. };
-            let right = if r.x == last.x { 5. } else { 0. };
-            let bounds = Rect::new(r.x, r.y, r.w, r.h);
-            let fill = if control.selected { 0x0059ff } else if hovered { 0x484644 } else { 0x32302f };
-            let border = if control.selected { fill } else { 0x605f5e };
-            items.push(Item::Shape(Shape::rect(bounds).radii([left, right, right, left])
-                .fill(hex_color(fill)).stroke(1., hex_color(border), StrokeAlign::Inside)));
-            items.push(Item::Label(Text::new(&control.label, bounds).font(1).size(11., 16.)
-                .color(hex_color(if control.selected || hovered { 0xf4f3ed } else { 0xb3b2b2 }))
-                .align(Place::Center, Place::Center).clip(bounds)));
+            board.draw_selector(items, self.mode, self.videos.len() > 1, self.cursor_inside.then_some(self.cursor));
         }
     }
 
@@ -5155,9 +5092,9 @@ impl App {
             }
         } else if vp.0 - l.rail > 760.0 {
             let parameter = match self.mode {
-                Mode::Delta => format!("gain {:.1}×", self.gain),
-                Mode::Blend => format!("{:.0}%", self.blend * 100.0),
-                Mode::Checker => format!("{:.0} px", self.checker_px),
+                Mode::Delta => format!("gain {:.1}×", self.compare.delta_gain),
+                Mode::Blend => format!("{:.0}%", self.compare.blend * 100.0),
+                Mode::Checker => format!("{:.0} px", self.compare.checker_size),
                 _ => String::new(),
             };
             if !parameter.is_empty() {
@@ -11253,7 +11190,7 @@ mod tests {
             let canvas = app.workspace().surface;
             let buttons: Vec<_> = app.view_buttons(canvas).collect();
             assert_eq!(buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(),
-                ["Crop", "Mask", "Wipe", "Single", "Blend", "Checker", "Difference", "Side by side"]);
+                ["Single", "Wipe", "Blend", "Checker", "Difference", "Side by side"]);
             for b in buttons {
                 assert!(b.r.x >= canvas.r.x && b.r.x + b.r.w <= canvas.r.x + canvas.r.w);
                 app.mouse_down(b.r.x + b.r.w / 2., b.r.y + b.r.h / 2.);

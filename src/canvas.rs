@@ -1,5 +1,6 @@
 //! Shared video surface and its optional top and bottom attachments.
 //! Pages own media/actions; this module owns geometry and figleaf painting.
+use crate::app::Mode;
 use crate::render::{Item, RectPx, TextBg, TextItem, VAlign, VideoMode};
 use figleaf::{Rect, Shadow, Shape, hex as hex_color};
 
@@ -9,7 +10,7 @@ pub(crate) struct ButtonBar {
     pub r: RectPx,
 }
 
-pub(crate) enum BarAction { Crop, Mask, Pipeline, SaveCopy, Compare { selected: bool }, Export }
+pub(crate) enum BarAction { Crop, Mask, Pipeline, SaveCopy, Export }
 
 enum ButtonStyle {
     Standard,
@@ -77,6 +78,17 @@ pub(crate) struct CanvasVideo {
 impl CanvasVideo {
     pub fn source(slot: usize, r: RectPx) -> Self {
         Self { r, a: slot, b: slot, uv: [0., 0., 1., 1.], mode: VideoMode::Tex, p0: 0., p1: 0. }
+    }
+
+    pub fn comparison(a: usize, b: usize, r: RectPx, mode: Mode, cursor_x: f32, settings: &crate::config::Compare) -> Self {
+        let (mode, p0) = match mode {
+            Mode::Split => (VideoMode::Split, ((cursor_x - r.x) / r.w.max(1.)).clamp(0., 1.)),
+            Mode::Blend => (VideoMode::Blend, settings.blend),
+            Mode::Checker => (VideoMode::Checker, settings.checker_size),
+            Mode::Delta => (VideoMode::Delta, 0.),
+            _ => return Self::source(a, r),
+        };
+        Self { a, b, r, uv: [0., 0., 1., 1.], mode, p0, p1: settings.delta_gain }
     }
 
     pub fn draw(self, items: &mut Vec<Item>, shadow: bool) {
@@ -174,9 +186,6 @@ impl Canvas {
             },
         )
     }
-    pub fn picture(&self, dims: (u32, u32), view: (f32, (f32, f32))) -> RectPx {
-        zoomed(self.fit(dims), view.0, view.1)
-    }
     /// The page supplies video and overlays in paint order. The canvas owns
     /// the surrounding surface, clip, inset shadow and attached bar.
     pub fn draw(&self, items: &mut Vec<Item>, decorated: bool, content: impl FnOnce(&mut Vec<Item>)) {
@@ -205,6 +214,62 @@ impl Canvas {
 
     pub fn clip(&self, items: &mut Vec<Item>) {
         items.push(Item::Clip(Some(self.r)));
+    }
+
+    fn selector_columns(&self) -> usize {
+        if self.r.w < 310. { 3 } else { 6 }
+    }
+
+    pub fn view_buttons(&self, selected: Mode) -> Vec<Button<Mode>> {
+        let segments = [
+            ("Single", 55., Mode::Overlay), ("Wipe", 49., Mode::Split),
+            ("Blend", 53., Mode::Blend), ("Checker", 67., Mode::Checker),
+            ("Difference", 78., Mode::Delta), ("Side by side", 87., Mode::SideBySide),
+        ];
+        let mut buttons = Vec::with_capacity(segments.len());
+        for (line, row) in segments.chunks(self.selector_columns()).enumerate() {
+            let full = row.iter().map(|(_, w, _)| w - 1.).sum::<f32>() + 1.;
+            let width = full.min((self.r.w - 12.).max(0.));
+            let trim = (full - width) / row.len() as f32;
+            let mut x = self.r.x + (self.r.w - width) / 2.;
+            for &(label, w, mode) in row {
+                let r = RectPx { x, y: self.r.y + 12. + line as f32 * 21., w: w - trim, h: 19. };
+                x += r.w - 1.;
+                buttons.push(Button::new(r, label, mode == selected, mode));
+            }
+        }
+        buttons
+    }
+
+    pub fn selector_height(&self) -> f32 {
+        if self.selector_columns() == 3 { 52. } else { 31. }
+    }
+
+    pub fn draw_selector(&self, items: &mut Vec<Item>, mode: Mode, enabled: bool, cursor: Option<(f32, f32)>) {
+        use figleaf::{StrokeAlign, Text, paint::Align as Place};
+        let mode = if enabled { mode } else { Mode::Overlay };
+        for controls in self.view_buttons(mode).chunks(self.selector_columns()) {
+            let first = controls[0].r;
+            let last = controls.last().unwrap().r;
+            let frame = Rect::new(first.x, first.y, last.x + last.w - first.x, first.h);
+            items.push(Item::Shape(Shape::rect(frame).radius(5.).fill(hex_color(0x201e1d))
+                .shadow(Shadow::drop([0., 0., 0., 0.86], [0., 1.], 1.4))));
+            // Paint the selection last so both of its shared edges stay blue.
+            for control in controls.iter().filter(|c| !c.selected).chain(controls.iter().filter(|c| c.selected)) {
+                let r = control.r;
+                let hovered = enabled && cursor.is_some_and(|(x,y)| control.contains(x,y));
+                let left = if r.x == first.x { 5. } else { 0. };
+                let right = if r.x == last.x { 5. } else { 0. };
+                let bounds = Rect::new(r.x, r.y, r.w, r.h);
+                let fill = if !enabled { 0x302e2d } else if control.selected { 0x0059ff } else if hovered { 0x484644 } else { 0x32302f };
+                let border = if enabled && control.selected { fill } else { 0x605f5e };
+                items.push(Item::Shape(Shape::rect(bounds).radii([left, right, right, left])
+                    .fill(hex_color(fill)).stroke(1., hex_color(border), StrokeAlign::Inside)));
+                items.push(Item::Label(Text::new(&control.label, bounds).font(1).size(11., 16.)
+                    .color(hex_color(if !enabled { 0x817e7d } else if control.selected || hovered { 0xf4f3ed } else { 0xb3b2b2 }))
+                    .align(Place::Center, Place::Center).clip(bounds)));
+            }
+        }
     }
 
     /// Anchor frame and chapter ribbons to the part of the picture the viewer can see.
@@ -338,15 +403,13 @@ impl ButtonBar {
             BarAction::Crop => ("C", 22., true),
             BarAction::Mask => ("M", 22., true),
             BarAction::Pipeline => ("⌘P", 28., true),
-            BarAction::Compare { .. } => ("Tab", 28., false),
             BarAction::Export => ("⌘E", 28., false),
         };
-        let selected = matches!(action, BarAction::Compare { selected: true });
         let primary = matches!(action, BarAction::Export) && !disabled;
         let ink = hex_color(if disabled { 0x888482 } else { 0xf4f3ed });
         let fill = if primary {
             if hovered { 0x2874ff } else { 0x0059ff }
-        } else if selected { 0x282524 } else if hovered && !disabled { 0x504b49 } else { 0x3c3837 };
+        } else if hovered && !disabled { 0x504b49 } else { 0x3c3837 };
         let button = Shape::rect(rect(r)).radius(8.).fill(hex_color(fill))
             .stroke(1., hex_color(if primary { fill } else { 0x6e6c69 }), StrokeAlign::Inside)
             .shadow(Shadow::drop([0., 0., 0., 0.39], [0., 1.], 1.5));
