@@ -2,7 +2,8 @@
 //! No processor identity or implementation belongs in this module.
 pub(crate) mod picker;
 mod dropdown;
-use dropdown::{Dropdown, DropdownTarget};
+use crate::dropdown::Dropdown;
+use dropdown::DropdownTarget;
 mod preview_disk;
 mod source_indicator;
 pub(crate) use source_indicator::draw_source_summary;
@@ -1364,7 +1365,7 @@ pub struct Panel {
     preset_dir: Option<std::path::PathBuf>,
     user_presets: BTreeMap<String,std::path::PathBuf>,
     preset_name: Option<String>,
-    dropdown: Option<Dropdown>,
+    dropdown: Option<Dropdown<DropdownTarget>>,
     /// Shared with the worker (locked for a whole render), so the page can
     /// ask the chain's output rate without waiting on one, and Export can
     /// hand the same registry to its own job.
