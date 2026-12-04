@@ -1,6 +1,7 @@
 //! Runtime-schema controls and cancellable, bounded display previews.
 //! No processor identity or implementation belongs in this module.
 mod picker;
+mod preset_menu;
 mod preview_disk;
 mod source_indicator;
 pub(crate) use source_indicator::draw_source_summary;
@@ -1358,6 +1359,7 @@ pub struct Panel {
     preset_dir: Option<std::path::PathBuf>,
     user_presets: BTreeMap<String,std::path::PathBuf>,
     preset_name: Option<String>,
+    preset_menu: Option<preset_menu::PresetMenu>,
     /// Shared with the worker (locked for a whole render), so the page can
     /// ask the chain's output rate without waiting on one, and Export can
     /// hand the same registry to its own job.
@@ -1498,6 +1500,7 @@ impl Default for Panel {
             preset_dir: None,
             user_presets: BTreeMap::new(),
             preset_name: None,
+            preset_menu: None,
             registry: Arc::new(Mutex::new(Registry::default())),
             open: false,
             descriptors: vec![],
@@ -1703,6 +1706,7 @@ impl Panel {
         self.card_drag = None;
         self.card_slides.clear();
         self.dragging = None;
+        self.preset_menu = None;
         self.selected = index;
         self.preset = usize::MAX;
         self.preset_name = None;
@@ -1832,6 +1836,7 @@ impl Panel {
         self.card_drag = None;
         self.card_slides.clear();
         self.dragging = None;
+        self.preset_menu = None;
         self.open = !self.open;
         if self.open {
             self.changed();
@@ -1945,6 +1950,11 @@ impl Panel {
             return false;
         }
         self.cursor = (x, y);
+        if let Some(bounds) = self.preset_menu_bounds(vp) {
+            let menu = self.preset_menu.as_mut().unwrap();
+            if let Some(row) = menu.row_at(bounds, x, y) { menu.focus = row; }
+            return true;
+        }
         if self.editing_text() && self.text_cursor.drag(x) {
             return true;
         }
@@ -2557,6 +2567,18 @@ impl Panel {
         }
     }
     pub fn key(&mut self, key: Key) -> bool {
+        if let Some(menu) = &mut self.preset_menu {
+            match key {
+                Key::Up | Key::Down => menu.step(key == Key::Down),
+                Key::Enter | Key::Space => {
+                    let row = menu.focus;
+                    self.choose_preset_row(row);
+                }
+                Key::Escape | Key::Tab => self.preset_menu = None,
+                _ => {}
+            }
+            return true;
+        }
         if matches!(key, Key::Escape) && self.card_drag.is_some() {
             self.finish_card_drag(false);
             return true;
@@ -3475,6 +3497,7 @@ impl Panel {
     }
 
     pub(crate) fn text_field_at(&self, vp: (f32, f32), x: f32, y: f32) -> bool {
+        if self.preset_menu.is_some() { return false; }
         let clip = if self.modal_open() {
             let layout = self.picker_layout(vp);
             if hit(layout.search, x, y) { return true; }
@@ -3581,6 +3604,10 @@ impl Panel {
     }
     pub fn scroll(&mut self, dy: f32, cursor: (f32, f32), viewport: PageViewport) -> bool {
         let vp = viewport.size;
+        if let Some(bounds) = self.preset_menu_bounds(vp) {
+            self.preset_menu.as_mut().unwrap().scroll(bounds, dy, cursor);
+            return true;
+        }
         if self.modal_open() { self.picker_scroll(dy, cursor, vp); return true; }
         let r = Self::bounds(vp);
         if self.open && hit(r, cursor.0, cursor.1) {
@@ -3626,6 +3653,11 @@ impl Panel {
             return false;
         }
         self.card_drag = None;
+        if let Some(bounds) = self.preset_menu_bounds(vp) {
+            let menu = self.preset_menu.take().unwrap();
+            if let Some(row) = menu.row_at(bounds, x, y) { self.choose_preset_row(row); }
+            return true;
+        }
         if self.modal_open() { return self.picker_click(x, y, vp); }
         if viewport.panel_visible() && (hit(self.add_button(viewport), x, y) || hit(Self::heading_add(viewport), x, y)) { self.open_picker(); return true; }
         let r = Self::bounds(vp);
@@ -3742,16 +3774,11 @@ impl Panel {
                 3=>self.save_preset(),
                 4=>self.delete_preset(),
                 0 if self.preset_name.is_some()=>self.text_cursor.press(x),
-                #[cfg(target_os = "macos")]
                 0 => {
-                    if !self.finish_field_edit() { return true; }
-                    let field = self.preset_buttons(vp)[0];
-                    let presets = &self.descriptors[self.selected].presets;
-                    let names = std::iter::once("Default").chain(presets.iter().map(|p| p.name.as_str()));
-                    let selected = self.preset.checked_add(1).unwrap_or(0);
-                    if let Some(index) = crate::open::choose_preset(names, selected, field.x, field.y + field.h, field.w) {
-                        self.preset = index.checked_sub(1).unwrap_or(usize::MAX);
-                        self.apply_preset();
+                    if self.finish_field_edit() {
+                        let count = self.descriptors[self.selected].presets.len() + 1;
+                        let selected = self.preset.checked_add(1).unwrap_or(0);
+                        self.preset_menu = Some(preset_menu::PresetMenu::new(count, selected));
                     }
                 }
                 1|2=>{let count=self.descriptors[self.selected].presets.len()+1;let at=if self.preset<count-1{self.preset+1}else{0};let next=if button==1{(at+count-1)%count}else{(at+1)%count};self.preset=if next==0{usize::MAX}else{next-1};self.apply_preset();},
@@ -4536,7 +4563,7 @@ impl Panel {
     /// settings column so it covers the picture, never another setting.
     fn draw_tooltip(&self, items: &mut Vec<Item>, viewport: PageViewport, clip: RectPx) {
         let vp = viewport.size;
-        if self.card_drag.is_some() || self.dragging.is_some() {
+        if self.preset_menu.is_some() || self.card_drag.is_some() || self.dragging.is_some() {
             return;
         }
         if let Some((tip, y)) = self.preset_tip(vp) {

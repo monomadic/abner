@@ -294,22 +294,6 @@ pub(crate) fn choose_mask_png(directory: Option<&std::path::Path>) -> Option<std
     { let _ = directory; None }
 }
 
-/// Open the Process preset menu on the main thread. Dismissal leaves the selection alone.
-#[cfg(target_os = "macos")]
-pub(crate) fn choose_preset<'a>(names: impl Iterator<Item = &'a str>, selected: usize,
-                                x: f32, y: f32, width: f32) -> Option<usize> {
-    use std::ffi::{CString, c_char};
-    unsafe extern "C" {
-        fn ab_choose_preset(names: *const *const c_char, count: usize, selected: usize,
-                            x: f64, y: f64, width: f64) -> isize;
-    }
-    let labels: Vec<_> = names.map(|name| CString::new(name.replace('\0', "�")).unwrap()).collect();
-    let pointers: Vec<_> = labels.iter().map(|name| name.as_ptr()).collect();
-    let picked = unsafe { ab_choose_preset(pointers.as_ptr(), pointers.len(), selected,
-                                           x.into(), y.into(), width.into()) };
-    usize::try_from(picked).ok().filter(|&index| index < labels.len())
-}
-
 /// Choose a directory without changing the Export page's editable filename.
 pub(crate) fn export_directory(current: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     #[cfg(target_os="macos")]
