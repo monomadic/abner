@@ -4034,6 +4034,15 @@ fn vt_samples(
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Set ABNER_MOOVER_VALIDATE to the moover-validate executable for an
+    // independent check of the final chunk layout, after chapter/tag fixups.
+    fn validate_movie(path: &Path) {
+        let Some(tool) = std::env::var_os("ABNER_MOOVER_VALIDATE") else { return; };
+        let status = std::process::Command::new(&tool).arg(path).status()
+            .unwrap_or_else(|e| panic!("starting {tool:?}: {e}"));
+        assert!(status.success(), "moover rejected {}", path.display());
+    }
+
     struct Dir(std::path::PathBuf);
     impl Dir {
         fn new(name: &str) -> Self {
@@ -4292,6 +4301,7 @@ mod tests {
         for (src, out) in [("src.mp4", "a.mp4"), ("src.mp4", "a.mkv"), ("src.mkv", "b.mov"), ("src.mkv", "b.mkv")] {
             let out = dir.0.join(out);
             export(&dir.0.join(src), &out, &keeps, true, &[], None).unwrap();
+            if matches!(out.extension().and_then(|s| s.to_str()), Some("mov" | "mp4")) { validate_movie(&out); }
             let got = cues(&out).unwrap();
             assert_eq!(got.len(), 3, "{}", out.display());
             for (c, (a, b, text)) in got.iter().zip(expected) {
@@ -4465,6 +4475,7 @@ mod tests {
         );
         let pcm_copy = dir.0.join("pcm-copy.mov");
         export(&source, &pcm_copy, &[(0., 2.)], true, &[], None).unwrap();
+        validate_movie(&pcm_copy);
         let pcm = Input::open(&pcm_copy).unwrap();
         assert_eq!(
             pcm.tracks.iter().filter(|t| t.kind == Kind::Audio).count(),
@@ -4481,6 +4492,7 @@ mod tests {
             None,
         )
         .unwrap();
+        validate_movie(&encoded);
         let input = Input::open(&encoded).unwrap();
         assert_eq!(input.tracks[input.video().unwrap()].samples.len(), 18);
         assert_eq!(
@@ -4954,6 +4966,7 @@ mod tests {
             dest
         };
         let (mkv, mov) = (run("out.mkv"), run("out.mov"));
+        validate_movie(&mov);
         let reader = crate::fc::reader(&mkv).unwrap();
         let f = filmcraft_matroska::open_with(&reader, &filmcraft_matroska::OpenOptions { index: false, verify_crc: false }).unwrap();
         assert_eq!(f.chapters.iter().flat_map(|e| &e.chapters).filter_map(|c| c.title()).collect::<Vec<_>>(), ["One", "Two"]);
