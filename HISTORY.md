@@ -12,7 +12,7 @@ On every page but Export, ⌥← and ⌥→ move the clock to the focused clip's
 
 ## 2026-12-04 — Render Pipeline picker
 
-The Add Processor dialog follows Figma frame 955:9385. Click a row to inspect its settings and use its checkbox to include or remove it. Keep applies the checked processors and their settings together. New stages append in the order checked. Revert, Escape and the close button discard the draft.
+The Add Processor dialog follows Figma frame 955:9385. Click a row to inspect its settings and use its checkbox to include or remove it. Click Apply to save the checked processors and their settings together. New stages append in the order checked. Revert, Escape and the close button discard the draft.
 
 ## 2026-12-04 — Clear the Renders and Export Queue lists
 

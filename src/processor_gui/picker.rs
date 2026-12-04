@@ -1046,7 +1046,7 @@ impl Panel {
         interface_center(
             items,
             l.add,
-            "Keep",
+            "Apply",
             13.0,
             if enabled { 0xffffff } else { 0x888888 },
         );
