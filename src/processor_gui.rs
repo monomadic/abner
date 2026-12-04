@@ -1,7 +1,8 @@
 //! Runtime-schema controls and cancellable, bounded display previews.
 //! No processor identity or implementation belongs in this module.
 mod picker;
-mod preset_menu;
+mod dropdown;
+use dropdown::{Dropdown, DropdownTarget};
 mod preview_disk;
 mod source_indicator;
 pub(crate) use source_indicator::draw_source_summary;
@@ -1359,7 +1360,7 @@ pub struct Panel {
     preset_dir: Option<std::path::PathBuf>,
     user_presets: BTreeMap<String,std::path::PathBuf>,
     preset_name: Option<String>,
-    preset_menu: Option<preset_menu::PresetMenu>,
+    dropdown: Option<Dropdown>,
     /// Shared with the worker (locked for a whole render), so the page can
     /// ask the chain's output rate without waiting on one, and Export can
     /// hand the same registry to its own job.
@@ -1500,7 +1501,7 @@ impl Default for Panel {
             preset_dir: None,
             user_presets: BTreeMap::new(),
             preset_name: None,
-            preset_menu: None,
+            dropdown: None,
             registry: Arc::new(Mutex::new(Registry::default())),
             open: false,
             descriptors: vec![],
@@ -1706,7 +1707,7 @@ impl Panel {
         self.card_drag = None;
         self.card_slides.clear();
         self.dragging = None;
-        self.preset_menu = None;
+        self.dropdown = None;
         self.selected = index;
         self.preset = usize::MAX;
         self.preset_name = None;
@@ -1836,7 +1837,7 @@ impl Panel {
         self.card_drag = None;
         self.card_slides.clear();
         self.dragging = None;
-        self.preset_menu = None;
+        self.dropdown = None;
         self.open = !self.open;
         if self.open {
             self.changed();
@@ -1950,8 +1951,8 @@ impl Panel {
             return false;
         }
         self.cursor = (x, y);
-        if let Some(bounds) = self.preset_menu_bounds(vp) {
-            let menu = self.preset_menu.as_mut().unwrap();
+        if let Some(bounds) = self.dropdown_bounds(vp) {
+            let menu = self.dropdown.as_mut().unwrap();
             if let Some(row) = menu.row_at(bounds, x, y) { menu.focus = row; }
             return true;
         }
@@ -2567,14 +2568,14 @@ impl Panel {
         }
     }
     pub fn key(&mut self, key: Key) -> bool {
-        if let Some(menu) = &mut self.preset_menu {
+        if let Some(menu) = &mut self.dropdown {
             match key {
                 Key::Up | Key::Down => menu.step(key == Key::Down),
                 Key::Enter | Key::Space => {
                     let row = menu.focus;
-                    self.choose_preset_row(row);
+                    self.choose_dropdown_row(row);
                 }
-                Key::Escape | Key::Tab => self.preset_menu = None,
+                Key::Escape | Key::Tab => self.dropdown = None,
                 _ => {}
             }
             return true;
@@ -3223,7 +3224,9 @@ impl Panel {
                     if in_picker { 10.0 } else { 11.0 },
                     &f.title,
                     ink,
-                    if self.picker.is_some() {
+                    if in_picker && matches!(f.kind, Kind::Enum(_)) {
+                        self.choice_box(row).x - row.x - 6.0
+                    } else if in_picker {
                         row.w - 52.0
                     } else {
                         row.w
@@ -3462,7 +3465,8 @@ impl Panel {
                     if on { 1. } else { 0. },
                 );
             } else {
-                let r = self.value_box(row);
+                let is_choice = matches!(f.kind, Kind::Enum(_));
+                let r = if is_choice { self.choice_box(row) } else { self.value_box(row) };
                 let hovered = hit(r, self.cursor.0, self.cursor.1);
                 let focused = editing.is_some();
                 items.push(Item::Shape(
@@ -3481,13 +3485,23 @@ impl Panel {
                         StrokeAlign::Inside,
                     ),
                 ));
-                self.draw_field_value(items, r, &shown, ink, 6.0, focused);
+                let label = if is_choice { self.dropdown_trigger(items, r, DropdownTarget::Setting(i)) } else { r };
+                self.draw_field_value(items, label, &shown, ink, 6.0, focused);
             }
         }
         items.push(Item::Clip(None));
 
         self.draw_tooltip(items, viewport, clip);
     }
+    fn choice_box(&self, row: RectPx) -> RectPx {
+        if self.picker.is_some() {
+            let w = (row.w * 0.55).min(180.0);
+            RectPx { x: row.x + row.w - w, y: row.y, w, h: 20.0 }
+        } else {
+            self.value_box(row)
+        }
+    }
+
     fn value_box(&self, row: RectPx) -> RectPx {
         if self.picker.is_some() {
             slider_value(row)
@@ -3497,7 +3511,7 @@ impl Panel {
     }
 
     pub(crate) fn text_field_at(&self, vp: (f32, f32), x: f32, y: f32) -> bool {
-        if self.preset_menu.is_some() { return false; }
+        if self.dropdown.is_some() { return false; }
         let clip = if self.modal_open() {
             let layout = self.picker_layout(vp);
             if hit(layout.search, x, y) { return true; }
@@ -3604,8 +3618,8 @@ impl Panel {
     }
     pub fn scroll(&mut self, dy: f32, cursor: (f32, f32), viewport: PageViewport) -> bool {
         let vp = viewport.size;
-        if let Some(bounds) = self.preset_menu_bounds(vp) {
-            self.preset_menu.as_mut().unwrap().scroll(bounds, dy, cursor);
+        if let Some(bounds) = self.dropdown_bounds(vp) {
+            self.dropdown.as_mut().unwrap().scroll(bounds, dy, cursor);
             return true;
         }
         if self.modal_open() { self.picker_scroll(dy, cursor, vp); return true; }
@@ -3653,9 +3667,12 @@ impl Panel {
             return false;
         }
         self.card_drag = None;
-        if let Some(bounds) = self.preset_menu_bounds(vp) {
-            let menu = self.preset_menu.take().unwrap();
-            if let Some(row) = menu.row_at(bounds, x, y) { self.choose_preset_row(row); }
+        if let Some(bounds) = self.dropdown_bounds(vp) {
+            if let Some(row) = self.dropdown.as_ref().unwrap().row_at(bounds, x, y) {
+                self.choose_dropdown_row(row);
+            } else {
+                self.dropdown = None;
+            }
             return true;
         }
         if self.modal_open() { return self.picker_click(x, y, vp); }
@@ -3776,9 +3793,10 @@ impl Panel {
                 0 if self.preset_name.is_some()=>self.text_cursor.press(x),
                 0 => {
                     if self.finish_field_edit() {
-                        let count = self.descriptors[self.selected].presets.len() + 1;
+                        let presets = &self.descriptors[self.selected].presets;
+                        let labels = std::iter::once("Default".to_owned()).chain(presets.iter().map(|p| p.name.clone())).collect();
                         let selected = self.preset.checked_add(1).unwrap_or(0);
-                        self.preset_menu = Some(preset_menu::PresetMenu::new(count, selected));
+                        self.dropdown = Some(Dropdown::new(DropdownTarget::Preset, labels, Some(selected)));
                     }
                 }
                 1|2=>{let count=self.descriptors[self.selected].presets.len()+1;let at=if self.preset<count-1{self.preset+1}else{0};let next=if button==1{(at+count-1)%count}else{(at+1)%count};self.preset=if next==0{usize::MAX}else{next-1};self.apply_preset();},
@@ -3813,11 +3831,12 @@ impl Panel {
                             numeric(*min, *max, *integer, self.slider_fraction(row, x))
                     }
                     Kind::Enum(choices) => {
-                        let n = choices
-                            .iter()
-                            .position(|c| c.value == self.settings[&f.key])
-                            .map_or(0, |i| (i + 1) % choices.len());
-                        self.settings[&f.key] = choices[n].value.clone();
+                        let selected = choices.iter().position(|c| self.settings.get(&f.key) == Some(&c.value));
+                        let labels = choices.iter().map(|c| c.title.clone().unwrap_or_else(|| display_value(&c.value))).collect();
+                        if self.finish_field_edit() {
+                            self.dropdown = Some(Dropdown::new(DropdownTarget::Setting(i), labels, selected));
+                        }
+                        return true;
                     }
                     Kind::Bool => {
                         self.settings[&f.key] =
@@ -4563,7 +4582,7 @@ impl Panel {
     /// settings column so it covers the picture, never another setting.
     fn draw_tooltip(&self, items: &mut Vec<Item>, viewport: PageViewport, clip: RectPx) {
         let vp = viewport.size;
-        if self.preset_menu.is_some() || self.card_drag.is_some() || self.dragging.is_some() {
+        if self.dropdown.is_some() || self.card_drag.is_some() || self.dragging.is_some() {
             return;
         }
         if let Some((tip, y)) = self.preset_tip(vp) {
@@ -6208,7 +6227,10 @@ mod tests {
         let vp = (1280.0, 900.0);
         let r = panel.row(row, vp);
         assert!(panel.click(r.x + r.w / 2.0, r.y + 25.0, PageViewport::new(vp, true)));
-        assert_eq!(panel.settings[DOWNSIZE_KEY], json!(2), "a click cycles to the 2x choice");
+        assert_eq!(panel.settings[DOWNSIZE_KEY], json!(1));
+        panel.key(Key::Down);
+        panel.key(Key::Enter);
+        assert_eq!(panel.settings[DOWNSIZE_KEY], json!(2));
         panel.enabled[scaling] = true;
         let chain = panel.chain();
         let stage = chain.iter().find(|(id, _)| id == "example.scaling").unwrap();
@@ -6250,6 +6272,8 @@ mod tests {
         let i = panel.fields.iter().position(|f| f.key == "mode").unwrap();
         let row = panel.row(i, vp);
         panel.click(row.x + 20.0, row.y + 25.0, viewport);
+        let menu = panel.dropdown_bounds(vp).unwrap();
+        panel.click(menu.x + 16.0, menu.y + 44.0, viewport);
         assert_eq!(panel.settings["mode"], json!("b"));
         let i = panel.fields.iter().position(|f| f.key == "path").unwrap();
         let row = panel.row(i, vp);

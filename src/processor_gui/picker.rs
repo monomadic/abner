@@ -206,12 +206,7 @@ impl Panel {
             }));
             set_caret(items, &self.text_cursor);
         } else {
-            let label = RectPx { w: field.w - 14.0, ..field };
-            items.push(Item::TriangleDown {
-                r: RectPx { x: field.x + field.w - 12.0, y: field.y + 10.0, w: 7.0, h: 4.0 },
-                color: hex_color(if self.preset_menu.is_some() { 0xff8d28 } else { 0xc8c8c8 }),
-                radius: 0.5,
-            });
+            let label = self.dropdown_trigger(items, field, DropdownTarget::Preset);
             interface_center(items, label, name, 10.0, 0xc8c8c8);
         }
         for (button, index) in buttons.into_iter().zip(PRESET_ICONS) {
@@ -223,7 +218,7 @@ impl Panel {
     }
 
     pub(crate) fn modal_open(&self) -> bool {
-        self.open && (self.picker.is_some() || self.preset_menu.is_some())
+        self.open && (self.picker.is_some() || self.dropdown.is_some())
     }
     pub(super) fn chain_focus(&self) -> usize {
         self.picker.as_ref().map_or(self.selected, |p| p.focus)
@@ -235,7 +230,7 @@ impl Panel {
         if self.picker.is_some() {
             return;
         }
-        self.preset_menu = None;
+        self.dropdown = None;
         self.picker_applied = false;
         self.card_drag = None;
         self.dragging = None;
@@ -722,7 +717,7 @@ impl Panel {
     pub(crate) fn draw_picker_with_caption(&self, items: &mut Vec<Item>, viewport: PageViewport, caption: &str) {
         let vp = viewport.size;
         let Some(p) = self.picker.as_ref().filter(|_| self.open) else {
-            if self.open { self.draw_preset_menu(items, vp); }
+            if self.open { self.draw_dropdown(items, vp); }
             return;
         };
         let l = self.picker_layout(vp);
@@ -1081,7 +1076,7 @@ impl Panel {
                 (l.cancel.x - footer.x - 40.0).max(1.0),
             );
         }
-        self.draw_preset_menu(items, vp);
+        self.draw_dropdown(items, vp);
     }
 }
 fn text_center(items: &mut Vec<Item>, r: RectPx, label: &str, size: f32, color: u32) {
@@ -1277,7 +1272,7 @@ mod tests {
             let field = panel.preset_buttons(vp)[0];
             let open = |p: &mut Panel| assert!(p.click(field.x + 5.0, field.y + 5.0, viewport));
             open(&mut panel);
-            let bounds = panel.preset_menu_bounds(vp).unwrap();
+            let bounds = panel.dropdown_bounds(vp).unwrap();
             let mut items = Vec::new();
             panel.draw_picker(&mut items, viewport);
             assert!(items.iter().any(|i| matches!(i, Item::Text(t) if t.text == "Preset 1")));
@@ -1294,11 +1289,35 @@ mod tests {
             panel.key(Key::Escape);
             open(&mut panel);
             panel.click(0.0, 0.0, viewport);
-            assert!(panel.preset_menu.is_none());
+            assert!(panel.dropdown.is_none());
             assert_eq!(panel.settings["amount"], json!(0.9));
             assert_eq!(panel.modal_open(), in_catalog);
         }
     }
+    #[test]
+    fn catalog_setting_dropdown_edits_only_the_draft() {
+        let mut panel = catalog();
+        panel.enter();
+        panel.open_picker();
+        let viewport = PageViewport::new((1280.0, 800.0), true);
+        let i = panel.fields.iter().position(|f| f.key == "mode").unwrap();
+        let field = panel.choice_box(panel.row(i, viewport.size));
+        let open = |panel: &mut Panel| {
+            assert!(panel.click(field.x + 8.0, field.y + 10.0, viewport));
+            assert!(panel.dropdown.is_some());
+        };
+        open(&mut panel);
+        panel.key(Key::Down);
+        panel.key(Key::Escape);
+        assert_eq!(panel.settings["mode"], json!("a"));
+        open(&mut panel);
+        panel.key(Key::Down);
+        panel.key(Key::Enter);
+        assert_eq!(panel.settings["mode"], json!("b"));
+        assert_eq!(panel.saved[panel.selected]["mode"], json!("a"));
+        assert!(panel.modal_open());
+    }
+
     #[test]
     fn build_status_follows_the_selected_processor_and_hides_unspecified_values() {
         let mut p = catalog();

@@ -1,4 +1,4 @@
-//! Preset list shared by the Process inspector and catalog dialog.
+//! Choice list shared by the Process inspector and catalog dialog.
 use super::*;
 use figleaf::StrokeAlign;
 
@@ -6,17 +6,31 @@ const ROW: f32 = 26.0;
 const PAD: f32 = 4.0;
 const MAX_ROWS: usize = 6;
 
-pub(super) struct PresetMenu {
-    count: usize,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DropdownTarget {
+    Preset,
+    Setting(usize),
+}
+
+pub(super) struct Dropdown {
+    target: DropdownTarget,
+    labels: Vec<String>,
+    selected: Option<usize>,
     pub(super) focus: usize,
     offset: f32,
 }
 
-impl PresetMenu {
-    pub(super) fn new(count: usize, selected: usize) -> Self {
+impl Dropdown {
+    pub(super) fn new(
+        target: DropdownTarget,
+        labels: Vec<String>,
+        selected: Option<usize>,
+    ) -> Self {
         let mut menu = Self {
-            count,
-            focus: selected,
+            target,
+            labels,
+            selected,
+            focus: selected.unwrap_or(0),
             offset: 0.0,
         };
         menu.reveal_focus();
@@ -24,7 +38,7 @@ impl PresetMenu {
     }
 
     fn max_offset(&self) -> f32 {
-        self.count.saturating_sub(MAX_ROWS) as f32 * ROW
+        self.labels.len().saturating_sub(MAX_ROWS) as f32 * ROW
     }
 
     fn reveal_focus(&mut self) {
@@ -36,7 +50,7 @@ impl PresetMenu {
 
     pub(super) fn step(&mut self, down: bool) {
         self.focus = if down {
-            (self.focus + 1).min(self.count - 1)
+            (self.focus + 1).min(self.labels.len() - 1)
         } else {
             self.focus.saturating_sub(1)
         };
@@ -44,7 +58,7 @@ impl PresetMenu {
     }
 
     fn bounds(&self, field: RectPx, vp: (f32, f32)) -> RectPx {
-        let h = self.count.min(MAX_ROWS) as f32 * ROW + 2.0 * PAD;
+        let h = self.labels.len().min(MAX_ROWS) as f32 * ROW + 2.0 * PAD;
         let w = field.w.max(180.0).min(vp.0);
         let below = field.y + field.h + 3.0;
         RectPx {
@@ -81,23 +95,69 @@ impl PresetMenu {
 }
 
 impl Panel {
-    pub(super) fn preset_menu_bounds(&self, vp: (f32, f32)) -> Option<RectPx> {
-        self.preset_menu
+    pub(super) fn dropdown_trigger(
+        &self,
+        items: &mut Vec<Item>,
+        field: RectPx,
+        target: DropdownTarget,
+    ) -> RectPx {
+        let active = self
+            .dropdown
             .as_ref()
-            .map(|menu| menu.bounds(self.preset_buttons(vp)[0], vp))
+            .is_some_and(|menu| menu.target == target);
+        items.push(Item::TriangleDown {
+            r: RectPx {
+                x: field.x + field.w - 12.0,
+                y: field.y + field.h / 2.0 - 2.0,
+                w: 7.0,
+                h: 4.0,
+            },
+            color: hex_color(if active { 0xff8d28 } else { 0xc8c8c8 }),
+            radius: 0.5,
+        });
+        RectPx {
+            w: field.w - 14.0,
+            ..field
+        }
     }
 
-    pub(super) fn choose_preset_row(&mut self, row: usize) {
-        self.preset_menu = None;
-        self.preset = row.checked_sub(1).unwrap_or(usize::MAX);
-        self.apply_preset();
+    pub(super) fn dropdown_bounds(&self, vp: (f32, f32)) -> Option<RectPx> {
+        self.dropdown.as_ref().map(|menu| {
+            let field = match menu.target {
+                DropdownTarget::Preset => self.preset_buttons(vp)[0],
+                DropdownTarget::Setting(i) => self.choice_box(self.row(i, vp)),
+            };
+            menu.bounds(field, vp)
+        })
     }
 
-    pub(super) fn draw_preset_menu(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
-        let Some(menu) = &self.preset_menu else {
+    pub(super) fn choose_dropdown_row(&mut self, row: usize) {
+        let Some(menu) = self.dropdown.take() else {
             return;
         };
-        let bounds = menu.bounds(self.preset_buttons(vp)[0], vp);
+        match menu.target {
+            DropdownTarget::Preset => {
+                self.preset = row.checked_sub(1).unwrap_or(usize::MAX);
+                self.apply_preset();
+            }
+            DropdownTarget::Setting(i) => {
+                let field = &self.fields[i];
+                if let Kind::Enum(choices) = &field.kind {
+                    let value = &choices[row].value;
+                    if self.settings.get(&field.key) != Some(value) {
+                        self.settings[&field.key] = value.clone();
+                        self.changed();
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn draw_dropdown(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
+        let Some(menu) = &self.dropdown else {
+            return;
+        };
+        let bounds = self.dropdown_bounds(vp).unwrap();
         items.push(Item::Clip(None));
         items.push(Item::Shadow {
             r: bounds,
@@ -118,8 +178,7 @@ impl Panel {
         };
         items.push(Item::Clip(Some(list)));
         let first = (menu.offset / ROW) as usize;
-        let presets = &self.descriptors[self.selected].presets;
-        for index in first..(first + MAX_ROWS + 1).min(menu.count) {
+        for index in first..(first + MAX_ROWS + 1).min(menu.labels.len()) {
             let row = RectPx {
                 y: list.y + index as f32 * ROW - menu.offset,
                 h: ROW,
@@ -130,7 +189,7 @@ impl Panel {
                     picker::ui_shape(row, hex_color(0x36383b)).radius(3.0),
                 ));
             }
-            let selected = self.preset.checked_add(1).unwrap_or(0) == index;
+            let selected = menu.selected == Some(index);
             if selected {
                 let marker = RectPx {
                     x: row.x + 6.0,
@@ -142,22 +201,19 @@ impl Panel {
                     picker::ui_shape(marker, hex_color(0xff8d28)).radius(1.5),
                 ));
             }
-            let name = index
-                .checked_sub(1)
-                .map_or("Default", |i| presets[i].name.as_str());
             ui_label(
                 items,
                 row.x + 16.0,
                 row.y + ROW / 2.0,
                 11.0,
                 WORKSPACE_TEXT,
-                name,
+                &menu.labels[index],
                 Align::Left,
                 row.w - 24.0,
             );
         }
         if menu.max_offset() > 0.0 {
-            let h = list.h * MAX_ROWS as f32 / menu.count as f32;
+            let h = list.h * MAX_ROWS as f32 / menu.labels.len() as f32;
             let thumb = RectPx {
                 x: list.x + list.w - 3.0,
                 y: list.y + (list.h - h) * menu.offset / menu.max_offset(),
