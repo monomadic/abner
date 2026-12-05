@@ -1324,7 +1324,7 @@ impl Page {
     }
 
     pub(crate) fn text_field_at(&self, viewport: PageViewport, x: f32, y: f32) -> bool {
-        viewport.panel_visible() && hit(self.settings(self.layout(viewport)).filename, x, y)
+        !self.dropdown_open() && viewport.panel_visible() && hit(self.settings(self.layout(viewport)).filename, x, y)
     }
 
     pub fn click(&self, viewport: PageViewport, x: f32, y: f32) -> Option<Action> {
@@ -1554,6 +1554,7 @@ impl Page {
         view: (f32,(f32,f32)),
     ) {
         let vp = viewport.size;
+        let cursor = (!self.dropdown_open()).then_some(cursor);
         if !show_ui {
             let f = self.current();
             let dims = f
@@ -1625,7 +1626,7 @@ impl Page {
         surface(items,RectPx{w:l.seek.w * (time / if self.record.is_some() { self.duration.max(0.001) } else { crate::cut::output_duration(&self.keeps, info.duration).max(0.001) }).clamp(0., 1.) as f32,..l.seek},0x0059ff,0.);
         crate::app::footer_bar(items, vp);
         for ExportControl { rect: r, label: t, selected, action: a, enabled } in self.actions(viewport) {
-            let hovered = enabled && hit(r, cursor.0, cursor.1);
+            let hovered = enabled && cursor.is_some_and(|(x, y)| hit(r, x, y));
             let disabled = !enabled;
             match a {
                 Action::Selector(target) => {
@@ -2115,6 +2116,36 @@ mod tests {
             let r = control.rect;
             assert_eq!(page.click(viewport, r.x + r.w / 2., r.y + r.h / 2.), None);
         }
+    }
+
+    #[test]
+    fn dropdown_hover_highlights_the_menu_and_leaves_the_covered_selector_idle() {
+        let viewport = PageViewport::new((1280., 800.), true);
+        let mut page = Page::default();
+        page.enter();
+        let info = VideoInfo {
+            path: "source.mov".into(), width: 32, height: 24, fps: 24., duration: 1.,
+            codec: "prores".into(), pix_fmt: String::new(), bit_rate: None, file_size: 0, rotation: None,
+        };
+        let settings = page.settings(page.layout(viewport));
+        let covered = Selector::Container.field(&settings);
+        let cursor = (covered.x + 12., covered.y + covered.h / 2.);
+        let color = |page: &Page| {
+            let mut items = Vec::new();
+            page.draw(&mut items, viewport, 0, 1, &info, cursor, 0., true, (1., (0.5, 0.5)));
+            items.into_iter().find_map(|item| match item {
+                Item::Rect(r) if r.r.x == covered.x && r.r.y == covered.y && r.r.h == covered.h => Some(r.color),
+                _ => None,
+            }).unwrap()
+        };
+        assert_eq!(color(&page), hex_color(0x1a1a1a));
+        page.apply(Action::Selector(Selector::Codec));
+        let row = page.dropdown.as_ref().unwrap().row_at(page.dropdown_bounds(viewport).unwrap(), cursor.0, cursor.1).unwrap();
+        page.dropdown_hover(viewport, cursor.0, cursor.1);
+        assert_eq!(page.dropdown.as_ref().unwrap().focus, row);
+        assert_eq!(color(&page), hex_color(0x0a0a0a));
+        page.key(Key::Escape);
+        assert_eq!(color(&page), hex_color(0x1a1a1a));
     }
 
     #[test]
