@@ -630,17 +630,23 @@ impl Panel {
         }
     }
 
-    pub(crate) fn empty_pipeline_button(&self, viewport: PageViewport) -> RectPx {
+    pub(crate) fn pipeline_button(&self, viewport: PageViewport) -> RectPx {
         let vp = viewport.size;
         let width = (viewport.panel_width - 44.).min(174.);
+        let y = if self.added.iter().any(|v| *v) {
+            let list = self.list(viewport);
+            list.y + pipeline_rows_height(self.visible().len()).min(list.h) + 2. * GROUP_PAD
+        } else {
+            self.group_top(vp) + (self.detail(viewport).0.y - 16. - self.group_top(vp)) * 0.328
+        };
         RectPx {
             x: viewport.panel_x + (viewport.panel_width - width) / 2.,
-            y: self.group_top(vp) + (self.detail(viewport).0.y - 16.0 - self.group_top(vp)) * 0.328,
+            y,
             w: width,
-            h: 32.0,
+            h: PIPELINE_BUTTON_H,
         }
     }
-    fn draw_empty_pipeline_button(&self, items: &mut Vec<Item>, r: RectPx) {
+    pub(super) fn draw_pipeline_button(&self, items: &mut Vec<Item>, r: RectPx, label: &str) {
         items.push(Item::Rect(RectItem {
             radius: 7.0,
             border_w: 1.0,
@@ -654,7 +660,7 @@ impl Panel {
                 }),
             )
         }));
-        text_center(items, r, "Edit Pipeline", 11.0, 0xa3a3a3);
+        text_center(items, r, label, 11.0, 0xa3a3a3);
     }
     pub(super) fn draw_empty_chain(&self, items: &mut Vec<Item>, viewport: PageViewport) {
         let vp = viewport.size;
@@ -679,8 +685,8 @@ impl Panel {
             radius: 10.0,
             ..RectItem::new(box_r, hex_color(0x0f0f0f))
         }));
-        let b = self.empty_pipeline_button(viewport);
-        self.draw_empty_pipeline_button(items, b);
+        let b = self.pipeline_button(viewport);
+        self.draw_pipeline_button(items, b, "+ Add Processor");
         if b.y + 100. <= box_r.y + box_r.h {
             for (i, line) in [
                 "Choose a processor",
@@ -1377,7 +1383,7 @@ mod tests {
         assert_eq!(p.build_statuses.len(), 1);
     }
     #[test]
-    fn populated_rail_contains_rows_and_omits_the_pipeline_button() {
+    fn populated_rail_shows_edit_pipeline_below_the_rows() {
         let mut registry = Registry::default();
         for id in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"] {
             registry.register(Box::new(Example(id))).unwrap();
@@ -1398,7 +1404,12 @@ mod tests {
                         _ => None,
                     })
                     .unwrap();
-                assert!(!items.iter().any(|item| matches!(item, Item::Text(t) if t.text == "Edit Pipeline")));
+                assert!(items.iter().any(|item| matches!(item, Item::Text(t) if t.text == "Edit Pipeline")));
+                let button = p.pipeline_button(viewport);
+                assert!(button.y >= group.y + group.h);
+                assert!(button.y + button.h <= p.detail(viewport).0.y);
+                assert!(p.click(button.x + 5., button.y + 5., viewport) && p.modal_open());
+                p.cancel_picker();
                 let list = p.list(viewport);
                 let three_rows = 2. * CARD_PITCH + ROW_H;
                 assert!(list.h >= three_rows);
@@ -1420,7 +1431,10 @@ mod tests {
         assert!(p.chain().is_empty());
         assert!(!p.modifies_video());
         assert_eq!(p.viewer(PageViewport::new((1280.0, 800.0), true)).w, 1090.0);
-        let b = p.empty_pipeline_button(PageViewport::new((1280.0, 800.0), true));
+        let mut items = Vec::new();
+        p.draw_rail(&mut items, PageViewport::new((1280., 800.), true));
+        assert!(items.iter().any(|item| matches!(item, Item::Text(t) if t.text == "+ Add Processor")));
+        let b = p.pipeline_button(PageViewport::new((1280.0, 800.0), true));
         assert!(p.click(b.x + 10.0, b.y + 10.0, PageViewport::new((1280.0, 800.0), true)));
         assert!(p.modal_open());
         assert_eq!(p.catalog_visible().len(), 3);

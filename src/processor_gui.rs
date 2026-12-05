@@ -48,6 +48,8 @@ const BLUE: [f32; 4] = [0.04, 0.33, 0.7, 1.0];
 const CARD_PITCH: f32 = 33.0;
 const ROW_H: f32 = 30.0;
 const GROUP_PAD: f32 = 7.0;
+const PIPELINE_BUTTON_H: f32 = 32.;
+const PIPELINE_FOOTER_H: f32 = PIPELINE_BUTTON_H + 2. * GROUP_PAD;
 
 /// Height of the processor cards and their gaps, including empty row space.
 fn pipeline_rows_height(count: usize) -> f32 {
@@ -2787,7 +2789,7 @@ impl Panel {
             return (none, none);
         }
         let t = self.detail_fold.fraction();
-        let room = bottom - self.list_top(vp) - GROUP_PAD - RAIL_GRIP_H;
+        let room = bottom - self.list_top(vp) - GROUP_PAD - RAIL_GRIP_H - PIPELINE_FOOTER_H;
         let rows = pipeline_rows_height(self.visible().len());
         let available = (room - rows).max(RAIL_INSPECTOR_H).min(room - pipeline_rows_height(0));
         let shown = (available * t * t * (3.0 - 2.0 * t)).round();
@@ -2802,7 +2804,7 @@ impl Panel {
         let (grip, _) = self.detail(viewport);
         let y = self.list_top(vp);
         let end = if grip.h > 0.0 { grip.y } else { Self::actions_top(vp) };
-        RectPx { x: viewport.panel_x, y, w: viewport.panel_width, h: (end - GROUP_PAD - y).max(CARD_PITCH) }
+        RectPx { x: viewport.panel_x, y, w: viewport.panel_width, h: (end - GROUP_PAD - PIPELINE_FOOTER_H - y).max(CARD_PITCH) }
     }
     /// Processor `i`'s row; a row the filter hides has no area.
     fn card(&self, i: usize, viewport: PageViewport) -> RectPx {
@@ -3735,7 +3737,7 @@ impl Panel {
             self.clear_pipeline();
             return true;
         }
-        if viewport.panel_visible() && !self.added.iter().any(|v| *v) && hit(self.empty_pipeline_button(viewport), x, y) {
+        if viewport.panel_visible() && hit(self.pipeline_button(viewport), x, y) {
             self.open_picker();
             return true;
         }
@@ -4287,6 +4289,7 @@ impl Panel {
             items.push(Item::Rect(RectItem { radius: 14.0, border_w: 1.0, border_color: hex_color(0x2e2e2e),
                 ..RectItem::new(RectPx { x: viewport.panel_x + RAIL_PAD_X, y: top, w: l - 2.0 * RAIL_PAD_X, h }, hex_color(0x121212)) }));
         }
+        self.draw_pipeline_button(items, self.pipeline_button(viewport), "Edit Pipeline");
         items.push(Item::Clip(Some(list)));
         let now = Instant::now();
         for &i in &visible {
@@ -5055,7 +5058,7 @@ mod tests {
         assert!(p.click(clear.x + 2., clear.y + 2., viewport));
         assert!(p.visible().is_empty() && p.export_setup().1.is_empty());
         assert_eq!(p.visible_renders().count(), 1);
-        let edit = p.empty_pipeline_button(viewport);
+        let edit = p.pipeline_button(viewport);
         assert!(p.click(edit.x + 2., edit.y + 2., viewport) && p.modal_open());
     }
 
