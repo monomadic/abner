@@ -1230,7 +1230,13 @@ impl App {
             && (x - l.rail).abs() <= 5.0 && y >= HEADER_H && y < l.transport.y
     }
 
+    fn dropdown_open(&self) -> bool {
+        self.export_page.dropdown_open() || self.processors.dropdown_open()
+            || self.segment_dialog.as_ref().is_some_and(|d| d.panel.dropdown_open())
+    }
+
     pub fn crop_cursor(&self) -> Option<CropCursor> {
+        if self.dropdown_open() { return None; }
         let (x, y) = self.cursor;
         if self.show_ui && self.cursor_inside && self.leave_prompt.is_none() {
             if let Some(d) = &self.segment_dialog { return d.panel.text_field_at(self.vp,x,y).then_some(CropCursor::Text); }
@@ -2999,6 +3005,12 @@ impl App {
             self.export_page.dropdown_hover(viewport, x, y);
             return;
         }
+        if self.processors.dropdown_open() {
+            self.cursor = (x, y);
+            self.cursor_inside = true;
+            self.processors.pointer(x, y, viewport);
+            return;
+        }
         if self.detection_sensitivity_drag {
             self.set_detection_sensitivity(x);
             self.cursor = (x, y);
@@ -3445,7 +3457,7 @@ impl App {
     /// sits under it stays put, and every stream shares the resulting
     /// center. Positive delta = fingers spreading = zoom in.
     pub fn pinch(&mut self, delta: f32) {
-        if self.segment_dialog.is_some() || self.processors.modal_open() { return; }
+        if self.segment_dialog.is_some() || self.processors.modal_open() || self.export_page.dropdown_open() { return; }
         self.stroke_last = None;
         if self.ready() && !self.export_page.open && !self.processors.open && self.cut_mode && self.show_ui && self.cut_over_panel() {
             let lane = self.cut_lanes().video;
@@ -4014,7 +4026,7 @@ impl App {
                         h: vp.1 - HEADER_H - STATUS_H }, WORKSPACE_PANEL)));
                     let button = viewport.compact_button();
                     draw_sidebar_toggle(&mut items, button, false, false,
-                        self.cursor_inside && contains(button, self.cursor.0, self.cursor.1));
+                        self.cursor_inside && !self.dropdown_open() && contains(button, self.cursor.0, self.cursor.1));
                 }
             }
             self.build_header(&mut items);
@@ -4035,7 +4047,7 @@ impl App {
                 let hint = if self.keys.fullscreen_video == Key::Enter && self.editor.is_none()
                     && !self.export_page.editing_filename() { "↵" } else { "" };
                 draw_cut_footer_button(&mut items, r, "Fullscreen", hint, false,
-                    self.cursor_inside && contains(r, self.cursor.0, self.cursor.1), false);
+                    self.cursor_inside && !self.dropdown_open() && contains(r, self.cursor.0, self.cursor.1), false);
             }
             if let Some(d) = &self.segment_dialog {
                 d.panel.draw_picker_with_caption(&mut items, self.page_viewport(),
@@ -5473,7 +5485,7 @@ impl App {
     /// Append Export to the current page’s footer actions.
     fn draw_footer_end(&self, items: &mut Vec<Item>) {
         let r = self.footer_export();
-        let hovered = contains(r, self.cursor.0, self.cursor.1) && self.cursor_inside;
+        let hovered = self.cursor_inside && !self.dropdown_open() && contains(r, self.cursor.0, self.cursor.1);
         let disabled = !self.can_export() || self.export_busy();
         draw_cut_footer_button(items, r, "Export", "⌘E", false, hovered && !disabled, disabled);
 
@@ -7286,7 +7298,7 @@ impl App {
     /// Only unoccupied header background behaves like a native titlebar.
     /// Keep the entire tab housing (including gaps) and action buttons interactive.
     pub fn titlebar_background(&self, x: f32, y: f32) -> bool {
-        if self.fullscreen || !self.show_ui || !(78.0..self.vp.0).contains(&x)
+        if self.dropdown_open() || self.fullscreen || !self.show_ui || !(78.0..self.vp.0).contains(&x)
             || !(0.0..HEADER_H).contains(&y) { return false; }
         !self.ready() || (!contains(self.header_tabs(), x, y)
             && !self.header_controls().iter().any(|c| c.contains(x,y)))
@@ -7304,7 +7316,7 @@ impl App {
     fn build_header(&self, items: &mut Vec<Item>) {
         use figleaf::{Rect, Shape};
         items.push(Item::Shape(Shape::rect(Rect::new(0., 0., self.vp.0, HEADER_H)).fill(hex_color(HEADER_PANEL))));
-        let can_hover = self.cursor_inside;
+        let can_hover = self.cursor_inside && !self.dropdown_open();
         self.mode_selector().draw(items, self.cursor, can_hover, self.processors.preview_progress());
         static SIDEBAR: std::sync::LazyLock<figleaf::Image> = std::sync::LazyLock::new(||
             crate::render::toolbar_icon_image(include_bytes!("../assets/header-icons/sidebar.svg")));

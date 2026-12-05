@@ -2896,7 +2896,7 @@ impl Panel {
     }
     fn draw_processor_card(&self, items: &mut Vec<Item>, i: usize, c: RectPx, floating: bool) {
         let active = i == self.selected;
-        let hover = self.card_drag.is_none() && hit(c, self.cursor.0, self.cursor.1);
+        let hover = self.card_drag.is_none() && self.hovered(c);
         if floating {
             items.push(Item::Rect(RectItem { radius: 10.0,
                 ..RectItem::new(RectPx { x: c.x - 3.0, y: c.y + 4.0, w: c.w + 6.0, h: c.h + 4.0 },
@@ -3229,9 +3229,9 @@ impl Panel {
         self.draw_fields(items, viewport, self.fields_clip(vp));
         let [preview, export] = self.inspector_actions(vp);
         for (r, label, disabled) in [(preview, self.preview_label(), !self.busy && !self.modifies_video()), (export, "Export", false)] {
-            draw_panel_button(items, r, label, "", false, hit(r, self.cursor.0, self.cursor.1), disabled);
+            draw_panel_button(items, r, label, "", false, self.hovered(r), disabled);
         }
-        let over = |b: RectPx| hit(b, self.cursor.0, self.cursor.1);
+        let over = |b: RectPx| self.hovered(b);
         let inset = |b: RectPx| RectPx { x: b.x + 1.0, w: (b.w - 2.0).max(0.0), ..b };
         let looped = self.loop_button(viewport);
         ButtonBar::button(items, inset(looped), "Loop", self.loop_preview, over(looped), false);
@@ -3326,7 +3326,7 @@ impl Panel {
             };
             if let Kind::Number { min, max, .. } = f.kind {
                 let value_rect = slider_value(row);
-                let hovered = hit(row, self.cursor.0, self.cursor.1);
+                let hovered = self.hovered(row);
                 let focused = editing.is_some();
                 field_title(items, row, &f.title, ink, in_picker);
                 let mut value_box = ui_shape(
@@ -3411,7 +3411,7 @@ impl Panel {
             } else if let Kind::Spatial { key, crop } = &f.kind {
                 let wide = !*crop;
                 let r = if wide { mask_tile(row) } else { spatial_button(row) };
-                let hovered = hit(r, self.cursor.0, self.cursor.1);
+                let hovered = self.hovered(r);
                 let active = self
                     .active_editor
                     .as_ref()
@@ -3510,7 +3510,7 @@ impl Panel {
                     let keys = paint.w >= 104.0;
                     for (b, label, k) in [(paint, if configured { "Edit mask" } else { "Paint mask" }, "M"), (detect, "Autodetect", "D")] {
                         draw_panel_button(items, b, label, if keys { k } else { "" }, false,
-                            hit(b, self.cursor.0, self.cursor.1), false);
+                            self.hovered(b), false);
                     }
                 }
             } else if matches!(f.kind, Kind::Bool) {
@@ -3529,7 +3529,7 @@ impl Panel {
             } else {
                 let is_choice = matches!(f.kind, Kind::Enum(_));
                 let r = if is_choice { self.choice_box(row) } else { self.value_box(row) };
-                let hovered = hit(r, self.cursor.0, self.cursor.1);
+                let hovered = self.hovered(r);
                 let focused = editing.is_some();
                 items.push(Item::Shape(
                     ui_shape(
@@ -4323,7 +4323,7 @@ impl Panel {
             return;
         }
         if pane.h > 0.0 {
-            let over = |r: RectPx| hit(r, self.cursor.0, self.cursor.1);
+            let over = |r: RectPx| self.hovered(r);
             // Full layout anchored at the top, clipped while it folds.
             items.push(Item::Clip(Some(pane)));
             let list = self.renders_list(viewport);
@@ -4423,7 +4423,7 @@ impl Panel {
             }
             items.push(Item::Clip(None));
         }
-        draw_rail_grip(items, grip, grip.w, hit(grip, self.cursor.0, self.cursor.1));
+        draw_rail_grip(items, grip, grip.w, self.hovered(grip));
     }
     /// Identity block above the presets in the Process inspector.
     fn draw_info(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
@@ -4591,7 +4591,7 @@ impl Panel {
             self.draw_preview(items, area, slot, view, false, settings, |items, video| video.draw(items, false));
             if let Some((_, panel)) = split {
                 items.push(Item::Clip(Some(viewport)));
-                self.log.draw(items, panel, self.cursor, &self.log_head(false), Some(viewport));
+                self.log.draw(items, panel, (!self.dropdown_open()).then_some(self.cursor), &self.log_head(false), Some(viewport));
             }
             items.push(Item::Clip(None));
             return;
@@ -4615,7 +4615,7 @@ impl Panel {
             self.draw_preview(items, self.preview_area(viewport, true), slot, view, true, settings, draw_video);
             if !self.editor_bar && self.active_editor.is_none() {
                 board.clip(items);
-                board.draw_selector(items, self.comparison, self.comparing(), Some(self.cursor));
+                board.draw_selector(items, self.comparison, self.comparing(), (!self.dropdown_open()).then_some(self.cursor));
             }
         });
         items.push(Item::Clip(Some(r)));
@@ -4701,7 +4701,7 @@ impl Panel {
             self.push_tip(items, viewport, y, tip.into());
             return;
         }
-        if !hit(clip, self.cursor.0, self.cursor.1) {
+        if !self.hovered(clip) {
             return;
         }
         let Some((i, f)) = self
@@ -4727,7 +4727,7 @@ impl Panel {
     /// (not while the name is being typed), and the y of that field.
     fn preset_tip(&self, vp: (f32, f32)) -> Option<(&str, f32)> {
         let field = self.preset_buttons(vp)[0];
-        if self.preset_name.is_some() || !hit(field, self.cursor.0, self.cursor.1) {
+        if self.preset_name.is_some() || !self.hovered(field) {
             return None;
         }
         let preset = self.descriptors.get(self.selected)?.presets.get(self.preset)?;
@@ -4942,14 +4942,14 @@ impl Panel {
     fn draw_progress(&self, items: &mut Vec<Item>, viewport: PageViewport, outer: RectPx) {
         let r = self.progress_panel(viewport);
         if r.h <= 0.0 { return; }
-        self.log.draw(items, r, self.cursor, &self.log_head(true), Some(outer));
+        self.log.draw(items, r, (!self.dropdown_open()).then_some(self.cursor), &self.log_head(true), Some(outer));
     }
     fn draw_transport(&self, items: &mut Vec<Item>, viewport: PageViewport) {
         let transport = self.transport(viewport);
         for (button, b) in transport.buttons() {
             // Bare glyphs, as the reference draws them: no box, the hover
             // lifts the ink to white and names the control beneath.
-            let hover = hit(b, self.cursor.0, self.cursor.1);
+            let hover = self.hovered(b);
             let ink = if button == PreviewButton::PlayPause { FRAME_INK } else if hover { hex_color(0xffffff) } else { WORKSPACE_DIM };
             if button == PreviewButton::PlayPause {
                 let d = b.w.min(32.0);
@@ -4999,7 +4999,7 @@ impl Panel {
         // Export and the build stamp are `App::draw_footer_end`'s, painted after.
         let span = Self::segment_button(vp);
         draw_cut_footer_button(items, span, "Render segment", "⇧R", false,
-            hit(span, self.cursor.0, self.cursor.1), !self.modifies_video());
+            self.hovered(span), !self.modifies_video());
 
     }
 }

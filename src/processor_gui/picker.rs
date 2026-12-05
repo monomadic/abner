@@ -735,7 +735,7 @@ impl Panel {
             border_color: hex_color(0x686868),
             ..RectItem::new(
                 r,
-                hex_color(if hit(r, self.cursor.0, self.cursor.1) {
+                hex_color(if self.hovered(r) {
                     0x242424
                 } else {
                     0x0f0f0f
@@ -1370,8 +1370,12 @@ mod tests {
             panel.draw_picker(&mut items, viewport);
             assert!(items.iter().any(|i| matches!(i, Item::Text(t) if t.text == "Preset 1")));
             let cursor = (bounds.x + 15.0, bounds.y + bounds.h - 12.0);
+            panel.pointer(cursor.0, cursor.1, viewport);
+            assert_eq!(panel.dropdown.as_ref().unwrap().focus, 5);
+            assert!(!panel.hovered(bounds));
             panel.scroll(-1000.0, cursor, viewport);
             panel.click(cursor.0, cursor.1, viewport);
+            assert!(panel.hovered(bounds));
             assert_eq!(panel.settings["amount"], json!(1.0));
             open(&mut panel);
             panel.key(Key::Up);
