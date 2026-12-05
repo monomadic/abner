@@ -2412,13 +2412,13 @@ impl Panel {
             self.status = format!("Cleared {} render{}", ids.len(), if ids.len() == 1 { "" } else { "s" });
         }
     }
-    /// The Clear button in the renders heading; none while the list is empty.
+    /// Reveal Clear on pane hover, including its disabled state for an empty list.
     fn renders_clear(&self, viewport: PageViewport) -> Option<RectPx> {
         let (_, pane) = self.detail(viewport);
         let count = self.visible_renders().count();
         let r = crate::app::sidebar_clear(pane.x, pane.y + SECTION_HEAD_H / 2.0 + 2.0, pane.w, count);
         let hover_area = RectPx { x: viewport.panel_x, w: viewport.panel_width, ..pane };
-        (count > 0 && self.hovered(hover_area) && !self.modal_open() && r.y + r.h <= pane.y + pane.h).then_some(r)
+        (self.hovered(hover_area) && !self.modal_open() && r.y + r.h <= pane.y + pane.h).then_some(r)
     }
     /// History belongs to the focused source, just like its preview cache.
     fn visible_renders(&self) -> impl DoubleEndedIterator<Item = &Render> {
@@ -5042,8 +5042,13 @@ mod tests {
         let mut p = populated(registry());
         p.enter();
         p.toggle_enabled(0);
-        p.begin_render(0., "frame");
         let viewport = PageViewport::new((1280., 800.), true);
+        let (_, pane) = p.detail(viewport);
+        p.pointer(pane.x + pane.w / 2., pane.y + pane.h / 2., viewport);
+        let mut items = Vec::new();
+        p.draw_renders(&mut items, viewport);
+        assert!(items.iter().any(|i| matches!(i, Item::Text(t) if t.text == "clear" && t.color == hex_color(0x5a5a5a))));
+        p.begin_render(0., "frame");
         let card = p.card(0, viewport);
         p.pointer(card.x + 2., card.y + 2., viewport);
         let clear = p.pipeline_heading(viewport).1.unwrap();
