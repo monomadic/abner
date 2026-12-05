@@ -953,6 +953,7 @@ impl Gpu {
         let interface_axes = [figleaf::text::Axis { tag: *b"wght", value: 510. }];
         let compact = std::fs::read("/System/Library/Fonts/SFCompact.ttf").ok();
         let rounded = std::fs::read("/System/Library/Fonts/SFCompactRounded.ttf").ok();
+        let pro_rounded = std::fs::read("/System/Library/Fonts/SFNSRounded.ttf").ok();
         let semibold = [figleaf::text::Axis { tag: *b"wght", value: 600. }];
         let labels = figleaf::text::coretext::CoreText::new(&[Some(figleaf::text::FontSource {
             bytes: include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf"),
@@ -961,7 +962,9 @@ impl Gpu {
             Some(figleaf::text::FontSource { bytes: &interface_bytes, axes: &[] }),
             Some(figleaf::text::FontSource { bytes: include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"), axes: &[] }),
             Some(figleaf::text::FontSource { bytes: compact.as_deref().unwrap_or(&interface_bytes), axes: &interface_axes }),
-            Some(figleaf::text::FontSource { bytes: rounded.as_deref().unwrap_or(&interface_bytes), axes: &semibold })])
+            Some(figleaf::text::FontSource { bytes: rounded.as_deref().unwrap_or(&interface_bytes), axes: &semibold }),
+            Some(figleaf::text::FontSource { bytes: pro_rounded.as_deref().unwrap_or(&interface_bytes),
+                axes: &[figleaf::text::Axis { tag: *b"wght", value: 500. }] })])
         .expect("figleaf header and interface fonts must load");
 
         let mut gpu = Self {

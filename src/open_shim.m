@@ -97,7 +97,7 @@ void ab_sync_menus(int mode, bool has_clips, bool can_export, bool can_undo, boo
 
         view = [[NSMenu alloc] initWithTitle:@"View"];
         view.autoenablesItems = NO;
-        NSArray<NSString *> *names = @[@"Sources", @"Timeline", @"Process", @"Mask", @"Crop", @"Export"];
+        NSArray<NSString *> *names = @[@"Sources", @"Edit", @"Render", @"Mask", @"Crop", @"Export"];
         const NSInteger modes[] = {0, 3, 4, 1, 2, 5};
         for (NSUInteger i = 0; i < names.count; i++) {
             ab_item(view, names[i], @selector(selectMode:), @"", 0, modes[i], target);

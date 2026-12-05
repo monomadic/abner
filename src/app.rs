@@ -3992,6 +3992,11 @@ impl App {
                 self.draw_footer_end(&mut items);
             }
             if self.ready() {
+                let chip = self.status_chip();
+                if chip.x + chip.w <= vp.0 - 16. - status_build_width() {
+                    let (text, lamp) = self.encode_status();
+                    draw_status_chip(&mut items, chip, lamp, text, hex_color(0xc8c8c8));
+                }
                 if self.footer_fullscreen().x + 116. <= vp.0 - 16.0 - status_build_width() {
                     status_build_label(&mut items, vp, vp.1 - STATUS_H / 2.0);
                 }
@@ -4885,14 +4890,13 @@ impl App {
         self.select_workspace_mode(order[next]);
     }
 
-    /// Header (12:5): the mode selector starts at x=78, clear of the traffic
-    /// lights; fullscreen has no lights, so it slides to the outer padding.
+    /// The eight-point inset, native traffic lights and first four-point gap.
     fn header_left(&self) -> f32 {
-        if self.fullscreen { 14.0 } else { 78.0 }
+        if self.fullscreen { 8.0 } else { 74.0 }
     }
 
     fn sidebar_toggle(&self) -> RectPx {
-        RectPx { x: self.header_left(), y: 7., w: 30., h: 30. }
+        RectPx { x: self.header_left(), y: 7.25, w: 21.8164, h: 29.5 }
     }
 
     /// The right toggle (12:5 puts it 43px in from the edge); timeline only,
@@ -4911,20 +4915,18 @@ impl App {
         }
     }
 
-    /// Header tabs (MainNav 382:4686): up to 110×30 each on a
-    /// 5px gap. They shrink together so the row ends 12px short of what
-    /// the header carries at its right — the persistent encode indicator.
+    /// The four Signal keys and any temporary editor share the available width.
     fn mode_selector(&self) -> ModeSelector {
         let active = self.workspace_mode();
         let count = active.visible_tabs().count() as f32;
         let toggle = self.sidebar_toggle();
         let left = toggle.x + toggle.w + TAB_GAP;
-        let right = self.status_chip().x;
+        let right = if self.has_inspector_toggle() { self.inspector_toggle().x } else { self.vp.0 };
         let tab_w = ((right - 12.0 - left - (count - 1.) * TAB_GAP) / count).clamp(40.0, TAB_W);
         ModeSelector {
             rect: RectPx {
                 x: left,
-                y: (HEADER_H - TAB_H) / 2.0,
+                y: (HEADER_H - 1. - TAB_H) / 2.,
                 w: count * tab_w + (count-1.) * TAB_GAP,
                 h: TAB_H,
             },
@@ -4936,8 +4938,8 @@ impl App {
     fn status_chip(&self) -> RectPx {
         let (text, _) = self.encode_status();
         let w = 34.0 + text.chars().count() as f32 * (MONO_ADV * 10.0 + 0.5);
-        let inset = if self.cut_mode && self.vp.0 >= CUT_COLUMNS_MIN_W { 55.0 } else { 11.0 };
-        RectPx { x: self.vp.0 - inset - w, y: (HEADER_H - 28.0) / 2.0, w, h: 28.0 }
+        let previous = self.footer_fullscreen();
+        RectPx { x: previous.x + previous.w + FOOTER_GAP, w, ..previous }
     }
 
     fn encode_status(&self) -> (&'static str, u32) {
@@ -5186,7 +5188,7 @@ impl App {
         let secondary = hex_color(SOURCE_SECONDARY);
         let rail = SourceRailLayout::new(l, &self.videos, self.source_scroll);
         let first = rail.visible.start;
-        let heading_y = l.list.y - 10. - RAIL_HEAD_H;
+        let heading_y = l.list.y - SOURCE_LIST_TOP_PAD - RAIL_HEAD_H;
         items.push(Item::Clip(Some(RectPx { x: 0., y: HEADER_H, w: l.rail, h: heading_y + RAIL_HEAD_H - HEADER_H })));
         if self.cut_mode && l.panel > 0. {
             let info = &self.videos[self.active].info;
@@ -5835,7 +5837,7 @@ impl WorkspacePage {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Sources => "Sources", Self::Timeline => "Timeline", Self::Process => "Process",
+            Self::Sources => "Sources", Self::Timeline => "Edit", Self::Process => "Render",
             Self::Export => "Export", Self::Crop => "Crop", Self::Mask => "Mask",
         }
     }
@@ -5867,40 +5869,56 @@ impl ModeSelector {
         .collect()
     }
 
-    /// Separate outlined tabs, not a housing: an idle tab is the panel
-    /// with a 1px white/12% border and #ededec SF Pro Medium type; the
-    /// selected one carries a 2px `HEADER_RING` ring over the ring colour
-    /// at 18% and #f0f3f7 type. The design's alphas are baked with `mix()`
-    /// over the panel — linear blending would read them far too bright.
     fn draw(&self, items: &mut Vec<Item>, cursor: (f32, f32), inside: bool, preview: Option<(f32, f32)>) {
-        let ground = 0x050506;
+        use figleaf::{ImagePaint, Paint, Rect, Shape, StrokeAlign, Text, Transform, paint::Align};
+        use std::sync::LazyLock;
+        use crate::render::toolbar_icon_image;
+        static SOURCES: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/header-icons/sources.svg")));
+        static EDIT: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/header-icons/edit.svg")));
+        // Figma's wand.and.sparkles at 4×. The system SFNSRounded face omits the symbol.
+        static RENDER: LazyLock<figleaf::Image> = LazyLock::new(|| {
+            let (rgba, w, h) = crate::render::decode_png(include_bytes!("../assets/header-icons/render.png"), "Render wand");
+            figleaf::Image::new([w, h], rgba)
+        });
+        static EXPORT: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/header-icons/export.svg")));
+
+        let ink = hex_color(0x222422);
         for control in self.controls() {
+            let Action::Tool(mode) = control.action else { continue };
             let r = control.r;
             let hovered = inside && contains(r, cursor.0, cursor.1);
-            if control.selected {
-                items.push(Item::Rect(RectItem { radius: 4.0, border_w: 2.0, border_color: hex_color(HEADER_RING),
-                    ..RectItem::new(r, mix(ground, HEADER_RING, 0.18)) }));
-            } else {
-                items.push(Item::Rect(RectItem { radius: 4.0, border_w: 1.0,
-                    border_color: mix(ground, 0xffffff, if hovered { 0.28 } else { 0.12 }),
-                    ..RectItem::new(r, hex_color(ground)) }));
+            let bounds = Rect::new(r.x, r.y, r.w, r.h);
+            let fill = if hovered { 0xe4e2da } else if control.selected { 0xeeede6 } else { HEADER_PANEL };
+            items.push(Item::Shape(Shape::rect(bounds).radius(6.).fill(hex_color(fill))
+                .stroke(1., hex_color(0), StrokeAlign::Inside)));
+            let x = r.x + 11.;
+            let cy = r.y + r.h / 2.;
+            let vector = match mode {
+                WorkspacePage::Sources => Some((&*SOURCES, Rect::new(x, cy - 7., 20., 14.), Transform::IDENTITY)),
+                WorkspacePage::Timeline => Some((&*EDIT, Rect::new(0., 0., 12., 16.),
+                    Transform::new([[0., -1., x + 18.1836], [1., 0., cy - 6.]]))),
+                WorkspacePage::Process => Some((&*RENDER, Rect::new(x, cy - 8., 20., 16.), Transform::IDENTITY)),
+                WorkspacePage::Export => Some((&*EXPORT, Rect::new(x + 5.1833, cy - 8., 10.5934, 16.), Transform::IDENTITY)),
+                _ => None,
+            };
+            if let Some((image, rect, transform)) = vector {
+                items.push(Item::Shape(Shape::rect(rect).transform(transform)
+                    .paint(Paint::Image(ImagePaint::new(image.clone())))));
             }
-            if matches!(control.action, Action::Tool(WorkspacePage::Process))
-                && let Some((offset, width)) = preview
-            {
-                items.push(Item::Rect(RectItem::new(RectPx {
-                    x: r.x + r.w * offset, y: r.y + r.h - 4., w: (r.w * width).max(1.), h: 4.,
-                }, hex_color(SOURCE_RING))));
+            let inset = if matches!(mode, WorkspacePage::Crop | WorkspacePage::Mask) { 11. } else { 34. };
+            let label = Rect::new(r.x + inset, r.y, r.w - inset - 2., r.h);
+            items.push(Item::Label(Text::new(control.label, label).font(6).size(11., 16.)
+                .letter_spacing(0.5).align(Align::Start, Align::Center).color(ink).clip(label)));
+            if mode == WorkspacePage::Process && let Some((offset, width)) = preview {
+                let track = r.w - 12.;
+                items.push(Item::Shape(Shape::rect(Rect::new(r.x + 6. + track * offset,
+                    r.y + r.h - 4., (track * width).max(1.), 2.)).fill(ink)));
             }
-            let color = hex_color(if control.selected { SOURCE_INK } else if hovered { 0xffffff } else { 0xededec });
-            items.push(Item::Text(TextItem { inspector: 2, align: Align::Left, valign: VAlign::Middle,
-                tracking: 0.0337, max_width: Some(r.w - 24.0),
-                ..TextItem::new(r.x + 12.0, r.y + r.h / 2.0, 12.0, color, control.label) }));
         }
     }
 }
 
-/// The header's status chip (`Status / READY`, 382:4716): a white/9%
+/// The footer's encode status chip: a white/9%
 /// pill on the panel, a 6px lamp 10px in and mono 10px text 22px in.
 fn draw_status_chip(items: &mut Vec<Item>, r: RectPx, lamp: u32, text: &str, color: [f32; 4]) {
     let cy = r.y + r.h / 2.0;
@@ -7236,7 +7254,6 @@ impl App {
         }
     }
 
-    /// Figma x=78 (the sidebar toggle) clears the traffic lights; fullscreen needs only outer padding.
     /// Only unoccupied header background behaves like a native titlebar.
     /// Keep the entire tab housing (including gaps) and action buttons interactive.
     pub fn titlebar_background(&self, x: f32, y: f32) -> bool {
@@ -7256,21 +7273,23 @@ impl App {
     fn header_tabs(&self) -> RectPx { self.mode_selector().rect }
 
     fn build_header(&self, items: &mut Vec<Item>) {
-        items.push(Item::Rect(RectItem::new(RectPx { x: 0., y: 0., w: self.vp.0, h: HEADER_H }, hex_color(0))));
-        let toggle = self.sidebar_toggle();
-        let hover = self.cursor_inside && contains(toggle, self.cursor.0, self.cursor.1);
-        items.push(Item::Rect(RectItem { radius: 5., ..RectItem::new(toggle, hex_color(if hover { 0x333333 } else { 0x1c1d1c })) }));
-        items.push(Item::FrameIcon { x: toggle.x + 7., y: toggle.y + 7., index: 22 });
-        let r = self.header_tabs();
-        self.mode_selector().draw(items, self.cursor, self.cursor_inside, self.processors.preview_progress());
-        if self.has_inspector_toggle() {
-            let toggle = self.inspector_toggle();
-            draw_sidebar_toggle(items, toggle, true, self.show_inspector, self.cursor_inside && contains(toggle, self.cursor.0, self.cursor.1));
-        }
-        let (text, lamp) = self.encode_status();
-        let chip = self.status_chip();
-        if chip.x >= r.x + r.w + 12.0 {
-            draw_status_chip(items, chip, lamp, text, hex_color(0xc8c8c8));
+        use figleaf::{Rect, Shape, StrokeAlign};
+        items.push(Item::Shape(Shape::rect(Rect::new(0., 0., self.vp.0, HEADER_H)).fill(hex_color(HEADER_PANEL))));
+        items.push(Item::Shape(Shape::rect(Rect::new(0., HEADER_H - 1., self.vp.0, 1.)).fill(hex_color(0xc3c2be))));
+        let can_hover = self.cursor_inside;
+        self.mode_selector().draw(items, self.cursor, can_hover, self.processors.preview_progress());
+        // Reveal the panel controls when the pointer enters the titlebar.
+        if can_hover && (0.0..HEADER_H).contains(&self.cursor.1) {
+            for (r, right) in [(self.sidebar_toggle(), false), (self.inspector_toggle(), true)] {
+                if right && !self.has_inspector_toggle() { continue; }
+                let x = r.x + (r.w - 14.) / 2.;
+                let y = r.y + (r.h - 11.) / 2.;
+                let ink = hex_color(0x222422);
+                let fill = if contains(r, self.cursor.0, self.cursor.1) { 0xdad8d0 } else { HEADER_PANEL };
+                items.push(Item::Shape(Shape::rect(Rect::new(x, y, 14., 11.)).radius(2.)
+                    .fill(hex_color(fill)).stroke(1., ink, StrokeAlign::Inside)));
+                items.push(Item::Shape(Shape::rect(Rect::new(x + if right { 9. } else { 4. }, y, 1., 11.)).fill(ink)));
+            }
         }
     }
 
@@ -8428,12 +8447,11 @@ const CUT_CUE: u32 = 0xc1a9ee;
 /// A chapter flag already passed; the snap lamp.
 const CUT_FLAG_PAST: u32 = 0x393a3a;
 const CUT_LAMP: u32 = 0x20c45f;
-/// Header tab ring and selected tint (Figma `header/ink`, 382:4686).
-const HEADER_RING: u32 = 0x0088ff;
-/// Header tabs: 110×30 on a 5px gap (MainNav 382:4686).
-const TAB_W: f32 = 110.0;
-const TAB_H: f32 = 30.0;
-const TAB_GAP: f32 = 5.0;
+/// Signal header and tool keys (Figma 77:778).
+const HEADER_PANEL: u32 = 0xf4f3ed;
+const TAB_W: f32 = 112.;
+const TAB_H: f32 = 32.;
+const TAB_GAP: f32 = 4.;
 
 #[derive(Clone, Copy)]
 struct Workspace {
@@ -8486,7 +8504,7 @@ impl Workspace {
         let mini = visible && panel <= 0.0;
         let ox = rail - panel;
         let summary_h = if cut && panel > 0. { crate::processor_gui::SOURCE_SUMMARY_H } else { 0. };
-        let list_y = HEADER_H + summary_h + RAIL_HEAD_H + 10.0;
+        let list_y = HEADER_H + summary_h + RAIL_HEAD_H + SOURCE_LIST_TOP_PAD;
         let list_of = |bottom: f32, grip_y: f32| if mini {
             RectPx { x: 0.0, y: list_y, w: RAIL_MINI_W, h: (bottom - list_y).max(RAIL_MINI_PITCH) }
         } else {
@@ -8857,7 +8875,7 @@ fn draw_sidebar_toggle(items: &mut Vec<Item>, r: RectPx, right: bool, shown: boo
     }
 }
 /// Timeline Edit / Header (12:5): 44px shell with a blue selected tab.
-const CUT_HEADER_H: f32 = 44.0;
+const CUT_HEADER_H: f32 = 45.0;
 pub(crate) const CUT_HEADER_BLUE: u32 = 0x0074e1;
 pub(crate) const HEADER_H: f32 = CUT_HEADER_H;
 /// Sources sidebar (278:584): 157px cards on a 12px gap, a 100px preview.
@@ -8976,6 +8994,7 @@ pub(crate) const RAIL_FOOTER_H: f32 = 36.0;
 const RAIL_SLIDE_S: f32 = 0.2;
 /// The rail's heading strip under the header: "Sources N" and the sidebar
 /// toggle, which lives in the rail rather than the header.
+const SOURCE_LIST_TOP_PAD: f32 = 9.;
 pub(crate) const RAIL_HEAD_H: f32 = 36.0;
 /// Collapsed, the rail is this strip: the toggle over one keycap per clip.
 const RAIL_MINI_W: f32 = 44.0;
@@ -10573,7 +10592,7 @@ mod tests {
         app.vp = (1280.0, 800.0);
         // Four permanent tabs; temporary editor tabs share the same header area.
         let tabs = app.header_tabs();
-        assert_eq!((tabs.x, tabs.w, tabs.h), (113.0, 455.0, TAB_H));
+        assert_eq!((tabs.x, tabs.w, tabs.h), (99.8164, 460., TAB_H));
         assert!(app.titlebar_background(800.0, 20.0));
         assert!(!app.titlebar_background(50.0, 20.0));
         assert!(!app.titlebar_background(100.0, 20.0));
@@ -10703,7 +10722,7 @@ mod tests {
         assert_eq!(app.workspace().rail, SOURCES_DEFAULT_W);
         assert!(app.controls().iter().any(|c| matches!(c.action, Action::ToggleSources) && c.selected));
         let r = app.sidebar_toggle();
-        assert_eq!((r.x, r.y, r.w, r.h), (78., 7., 30., 30.));
+        assert_eq!((r.x, r.y, r.w, r.h), (74., 7.25, 21.8164, 29.5));
         assert_eq!(tabs.x, r.x + r.w + TAB_GAP);
         app.mouse_down(r.x + 16.0, r.y + 14.0);
         app.mouse_up();
@@ -10797,7 +10816,7 @@ mod tests {
         assert_eq!(app.workspace().side.x, before.side.x);
         app.set_cut_mode(false);
         let card = app.source_rail().card(0).row;
-        assert_eq!((card.y, card.h), (HEADER_H + RAIL_HEAD_H + 10.0, app.source_rail().rows[0].pitch - 12.0));
+        assert_eq!((card.y, card.h), (HEADER_H + RAIL_HEAD_H + SOURCE_LIST_TOP_PAD, app.source_rail().rows[0].pitch - 12.0));
         let thumb = app.source_rail().card(0).thumb;
         let info = &app.videos[0].info;
         assert!((thumb.w / thumb.h - info.width as f32 / info.height as f32).abs() < 1e-5);
@@ -12427,7 +12446,7 @@ mod tests {
             for cut_mode in [false, true] {
                 app.cut_mode = cut_mode;
                 let tabs = app.mode_selector().rect;
-                assert!(tabs.x + tabs.w + 12.0 <= app.status_chip().x + 0.01);
+                assert!(tabs.x + tabs.w <= if app.has_inspector_toggle() { app.inspector_toggle().x } else { width });
             }
         }
     }
