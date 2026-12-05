@@ -129,7 +129,7 @@ impl RenderLog {
 
     /// Paint the pane into `panel`. `restore` is the clip in force around
     /// it, put back after the rows' own.
-    pub fn draw(&self, items: &mut Vec<Item>, panel: RectPx, cursor: (f32, f32), head: &Head, restore: Option<RectPx>) {
+    pub fn draw(&self, items: &mut Vec<Item>, panel: RectPx, cursor: Option<(f32, f32)>, head: &Head, restore: Option<RectPx>) {
         let r = panel;
         if r.h <= 0.0 || r.w <= 0.0 { return; }
         let secondary = hex_color(0xa4a7ad);
@@ -149,7 +149,7 @@ impl RenderLog {
         let close = Self::close_rect(r);
         let mut right = r.x + r.w - 12.0;
         if head.closable {
-            let over = cursor.0 >= close.x && cursor.0 < close.x + close.w && cursor.1 >= close.y && cursor.1 < close.y + close.h;
+            let over = cursor.is_some_and(|(x, y)| crate::app::contains(close, x, y));
             if over {
                 items.push(Item::Rect(RectItem { radius: 5.0, ..RectItem::new(close, hex_color(0x26282b)) }));
             }
