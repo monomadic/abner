@@ -48,6 +48,11 @@ const BLUE: [f32; 4] = [0.04, 0.33, 0.7, 1.0];
 const CARD_PITCH: f32 = 33.0;
 const ROW_H: f32 = 30.0;
 const GROUP_PAD: f32 = 7.0;
+
+/// Height of the processor cards and their gaps, including empty row space.
+fn pipeline_rows_height(count: usize) -> f32 {
+    ROW_H + (count.max(3) - 1) as f32 * CARD_PITCH
+}
 pub(crate) const SOURCE_SUMMARY_H: f32 = 63.0;
 /// The rail's auto-layout padding in the Process frame: every section is
 /// inset this far from the rail's edges.
@@ -2769,7 +2774,8 @@ impl Panel {
         let l = viewport.panel_width;
         if !self.added.iter().any(|x| *x) {
             let bottom = Self::bottom(vp) - 20.0;
-            let height = (vp.1 * 0.335).clamp(110.0, 268.0) * self.detail_fold.fraction();
+            let room = bottom - RAIL_GRIP_H - 16. - self.list_top(vp) - pipeline_rows_height(0) - GROUP_PAD;
+            let height = (vp.1 * 0.335).clamp(110.0, 268.0).min(room.max(0.)) * self.detail_fold.fraction();
             let pane = RectPx { x:viewport.panel_x + 15.0, y:bottom-height, w:l-30.0, h:height };
             return (RectPx { x:viewport.panel_x, w:l, y:pane.y-RAIL_GRIP_H, h:RAIL_GRIP_H }, pane);
         }
@@ -2781,9 +2787,9 @@ impl Panel {
             return (none, none);
         }
         let t = self.detail_fold.fraction();
-        let rows = self.visible().len() as f32 * CARD_PITCH;
-        let group_end = self.list_top(vp) + rows + GROUP_PAD;
-        let available = (bottom - group_end - RAIL_GRIP_H).max(RAIL_INSPECTOR_H);
+        let room = bottom - self.list_top(vp) - GROUP_PAD - RAIL_GRIP_H;
+        let rows = pipeline_rows_height(self.visible().len());
+        let available = (room - rows).max(RAIL_INSPECTOR_H).min(room - pipeline_rows_height(0));
         let shown = (available * t * t * (3.0 - 2.0 * t)).round();
         let inspector = RectPx { x, y: bottom - shown, w, h: shown };
         // The grip strip runs edge to edge, as the Sources rail's does; only
@@ -4276,7 +4282,7 @@ impl Panel {
         let visible = self.visible();
         if !visible.is_empty() {
             let top = self.group_top(vp);
-            let rows = (visible.len() - 1) as f32 * CARD_PITCH + ROW_H;
+            let rows = pipeline_rows_height(visible.len());
             let h = rows.min(list.h) + 2. * GROUP_PAD;
             items.push(Item::Rect(RectItem { radius: 14.0, border_w: 1.0, border_color: hex_color(0x2e2e2e),
                 ..RectItem::new(RectPx { x: viewport.panel_x + RAIL_PAD_X, y: top, w: l - 2.0 * RAIL_PAD_X, h }, hex_color(0x121212)) }));

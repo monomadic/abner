@@ -1384,11 +1384,11 @@ mod tests {
         }
         let mut p = Panel::with_presets(registry, None);
         p.enter();
-        for count in [1, 3, 12] {
+        for count in [1, 2, 3, 12] {
             p.added.fill(false);
             p.added[..count].fill(true);
-            for vp in [(720.0, 480.0), (1280.0, 800.0)] {
-            let viewport = PageViewport::new(vp, true);
+            for vp in [(720.0, 480.0), (1000.0, 530.0), (1280.0, 800.0)] {
+                let viewport = PageViewport::new(vp, true);
                 let mut items = Vec::new();
                 p.draw_rail(&mut items, viewport);
                 let group = items
@@ -1400,6 +1400,10 @@ mod tests {
                     .unwrap();
                 assert!(!items.iter().any(|item| matches!(item, Item::Text(t) if t.text == "Edit Pipeline")));
                 let list = p.list(viewport);
+                let three_rows = 2. * CARD_PITCH + ROW_H;
+                assert!(list.h >= three_rows);
+                assert!(group.h >= three_rows + 2. * GROUP_PAD);
+                if count <= 3 { assert_eq!(group.h, three_rows + 2. * GROUP_PAD); }
                 for i in p.visible() {
                     let row = p.card(i, viewport);
                     assert!(row.y.max(list.y) >= group.y);
