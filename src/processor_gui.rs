@@ -2929,14 +2929,12 @@ impl Panel {
     }
 
     fn progress_panel(&self, viewport: PageViewport) -> RectPx {
-        let vp = viewport.size;
-        let (l, r) = (viewport.sidebar_width, self.right(vp));
-        // Not there at all until a preview is asked for: the picture has the room.
+        let canvas = self.viewer(viewport);
+        let bottom = Self::bottom(viewport.size);
         if !self.log.shown {
-            return RectPx { x: l + 16.0, y: Self::bottom(vp), w: 0.0, h: 0.0 };
+            return RectPx { x: canvas.x, y: bottom, w: 0.0, h: 0.0 };
         }
-        RectPx { x: l + 16.0, y: Self::bottom(vp) - 12.0 - PROGRESS_H,
-            w: (vp.0 - l - r - 32.0).max(1.0), h: PROGRESS_H }
+        RectPx { x: canvas.x, y: bottom - 12.0 - PROGRESS_H, w: canvas.w, h: PROGRESS_H }
     }
     /// The log's rows inside the panel, the same rect drawn and scrolled.
     fn log_area(&self, viewport: PageViewport) -> RectPx {
@@ -7454,6 +7452,7 @@ mod tests {
             assert!(track.w >= 100.0);
             assert!(track.x + track.w <= canvas.x + canvas.w);
             if log {
+                assert_eq!((info.x, info.w), (canvas.x, canvas.w));
                 assert!(track.y + 37.0 < info.y);
                 assert!(info.y + info.h < Panel::bottom(vp));
             } else {
