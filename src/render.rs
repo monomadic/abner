@@ -963,8 +963,7 @@ impl Gpu {
             Some(figleaf::text::FontSource { bytes: include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"), axes: &[] }),
             Some(figleaf::text::FontSource { bytes: compact.as_deref().unwrap_or(&interface_bytes), axes: &interface_axes }),
             Some(figleaf::text::FontSource { bytes: rounded.as_deref().unwrap_or(&interface_bytes), axes: &semibold }),
-            Some(figleaf::text::FontSource { bytes: pro_rounded.as_deref().unwrap_or(&interface_bytes),
-                axes: &[figleaf::text::Axis { tag: *b"wght", value: 500. }] })])
+            Some(figleaf::text::FontSource { bytes: pro_rounded.as_deref().unwrap_or(&interface_bytes), axes: &semibold })])
         .expect("figleaf header and interface fonts must load");
 
         let mut gpu = Self {

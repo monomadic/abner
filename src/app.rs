@@ -4896,7 +4896,7 @@ impl App {
     }
 
     fn sidebar_toggle(&self) -> RectPx {
-        RectPx { x: self.header_left(), y: 7.25, w: 21.8164, h: 29.5 }
+        RectPx { x: self.header_left(), y: 8., w: 28., h: 28. }
     }
 
     /// The right toggle (12:5 puts it 43px in from the edge); timeline only,
@@ -4908,9 +4908,9 @@ impl App {
     }
     fn inspector_toggle(&self) -> RectPx {
         RectPx {
-            x: self.vp.0 - 43.0,
+            x: self.vp.0 - 36.,
             y: 8.0,
-            w: 32.0,
+            w: 28.,
             h: 28.0,
         }
     }
@@ -4921,13 +4921,14 @@ impl App {
         let count = active.visible_tabs().count() as f32;
         let toggle = self.sidebar_toggle();
         let left = toggle.x + toggle.w + TAB_GAP;
-        let right = if self.has_inspector_toggle() { self.inspector_toggle().x } else { self.vp.0 };
-        let tab_w = ((right - 12.0 - left - (count - 1.) * TAB_GAP) / count).clamp(40.0, TAB_W);
+        // Balance the native traffic-light inset on both sides of the navigation.
+        let available = (self.vp.0 - 2. * left).max(0.);
+        let width = (count * TAB_W + (count - 1.) * TAB_GAP).min(available);
         ModeSelector {
             rect: RectPx {
-                x: left,
+                x: (self.vp.0 - width) / 2.,
                 y: (HEADER_H - 1. - TAB_H) / 2.,
-                w: count * tab_w + (count-1.) * TAB_GAP,
+                w: width,
                 h: TAB_H,
             },
             active,
@@ -5882,37 +5883,49 @@ impl ModeSelector {
         });
         static EXPORT: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/header-icons/export.svg")));
 
-        let ink = hex_color(0xf4f3ed);
+        // Preserve each exported silhouette in both the light and dark ink states.
+        fn recolor(image: &figleaf::Image, rgb: [u8; 3]) -> figleaf::Image {
+            let mut rgba = image.rgba.to_vec();
+            for pixel in rgba.chunks_exact_mut(4) { pixel[..3].copy_from_slice(&rgb); }
+            figleaf::Image::new(image.size, rgba)
+        }
+        static LIGHT_SOURCES: LazyLock<figleaf::Image> = LazyLock::new(|| recolor(&SOURCES, [255; 3]));
+        static DARK_EDIT: LazyLock<figleaf::Image> = LazyLock::new(|| recolor(&EDIT, [0; 3]));
+        static DARK_RENDER: LazyLock<figleaf::Image> = LazyLock::new(|| recolor(&RENDER, [0; 3]));
+        static DARK_EXPORT: LazyLock<figleaf::Image> = LazyLock::new(|| recolor(&EXPORT, [0; 3]));
+
         for control in self.controls() {
             let Action::Tool(mode) = control.action else { continue };
             let r = control.r;
             let hovered = inside && contains(r, cursor.0, cursor.1);
             let bounds = Rect::new(r.x, r.y, r.w, r.h);
-            let (stroke, border, fill) = if control.selected {
-                // The reference layers 20% black over 29% orange on the black panel.
-                (3., 0xff8800, 0x3b1f00)
+            let selected = control.selected;
+            let ink = hex_color(if selected { 0 } else { 0xf4f3ed });
+            let button = Shape::rect(bounds).radius(6.);
+            items.push(Item::Shape(if selected {
+                button.fill(hex_color(0xc6a987)).stroke(2., hex_color(0xff8800), StrokeAlign::Outside)
+                    .shadow(figleaf::Shadow::inner([0., 0., 0., 0.29], [3., 3.], 2.5))
             } else {
-                (1., 0xffffff, if hovered { 0x202020 } else { HEADER_PANEL })
-            };
-            items.push(Item::Shape(Shape::rect(bounds).radius(6.).fill(hex_color(fill))
-                .stroke(stroke, hex_color(border), StrokeAlign::Inside)));
-            let x = r.x + stroke + 10.;
+                button.fill(hex_color(if hovered { 0x181818 } else { HEADER_PANEL }))
+                    .stroke(1., hex_color(0x161414), StrokeAlign::Inside)
+            }));
+            let x = r.x + if selected { 10. } else { 11. };
             let cy = r.y + r.h / 2.;
             let vector = match mode {
-                WorkspacePage::Sources => Some((&*SOURCES, Rect::new(x + 3.6821, cy - 7.2898, 12.6359, 14.5796), Transform::IDENTITY)),
-                WorkspacePage::Timeline => Some((&*EDIT, Rect::new(0., 0., 12., 16.),
-                    Transform::new([[0., -1., x + 18.1836], [1., 0., cy - 6.]]))),
-                WorkspacePage::Process => Some((&*RENDER, Rect::new(x, cy - 8., 20., 16.), Transform::IDENTITY)),
-                WorkspacePage::Export => Some((&*EXPORT, Rect::new(x + 5.1833, cy - 8., 10.5934, 16.), Transform::IDENTITY)),
+                WorkspacePage::Sources => Some((if selected { &*SOURCES } else { &*LIGHT_SOURCES }, Rect::new(x + 3.6821, cy - 7.2898, 12.6359, 14.5796), Transform::IDENTITY)),
+                WorkspacePage::Timeline => Some((if selected { &*DARK_EDIT } else { &*EDIT }, Rect::new(0., 0., 10.554, 14.254),
+                    Transform::new([[0., -1., x + 17.0], [1., 0., cy - 5.]]))),
+                WorkspacePage::Process => Some((if selected { &*DARK_RENDER } else { &*RENDER }, Rect::new(x, cy - 8., 20., 16.), Transform::IDENTITY)),
+                WorkspacePage::Export => Some((if selected { &*DARK_EXPORT } else { &*EXPORT }, Rect::new(x + 5., cy - 7., 10.322, 13.08), Transform::IDENTITY)),
                 _ => None,
             };
             if let Some((image, rect, transform)) = vector {
                 items.push(Item::Shape(Shape::rect(rect).transform(transform)
                     .paint(Paint::Image(ImagePaint::new(image.clone())))));
             }
-            let inset = stroke + if matches!(mode, WorkspacePage::Crop | WorkspacePage::Mask) { 10. } else { 33. };
-            let label = Rect::new(r.x + inset, r.y, r.w - inset - 2., r.h);
-            items.push(Item::Label(Text::new(control.label, label).font(6).size(11., 16.)
+            let label_x = x + if matches!(mode, WorkspacePage::Crop | WorkspacePage::Mask) { 0. } else { 24. };
+            let label = Rect::new(label_x, r.y, r.x + r.w - label_x - 2., r.h);
+            items.push(Item::Label(Text::new(control.label, label).font(6).size(14., 16.)
                 .letter_spacing(0.5).align(Align::Start, Align::Center).color(ink).clip(label)));
             if mode == WorkspacePage::Process && let Some((offset, width)) = preview {
                 let track = r.w - 12.;
@@ -7278,22 +7291,15 @@ impl App {
     fn header_tabs(&self) -> RectPx { self.mode_selector().rect }
 
     fn build_header(&self, items: &mut Vec<Item>) {
-        use figleaf::{Rect, Shape, StrokeAlign};
+        use figleaf::{Rect, Shape};
         items.push(Item::Shape(Shape::rect(Rect::new(0., 0., self.vp.0, HEADER_H)).fill(hex_color(HEADER_PANEL))));
         let can_hover = self.cursor_inside;
         self.mode_selector().draw(items, self.cursor, can_hover, self.processors.preview_progress());
-        // Reveal the panel controls when the pointer enters the titlebar.
-        if can_hover && (0.0..HEADER_H).contains(&self.cursor.1) {
-            for (r, right) in [(self.sidebar_toggle(), false), (self.inspector_toggle(), true)] {
-                if right && !self.has_inspector_toggle() { continue; }
-                let x = r.x + (r.w - 14.) / 2.;
-                let y = r.y + (r.h - 11.) / 2.;
-                let ink = hex_color(0xf4f3ed);
-                let fill = if contains(r, self.cursor.0, self.cursor.1) { 0x303030 } else { HEADER_PANEL };
-                items.push(Item::Shape(Shape::rect(Rect::new(x, y, 14., 11.)).radius(2.)
-                    .fill(hex_color(fill)).stroke(1., ink, StrokeAlign::Inside)));
-                items.push(Item::Shape(Shape::rect(Rect::new(x + if right { 9. } else { 4. }, y, 1., 11.)).fill(ink)));
-            }
+        static SIDEBAR: std::sync::LazyLock<figleaf::Image> = std::sync::LazyLock::new(||
+            crate::render::toolbar_icon_image(include_bytes!("../assets/header-icons/sidebar.svg")));
+        for r in [self.sidebar_toggle(), self.inspector_toggle()] {
+            let button = Shape::rect(Rect::new(r.x, r.y, r.w, r.h));
+            items.push(Item::Shape(button.paint(figleaf::Paint::Image(figleaf::ImagePaint::new(SIDEBAR.clone())))));
         }
     }
 
@@ -8453,7 +8459,7 @@ const CUT_FLAG_PAST: u32 = 0x393a3a;
 const CUT_LAMP: u32 = 0x20c45f;
 /// Signal header and tool keys (Figma 93:7598).
 const HEADER_PANEL: u32 = 0x000000;
-const TAB_W: f32 = 112.;
+const TAB_W: f32 = 113.;
 const TAB_H: f32 = 32.;
 const TAB_GAP: f32 = 4.;
 
@@ -10596,11 +10602,11 @@ mod tests {
         app.vp = (1280.0, 800.0);
         // Four permanent tabs; temporary editor tabs share the same header area.
         let tabs = app.header_tabs();
-        assert_eq!((tabs.x, tabs.w, tabs.h), (99.8164, 460., TAB_H));
-        assert!(app.titlebar_background(800.0, 20.0));
+        assert_eq!((tabs.x, tabs.w, tabs.h), (408., 464., TAB_H));
+        assert!(app.titlebar_background(950.0, 20.0));
         assert!(!app.titlebar_background(50.0, 20.0));
         assert!(!app.titlebar_background(100.0, 20.0));
-        assert!(app.titlebar_background(600.0, 20.0), "no permanent editor tab");
+        assert!(app.titlebar_background(350.0, 20.0), "no permanent editor tab");
         assert!(!app.titlebar_background(700.0, HEADER_H));
         for mode in [WorkspacePage::Timeline, WorkspacePage::Process, WorkspacePage::Crop, WorkspacePage::Mask, WorkspacePage::Sources] {
             app.select_workspace_mode(WorkspacePage::Sources);
@@ -10609,7 +10615,7 @@ mod tests {
             assert_eq!(controls.len(), if matches!(mode, WorkspacePage::Crop | WorkspacePage::Mask){5}else{4});
             assert_eq!(controls.iter().filter(|c| c.selected).count(), 1);
             let during = app.header_tabs();
-            assert_eq!((tabs.x,tabs.y,tabs.h),(during.x,during.y,during.h));
+            assert_eq!((during.x + during.w / 2., during.y, during.h), (app.vp.0 / 2., tabs.y, tabs.h));
             assert_eq!(during.w, controls.len() as f32 * TAB_W + (controls.len() - 1) as f32 * TAB_GAP);
             for control in &controls {
                 assert!(!app.titlebar_background(control.r.x + control.r.w/2.,control.r.y + control.r.h/2.));
@@ -10726,8 +10732,8 @@ mod tests {
         assert_eq!(app.workspace().rail, SOURCES_DEFAULT_W);
         assert!(app.controls().iter().any(|c| matches!(c.action, Action::ToggleSources) && c.selected));
         let r = app.sidebar_toggle();
-        assert_eq!((r.x, r.y, r.w, r.h), (74., 7.25, 21.8164, 29.5));
-        assert_eq!(tabs.x, r.x + r.w + TAB_GAP);
+        assert_eq!((r.x, r.y, r.w, r.h), (74., 8., 28., 28.));
+        assert!(tabs.x >= r.x + r.w + TAB_GAP);
         app.mouse_down(r.x + 16.0, r.y + 14.0);
         app.mouse_up();
         assert!(!app.sidebar_visible);
