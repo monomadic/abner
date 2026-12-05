@@ -52,9 +52,21 @@ pub(crate) struct Export {
     pub crop: Option<(u32, u32, u32, u32)>,
 }
 
+pub(crate) type PublishedMovie = (PathBuf, Vec<String>);
+pub(crate) type WarningSender = std::sync::mpsc::Sender<PublishedMovie>;
+
+// Native editor workers return the path to their own UI. Forward advisories
+// to the Render Log only after their destination has been published.
+fn notify_warnings((path, warnings): PublishedMovie, sender: &WarningSender) -> PathBuf {
+    if !warnings.is_empty() {
+        let _ = sender.send((path.clone(), warnings));
+    }
+    path
+}
+
 impl Export {
     pub(crate) fn render_segments(self, info: &crate::probe::VideoInfo, dest: &Path,
-        registry: &std::sync::Mutex<abner_processor_api::Registry>) -> Result<PathBuf> {
+        registry: &std::sync::Mutex<abner_processor_api::Registry>, sender: &WarningSender) -> Result<PathBuf> {
         let recipe = Recipe::new(&info.path, dest, Operation::Export(self))?;
         let record = Record::save(&recipe, None)?;
         let Operation::Export(export) = recipe.operation else { unreachable!() };
@@ -64,10 +76,10 @@ impl Export {
                 None => crate::media_metadata::timeline(&info.path).map_err(anyhow::Error::msg)?
                     .map(|t| t.chapters).unwrap_or_default(),
             };
-            crate::media_io::pipeline_export_with_inputs(&export.inputs, info, dest, &export.keeps,
+            let warnings = crate::media_io::pipeline_export_with_inputs(&export.inputs, info, dest, &export.keeps,
                 &crate::cut::output_chapters(&chapters, &export.keeps), registry, &[], true, None, None,
                 &Default::default(), &Default::default(), None, Some(&|| false), None, |_| Ok(()))?;
-            Ok(dest.to_owned())
+            Ok(notify_warnings((dest.to_owned(), warnings), sender))
         })();
         if let Some(record) = record { record.remove(); }
         result
@@ -98,7 +110,7 @@ pub(crate) struct NativeJob {
 }
 
 impl NativeJob {
-    pub fn run(self, cancel: &std::sync::atomic::AtomicBool) -> Result<PathBuf> {
+    pub fn run(self, cancel: &std::sync::atomic::AtomicBool, sender: &WarningSender) -> Result<PathBuf> {
         let Recipe {
             source,
             dest,
@@ -119,14 +131,14 @@ impl NativeJob {
             ),
             other => other
                 .run_native(&source, &dest, cancel, self.record.as_ref())
-                .map(|()| dest),
+                .map(|warnings| (dest, warnings)),
         };
         if (result.is_ok() || !cancel.load(Ordering::Relaxed))
             && let Some(record) = self.record
         {
             record.remove();
         }
-        result
+        result.map(|movie| notify_warnings(movie, sender))
     }
 }
 
@@ -137,7 +149,7 @@ impl Operation {
         dest: &Path,
         cancel: &std::sync::atomic::AtomicBool,
         record: Option<&Record>,
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
         match self {
             Self::Crop { rect } => crate::mask::export_prores(source, dest, rect),
             Self::Cut {
@@ -156,7 +168,7 @@ impl Operation {
                 record,
             ),
             Self::Repair { regions } => {
-                crate::media_io::smart_work(source, &regions, cancel, true, Some(dest)).map(drop)
+                crate::media_io::smart_work(source, &regions, cancel, true, Some(dest)).map(|(_, warnings)| warnings)
             }
             Self::Timeline {
                 keeps,
@@ -170,7 +182,7 @@ impl Operation {
                 Some(dest),
                 record,
             )
-            .map(drop),
+            .map(|(_, warnings)| warnings),
             Self::Export(_) => anyhow::bail!("Pipeline export requires a processor registry"),
         }
     }

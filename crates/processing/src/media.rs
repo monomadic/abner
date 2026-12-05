@@ -35,6 +35,7 @@ pub struct Job {
 }
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Report {
+    pub warnings: Vec<String>,
     pub frames: usize,
     pub width: usize,
     pub height: usize,
@@ -611,7 +612,7 @@ pub fn run(
     preserve_audio_flags(&mut file, &audio)?;
     file.sync_all().map_err(err)?;
     drop(file);
-    work.validate()?;
+    let warnings = work.validate()?;
     let path = work.path();
     let check = mp4::open(Reader::open(path)?).map_err(err)?;
     let out_reader = Reader::open(path)?;
@@ -649,6 +650,7 @@ pub fn run(
     cancel.check()?;
     fs::hard_link(path, &job.output).map_err(err)?;
     Ok(Report {
+        warnings,
         frames,
         width: ow,
         height: oh,

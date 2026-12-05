@@ -471,7 +471,7 @@ pub fn even_rect((x, y, w, h): (u32, u32, u32, u32)) -> (u32, u32, u32, u32) {
 /// ProRes 422 Proxy with the audio as PCM. Writes a temporary beside the
 /// destination and renames only on success, like the PNGs. Blocks for as
 /// long as the encode takes, so it runs on a worker.
-pub fn export_prores(source: &Path, dest: &Path, rect: (u32, u32, u32, u32)) -> anyhow::Result<()> {
+pub fn export_prores(source: &Path, dest: &Path, rect: (u32, u32, u32, u32)) -> anyhow::Result<Vec<String>> {
     let metadata = crate::probe::probe(source)?;
     crate::media_io::export(source, dest, &[(0., metadata.duration)], false, &[], Some(even_rect(rect)))
 }

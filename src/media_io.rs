@@ -911,10 +911,11 @@ fn pending(dest: &Path) -> Result<Pending> {
 }
 /// Legacy editor encoders may replace their output. Stage a recovered export
 /// beside its chosen target and publish exclusively, including on network volumes.
-pub(crate) fn write_new_export(dest: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+pub(crate) fn write_new_export<T>(dest: &Path, write: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
     let staged = ExportOutput::new(dest)?;
-    write(&staged.0)?;
-    staged.publish(dest, None)
+    let result = write(&staged.0)?;
+    staged.publish(dest, None)?;
+    Ok(result)
 }
 
 /// Export bytes survive cancellation, errors, unwinding and process termination.
@@ -925,7 +926,7 @@ impl ExportOutput {
         let (path, _) = movie_output::create_partial(dest)?;
         Ok(Self(path))
     }
-    fn validate_movie(&self) -> Result<()> {
+    fn validate_movie(&self) -> Result<Vec<String>> {
         movie_output::validate_muxed_movie(&self.0).map_err(anyhow::Error::msg)
     }
     fn publish(self, dest: &Path, seated: Option<Pending>) -> Result<()> {
@@ -2053,11 +2054,11 @@ fn copy_sibling(path: &Path, suffix: &str) -> Result<PathBuf> {
 #[cfg(test)]
 pub(crate) fn render_timeline_file(path: &Path, keeps: Vec<(f64, f64)>,
     chapters: Option<Vec<crate::cut::Chapter>>, trimmed: bool) -> Result<PathBuf> {
-    render_timeline_to(path, keeps, chapters, trimmed, None, None)
+    render_timeline_to(path, keeps, chapters, trimmed, None, None).map(|(path, _)| path)
 }
 
 pub(crate) fn render_timeline_to(path: &Path, keeps: Vec<(f64, f64)>,
-    chapters: Option<Vec<crate::cut::Chapter>>, trimmed: bool, target: Option<&Path>, record: Option<&crate::encode_recovery::Record>) -> Result<PathBuf> {
+    chapters: Option<Vec<crate::cut::Chapter>>, trimmed: bool, target: Option<&Path>, record: Option<&crate::encode_recovery::Record>) -> Result<(PathBuf, Vec<String>)> {
     let copy = || -> Result<PathBuf> {
         let Some(dest) = target else { return copy_sibling(path, "render"); };
         write_new_export(dest, |stage| {
@@ -2069,11 +2070,11 @@ pub(crate) fn render_timeline_to(path: &Path, keeps: Vec<(f64, f64)>,
     validate_ranges(&keeps)?;
     let only_splits = !trimmed && chapters.is_none();
     if only_splits && keeps.len() == 1 {
-        return copy();
+        return copy().map(|path| (path, Vec::new()));
     }
     let input = Input::open(path)?;
     if only_splits && trim_regions(&input, &keeps)?.is_empty() {
-        return copy();
+        return copy().map(|path| (path, Vec::new()));
     }
     ensure!(input.tracks.iter().filter(|t| t.kind == Kind::Video).count() == 1,
         "Timeline Render cannot preserve additional video tracks in an edited file");
@@ -2100,15 +2101,15 @@ pub(crate) fn render_timeline_to(path: &Path, keeps: Vec<(f64, f64)>,
     let chapters = crate::cut::output_chapters(&chapters, &keeps);
     let work = ExportOutput::new(target.unwrap_or(path))?;
     let staged = Pending(work.0);
-    export_input(input, path, &staged.0, &keeps, false, &chapters, None, &AtomicBool::new(false), &|| {}, record)?;
+    let warnings = export_input(input, path, &staged.0, &keeps, false, &chapters, None, &AtomicBool::new(false), &|| {}, record)?;
     if let Some(dest) = target {
         publish_by_rename(&staged.0, dest)?;
-        return Ok(dest.to_owned());
+        return Ok((dest.to_owned(), warnings));
     }
     for n in 1u64.. {
         let dest = sibling_path(path, "render", n)?;
         match publish_by_rename(&staged.0, &dest) {
-            Ok(()) => return Ok(dest),
+            Ok(()) => return Ok((dest, warnings)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error.into()),
         }
@@ -2123,7 +2124,7 @@ pub(crate) fn export(
     copy: bool,
     chapters: &[ExportChapter],
     crop: Option<(u32, u32, u32, u32)>,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     export_with_cancel(path, dest, keeps, copy, chapters, crop, &AtomicBool::new(false))
 }
 
@@ -2135,7 +2136,7 @@ pub(crate) fn export_with_cancel(
     chapters: &[ExportChapter],
     crop: Option<(u32, u32, u32, u32)>,
     cancel: &AtomicBool,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     export_with_checkpoint(path, dest, keeps, copy, chapters, crop, cancel, &|| {}, None)
 }
 
@@ -2150,14 +2151,14 @@ pub(crate) fn export_with_checkpoint(
     cancel: &AtomicBool,
     checkpoint: &impl Fn(),
     record: Option<&crate::encode_recovery::Record>,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     export_input(Input::open(path)?, path, dest, keeps, copy, chapters, crop, cancel, checkpoint, record)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn export_input(input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], copy: bool,
     chapters: &[ExportChapter], crop: Option<(u32, u32, u32, u32)>, cancel: &AtomicBool,
-    checkpoint: &impl Fn(), record: Option<&crate::encode_recovery::Record>) -> Result<()> {
+    checkpoint: &impl Fn(), record: Option<&crate::encode_recovery::Record>) -> Result<Vec<String>> {
     let check = || {
         checkpoint();
         cancelled(cancel)
@@ -2198,7 +2199,7 @@ fn export_input(input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], co
         check()?;
         remux_mkv(&movie, dest, chapters, &meta, &subs, source_rotation)?;
         ExportOutput(movie).published();
-        return Ok(());
+        return Ok(Vec::new());
     }
     // Pixel edits always encode every kept frame. Exact trims without pixel
     // edits repair only intersected GOPs, then use the existing lossless muxer.
@@ -2206,7 +2207,7 @@ fn export_input(input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], co
     // back to a full transcode.
     let repaired = if !copy && crop.is_none() {
         let regions = trim_regions(&input, keeps)?;
-        if regions.is_empty() { None } else { Some(Pending(smart_work(path, &regions, cancel, false, None)?)) }
+        if regions.is_empty() { None } else { Some(Pending(smart_work(path, &regions, cancel, false, None)?.0)) }
     } else { None };
     let input = if let Some(work) = &repaired { Input::open(&work.0)? } else { input };
     let copy = crop.is_none();
@@ -2235,15 +2236,16 @@ fn export_input(input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], co
         log::warn!("Could not save remux checkpoint: {error:#}");
     }
     check()?;
-    if mkv
-    {
+    let warnings = if mkv {
         remux_mkv(&temp.0, dest, chapters, &meta, &subs, source_rotation)?;
+        Vec::new()
     } else {
-        temp.validate_movie()?;
+        let warnings = temp.validate_movie()?;
         std::fs::rename(&temp.0, dest)?;
-    }
+        warnings
+    };
     temp.published();
-    Ok(())
+    Ok(warnings)
 }
 fn ebml(id: u32, data: &[u8]) -> Vec<u8> {
     let mut b = Vec::new();
@@ -2795,7 +2797,7 @@ pub(crate) fn smart(
     regions: &[crate::smart::Region],
     cancel: &AtomicBool,
 ) -> Result<std::path::PathBuf> {
-    smart_work(path, regions, cancel, true, None)
+    smart_work(path, regions, cancel, true, None).map(|(path, _)| path)
 }
 
 pub(crate) fn repair_destination(path: &Path) -> Result<PathBuf> {
@@ -2813,7 +2815,7 @@ pub(crate) fn repair_destination(path: &Path) -> Result<PathBuf> {
 // Final exports read subtitles from the original container. The intermediate
 // MP4 only needs video and audio, including when the source has ASS or PGS.
 pub(crate) fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: &AtomicBool,
-    final_movie: bool, target: Option<&Path>) -> Result<PathBuf> {
+    final_movie: bool, target: Option<&Path>) -> Result<(PathBuf, Vec<String>)> {
     cancelled(cancel)?;
     ensure!(!regions.is_empty(), "No GOPs need encoding");
     let input = Input::open(path)?;
@@ -3094,10 +3096,10 @@ pub(crate) fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: 
         .map(|(i, c)| ExportChapter::new(c.start, chapters.get(i + 1).map_or(duration, |n| n.start), c.title.clone()))
         .collect();
     add_mp4_chapters(temp.path(), &chapters, false)?;
-    if final_movie {
+    let warnings = if final_movie {
         // Internal GOP-repair movies feed another muxer; validate the final export.
-        temp.validate().map_err(anyhow::Error::msg)?;
-    }
+        temp.validate().map_err(anyhow::Error::msg)?
+    } else { Vec::new() };
     let result = Input::open(temp.path())?;
     let out = &result.tracks[result.video()?];
     let mut rendered: Vec<_> = out.samples.iter().map(|s| s.pts).collect();
@@ -3120,7 +3122,7 @@ pub(crate) fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: 
     inspect(temp.path(), cancel, |_| true)?;
     cancelled(cancel)?;
     publish_by_rename(temp.path(), &dest)?;
-    Ok(dest)
+    Ok((dest, warnings))
 }
 
 /// Export the enabled processor chain. Output is published only after mux finalization.
@@ -3132,7 +3134,7 @@ pub(crate) fn pipeline_export(
     chain:&[(String,serde_json::Value)],prores:bool,crop:Option<(u32,u32,u32,u32)>,
     cancel:&abner_processor_api::Cancellation,active:&Mutex<Vec<abner_processor_api::Cancellation>>,
     emit:impl FnMut(crate::export_page::Rendered)->Result<(),String>+Send,
-)->Result<()> {pipeline_export_with_inputs(&Default::default(),info,dest,keeps,&[],registry,chain,prores,None,crop,cancel,active,None,None,None,emit)}
+)->Result<()> {pipeline_export_with_inputs(&Default::default(),info,dest,keeps,&[],registry,chain,prores,None,crop,cancel,active,None,None,None,emit).map(drop)}
 
 // Keep the explicit geometry/pipeline inputs at this boundary.
 #[allow(clippy::too_many_arguments)]
@@ -3160,7 +3162,7 @@ pub(crate) fn pipeline_export_with_inputs(
     // The page can hold the writer at frame boundaries and before publication.
     checkpoint: Option<&(dyn Fn() + Sync)>,
     emit: impl FnMut(crate::export_page::Rendered) -> Result<(), String> + Send,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     use abner_processor_api::{VideoFrame, InputRequirement, Role};
     use crate::processor_gui::{self, Downsized};
 
@@ -3188,11 +3190,11 @@ pub(crate) fn pipeline_export_with_inputs(
         // only boundary GOPs, and never pass untouched HDR through the SDR host.
         // Keep interrupted bytes beside the destination until publication succeeds.
         let work = ExportOutput::new(dest)?;
-        export(&info.path, &work.0, keeps, false, &[], None)?;
+        let warnings = export(&info.path, &work.0, keeps, false, &[], None)?;
         cancel.check().map_err(anyhow::Error::msg)?;
         std::fs::rename(&work.0, dest)?;
         work.published();
-        return Ok(());
+        return Ok(warnings);
     }
     crate::media_metadata::read(&info.path)
         .map_err(anyhow::Error::msg)?
@@ -3209,7 +3211,7 @@ pub(crate) fn pipeline_export_with_inputs(
     if webp && chain.is_empty()
         && let Some(animation) = crate::animated_webp::Animation::open(&info.path)?
     {
-        return reencode_webp(&animation, info, dest, keeps, crop, &inputs.crops, cancel, checkpoint, want_picture, emit);
+        return reencode_webp(&animation, info, dest, keeps, crop, &inputs.crops, cancel, checkpoint, want_picture, emit).map(|()| Vec::new());
     }
     // WebP has no audio, subtitles or chapters. Video outputs retain available metadata.
     let (subs, meta) = if webp {
@@ -3466,14 +3468,14 @@ pub(crate) fn pipeline_export_with_inputs(
     })?;
     wait()?;
     if webp {
-        return temp.publish(dest, None);
+        return temp.publish(dest, None).map(|()| Vec::new());
     }
     if let Some(mkv) = mkv_out {
         let (file, slots) = mkv.finish()?;
         mkv_append(file, &temp.0, chapters, &meta, &slots, false)?;
         let seated = finish_mkv(&temp.0, dest, &meta, None)?;
         wait()?;
-        return temp.publish(dest, seated);
+        return temp.publish(dest, seated).map(|()| Vec::new());
     }
     let mut mux = mp4_out.context("no MP4 writer")?;
     write_subs_mp4(&mut mux, &subs)?;
@@ -3482,8 +3484,9 @@ pub(crate) fn pipeline_export_with_inputs(
     let tags: &[(String, String)] = if mp4_brand(dest) { &meta.mp4 } else { &[] };
     finish_mp4(&temp.0, chapters, true, tags, None)?;
     wait()?;
-    temp.validate_movie()?;
-    temp.publish(dest, None)
+    let warnings = temp.validate_movie()?;
+    temp.publish(dest, None)?;
+    Ok(warnings)
 }
 
 /// A chain output on its way to the writer, timing already checked.
@@ -4224,6 +4227,43 @@ mod tests {
             render_timeline_to(&partial, vec![(0., 2.)], None, false, Some(&copy), None).unwrap();
             assert_eq!(std::fs::read(copy).unwrap(), std::fs::read(partial).unwrap());
         }
+    }
+
+    #[test]
+    fn duration_warning_publishes_and_returns_the_actual_header_details() {
+        use std::io::{Seek, SeekFrom, Write};
+        use filmcraft_media::ByteReader;
+        let dir = Dir::new("duration-warning");
+        let source = dir.0.join("source.mov");
+        fixture(&source);
+        let dest = dir.0.join("export.mov");
+        let change_duration = || {
+            let Some(path) = std::fs::read_dir(&dir.0).unwrap().map(|e| e.unwrap().path())
+                .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("export.partial.")) else { return };
+            let reader = crate::fc::reader(&path).unwrap();
+            let mut span = (0, reader.len());
+            for kind in [b"moov", b"trak", b"mdia", b"mdhd"] {
+                let Some((_, start, end)) = crate::media_metadata::atoms(&reader, span.0, span.1)
+                    .unwrap_or_default().into_iter().find(|b| b.0 == *kind) else { return };
+                span = (start,end);
+            }
+            let mut version = [0];
+            reader.read_at(span.0, &mut version).unwrap();
+            let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+            if version[0] == 1 {
+                file.seek(SeekFrom::Start(span.0 + 24)).unwrap();
+                file.write_all(&1u64.to_be_bytes()).unwrap();
+            } else {
+                file.seek(SeekFrom::Start(span.0 + 16)).unwrap();
+                file.write_all(&1u32.to_be_bytes()).unwrap();
+            }
+        };
+        let warnings = export_with_checkpoint(&source,&dest,&[(0.,2.)],true,&[],None,
+            &AtomicBool::new(false),&change_duration,None).unwrap();
+        assert!(dest.is_file());
+        assert!(warnings.iter().any(|w| w.contains("track 1 mdhd declares 1 ticks") && w.contains("stts gives")), "{warnings:?}");
+        assert_eq!(warnings, moover::verify::validate_output(&dest).unwrap().warnings);
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 2);
     }
 
     #[test]

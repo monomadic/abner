@@ -243,6 +243,7 @@ pub struct App {
     processors: crate::processor_gui::Panel,
     segment_dialog: Option<Box<SegmentDialog>>,
     export_page: crate::export_page::Page,
+    movie_warnings: (crate::encode_recovery::WarningSender, std::sync::mpsc::Receiver<crate::encode_recovery::PublishedMovie>),
     source_copy: Option<std::sync::mpsc::Receiver<Result<Cmd, String>>>,
     pub videos: Vec<Video>,
     active: usize,
@@ -802,6 +803,7 @@ impl App {
             processors: crate::processor_gui::Panel::default(),
             segment_dialog: None,
             export_page: crate::export_page::Page::default(),
+            movie_warnings: std::sync::mpsc::channel(),
             source_copy: None,
             masks: (0..videos.len()).map(|_| None).collect(),
             mask_mode: false,
@@ -1648,9 +1650,10 @@ impl App {
         };
         let (sender, receiver) = std::sync::mpsc::channel();
         self.crop_export = Some(receiver);
+        let warnings = self.movie_warnings.0.clone();
         self.mask_status = format!("Exporting {} ({w}×{h})…", name_of(&dest));
         std::thread::spawn(move || {
-            let result = job.run(&Default::default())
+            let result = job.run(&Default::default(), &warnings)
                 .map(|_| format!("{} ({w}×{h} ProRes Proxy)", name_of(&dest)))
                 .map_err(|e| e.to_string());
             let _ = sender.send(result);
@@ -2219,9 +2222,10 @@ impl App {
             let (tx, rx) = std::sync::mpsc::channel();
             self.source_copy = Some(rx);
             self.notify("Rendering timeline pipelines…".into());
+            let warnings = self.movie_warnings.0.clone();
             std::thread::spawn(move || {
                 let result = crate::media_io::next_render_path(&info.path.with_extension("mov"))
-                    .and_then(|dest| export.render_segments(&info, &dest, &registry))
+                    .and_then(|dest| export.render_segments(&info, &dest, &registry, &warnings))
                     .map(Cmd::OpenExportAsSource).map_err(|e| format!("{e:#}"));
                 let _ = tx.send(result);
             });
@@ -2244,10 +2248,11 @@ impl App {
         } else { None };
         let (tx, rx) = std::sync::mpsc::channel();
         self.source_copy = Some(rx);
+        let warnings = self.movie_warnings.0.clone();
         self.notify(if render.is_some() { "Rendering timeline…" } else { "Copying source…" }.into());
         std::thread::spawn(move || {
             let result = match render {
-                Some(job) => job.run(&Default::default()).map(Cmd::OpenExportAsSource),
+                Some(job) => job.run(&Default::default(), &warnings).map(Cmd::OpenExportAsSource),
                 None => crate::media_io::copy_source_file(&path).map(Cmd::OpenCopiedSource),
             }.map_err(|error| format!("{error:#}"));
             let _ = tx.send(result);
@@ -3576,6 +3581,9 @@ impl App {
                 log::debug!("frame detail: {} frames, {} px/s", c.frames.len(), c.pps);
             }
             self.frame_detail_boot = false;
+        }
+        for (path, warnings) in self.movie_warnings.1.try_iter() {
+            self.export_page.log_editor_export(path, warnings);
         }
         self.poll_source_copy();
         self.poll_watermark();
@@ -6200,15 +6208,15 @@ impl App {
             CutAction::Undo => {
                 if !cut.undo() { cut.status = "Nothing to undo".into(); }
             }
-            CutAction::Export => cut.start_export(),
+            CutAction::Export => cut.start_export(self.movie_warnings.0.clone()),
             CutAction::SaveProject => {
                 if let Err(error) = cut.save_project() {
                     cut.status = format!("Save failed: {error}");
                     log::error!("{}", cut.status);
                 }
             }
-            CutAction::EncodeAll => cut.start_encode(None),
-            CutAction::Encode(t) => cut.start_encode(Some(t)),
+            CutAction::EncodeAll => cut.start_encode(None, self.movie_warnings.0.clone()),
+            CutAction::Encode(t) => cut.start_encode(Some(t), self.movie_warnings.0.clone()),
             CutAction::Snap(snap) => cut.snap = snap,
         }
     }

@@ -32,9 +32,9 @@ pub fn create_partial(dest: &Path) -> io::Result<(PathBuf, File)> {
 }
 
 /// Call after final metadata edits, while the caller still owns the partial.
-pub fn validate_muxed_movie(path: &Path) -> Result<(), String> {
+pub fn validate_muxed_movie(path: &Path) -> Result<Vec<String>, String> {
     moover::verify::validate_output(path)
-        .map(|_| ())
+        .map(|report| report.warnings)
         .map_err(|error| {
             format!(
                 "MOV/MP4 validation failed: {error}. Export retained at {}",
@@ -66,7 +66,7 @@ impl MovieScratch {
         &self.path
     }
 
-    pub fn validate(&mut self) -> Result<(), String> {
+    pub fn validate(&mut self) -> Result<Vec<String>, String> {
         validate_muxed_movie(&self.path).inspect_err(|_| self.retain = true)
     }
 }

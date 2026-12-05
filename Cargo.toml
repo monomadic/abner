@@ -92,7 +92,7 @@ abner-builtin-rife-metal = { path = "plugins/defaults/rife-metal" }
 cc = "1"
 
 [dev-dependencies]
-moover = { git = "https://github.com/monomadic/moover", rev = "ae6b5407da4064b25a3d1f2cd3352d919aa61da6" }
+moover = { git = "https://github.com/monomadic/moover", rev = "51e3be9130a7be948042d87f037e0ca25cde1737" }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 libc = "0.2"

@@ -1075,7 +1075,7 @@ impl Cut {
             })
     }
 
-    pub fn start_encode(&mut self, at: Option<f64>) {
+    pub fn start_encode(&mut self, at: Option<f64>, warnings: crate::encode_recovery::WarningSender) {
         if self.encoding() || self.exporting() || self.scanning() { return; }
         let regions: Vec<_> = self.pending_gops().into_iter().filter(|g| at.is_none_or(|t| t >= g.start && t < g.end)).collect();
         if regions.is_empty() { self.status = "No split GOPs need encoding".into(); return; }
@@ -1090,7 +1090,7 @@ impl Cut {
             Err(error) => { self.status = format!("Could not save encode: {error:#}"); return; }
         };
         let (tx, rx) = channel(); self.encode = Some(rx);
-        std::thread::spawn(move || { let _ = tx.send(job.run(&cancel).map_err(|e| e.to_string())); });
+        std::thread::spawn(move || { let _ = tx.send(job.run(&cancel, &warnings).map_err(|e| e.to_string())); });
     }
 
     // ---- export ----
@@ -1105,7 +1105,7 @@ impl Cut {
     }
 
     /// Write the kept ranges beside the source (`clip.cut.mp4`).
-    pub fn start_export(&mut self) {
+    pub fn start_export(&mut self, warnings: crate::encode_recovery::WarningSender) {
         if !self.edit.crops.is_empty() {self.status="Cropped clips require the Export workspace".into();return}
         if self.export.is_some() || self.encoding() || self.scanning() {
             return;
@@ -1131,7 +1131,7 @@ impl Cut {
         std::thread::spawn(move || {
             let how = if snap == Snap::Keyframe { "stream copy" } else { "partial GOPs encoded; remaining video copied" };
             let _ = tx.send(
-                job.run(&Default::default())
+                job.run(&Default::default(), &warnings)
                     .map(|_| format!("{name} ({segments} segments, {how})"))
                     .map_err(|e| e.to_string()),
             );
@@ -1477,7 +1477,7 @@ fn ffmetadata(chapters: &[crate::media_io::ExportChapter]) -> String {
 /// boundary GOPs as H.264 and copies audio. Publish only a completed temporary.
 #[cfg(test)]
 pub fn export(source: &Path, dest: &Path, keeps: &[(f64, f64)], snap: Snap, chapters: &[Chapter]) -> anyhow::Result<()> {
-    crate::media_io::export(source, dest, keeps, snap == Snap::Keyframe, &output_chapters(chapters, keeps), None)
+    crate::media_io::export(source, dest, keeps, snap == Snap::Keyframe, &output_chapters(chapters, keeps), None).map(drop)
 }
 
 #[cfg(test)]

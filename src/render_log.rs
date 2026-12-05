@@ -27,7 +27,7 @@ pub(crate) fn height(rows: usize) -> f32 {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) enum Kind { Start, Info, Error }
+pub(crate) enum Kind { Start, Info, Warning, Error }
 
 pub(crate) struct Line {
     /// Seconds into its job.
@@ -207,6 +207,7 @@ impl RenderLog {
             let color = match kind {
                 Some(Kind::Start) => hex_color(0xededed),
                 Some(Kind::Info) => secondary,
+                Some(Kind::Warning) => hex_color(AMBER),
                 Some(Kind::Error) => hex_color(0xffb0b2),
                 None => accent,
             };

@@ -277,7 +277,7 @@ drop a new square PNG there and both the bundle's `.icns` and the bare binary's 
 icon follow. Double-clicking a video on the bundle doesn't load it yet (see TASKS.md).
 
 Abner checks newly muxed MOV/MP4 chunk bounds and overlaps with moover after
-writing chapters and metadata, before publishing the movie. A failed check
+writing chapters and metadata, before publishing the movie. Duration mismatches publish successfully; the Render Log shows the declared and calculated durations and their timescale. A failed structural check
 reports the error and the retained `.partial` path. Byte-for-byte source copies
 skip this check. Run the media export tests with `cargo test --lib media_io::tests::`.
 

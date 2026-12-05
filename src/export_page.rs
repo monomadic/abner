@@ -174,7 +174,7 @@ struct Job {
     latest: Arc<Mutex<Option<Rendered>>>,
     stage: Arc<Mutex<Option<(String, abner_processor_api::Progress)>>>,
     frame: Arc<Mutex<FrameState>>,
-    done: mpsc::Receiver<Result<PathBuf, String>>,
+    done: mpsc::Receiver<Result<crate::encode_recovery::PublishedMovie, String>>,
     cancel: Cancellation,
     active: Arc<Mutex<Vec<Cancellation>>>,
     copy_cancel: Arc<std::sync::atomic::AtomicBool>,
@@ -500,6 +500,7 @@ impl Page {
         let (lamp, state) = if paused { (GREY, "Paused".to_owned()) }
             else if queued { (GREY, "Queued".to_owned()) }
             else if running { (AMBER, format!("{:.0}% · {}", (done * 100.).floor(), remaining(elapsed))) }
+            else if self.path.is_some() && self.has_warnings() { (AMBER, format!("Complete with warnings · {}", remaining(elapsed))) }
             else if self.path.is_some() { (GREEN, format!("Complete · {}", remaining(elapsed))) }
             else if self.failed { (0xff5a5f, "Failed".to_owned()) }
             else if self.record.is_some() { (GREY, "Stopped".to_owned()) }
@@ -528,6 +529,29 @@ impl Page {
         self.log.wheel(dy, panel, true);
         true
     }
+    fn completed_export(&mut self, path: PathBuf, warnings: Vec<String>) {
+        for detail in &warnings {
+            self.log_push(LogKind::Warning, &format!("Warning: {detail}"));
+        }
+        self.status = if warnings.is_empty() { format!("Exported {}", path.display()) }
+            else { format!("Exported with warnings: {}", path.display()) };
+        self.path = Some(path);
+        self.log_status(LogKind::Info);
+    }
+
+    fn has_warnings(&self) -> bool {
+        self.log.lines.iter().any(|line| line.kind == LogKind::Warning)
+    }
+
+    pub(crate) fn log_editor_export(&mut self, path: PathBuf, warnings: Vec<String>) {
+        let mut page = Self::default();
+        page.record = Some(path.clone());
+        page.log.shown = true;
+        page.completed_export(path, warnings);
+        if self.record.is_none() && !self.busy() { self.swap_preview(&mut page); }
+        else { self.history.push(page); }
+    }
+
     fn archive(&mut self) {
         if self.record.is_none() && self.job.is_none() { return; }
         let mut page = Self::default();
@@ -827,13 +851,13 @@ impl Page {
                 let export = match operation {
                     Operation::Export(export) => export,
                     native => {
-                        match native {
+                        let warnings = match native {
                             Operation::Crop { .. } | Operation::Cut { .. } =>
                                 crate::media_io::write_new_export(&dest, |stage| native.run_native(&info.path, stage, &worker_copy_cancel, record.as_ref())),
                             _ => native.run_native(&info.path, &dest, &worker_copy_cancel, record.as_ref()),
                         }
                             .map_err(|e| format!("{e:#}"))?;
-                        return Ok(dest);
+                        return Ok((dest, warnings));
                     }
                 };
                 let Export { keeps, chapters, inputs, chain, container, prores, bitrate_mbps, crop, .. } = export;
@@ -848,12 +872,12 @@ impl Page {
                 let chapters = crate::cut::output_chapters(&chapters, &keeps);
                 if lossless {
                     stop.check().map_err(|e| e.to_string())?;
-                    crate::media_io::write_new_export(&dest, |stage| crate::media_io::export_with_checkpoint(&info.path, stage, &keeps, true, &chapters, None,
+                    let warnings = crate::media_io::write_new_export(&dest, |stage| crate::media_io::export_with_checkpoint(&info.path, stage, &keeps, true, &chapters, None,
                         &worker_copy_cancel, &|| worker_pause.wait(), record.as_ref()))
                         .map_err(|e| e.to_string())?;
-                    return Ok(dest);
+                    return Ok((dest, warnings));
                 }
-                crate::media_io::pipeline_export_with_inputs(
+                let warnings = crate::media_io::pipeline_export_with_inputs(
                     &inputs,
                     &info,
                     &dest,
@@ -882,7 +906,7 @@ impl Page {
                     },
                 )
                 .map_err(|e| e.to_string())?;
-                Ok(dest)
+                Ok((dest, warnings))
             }))
             .unwrap_or_else(|_| Err("Export worker panicked".into()));
             if (result.is_ok() || (!recovered && stop.check().is_ok())) && let Some(record) = record {
@@ -1005,10 +1029,8 @@ impl Page {
             self.elapsed = self.active_elapsed();
             self.job = None;
             match result {
-                Ok(path) => {
-                    self.status = format!("Exported {}", path.display());
-                    self.path = Some(path);
-                    self.log_status(LogKind::Info);
+                Ok((path, warnings)) => {
+                    self.completed_export(path, warnings);
                 }
                 Err(e) => {
                     // A cancel is the user's own doing, not a failure.
@@ -1432,7 +1454,7 @@ impl Page {
         let title=if paused { "Paused".into() } else if queued { "Queued".into() } else if self.busy() {
             if self.export_lossless { "Copying packets…".into() } else if self.count==0 && done<=0. { "Preparing export…".into() }
             else { format!("Rendering & encoding   {:.0}%",done*100.) }
-        } else if self.path.is_some() { "Export complete".into() } else { self.status.clone() };
+        } else if self.path.is_some() && self.has_warnings() { "Exported with warnings".into() } else if self.path.is_some() { "Export complete".into() } else { self.status.clone() };
         let subtitle=if paused { "Resume to continue this export".into() } else if self.busy() && !queued && done>0. && done<1. {
             format!("About {} remaining",remaining(elapsed*(1.-done)/done))
         } else if queued { "Waiting for the previous export".into() }
@@ -1617,6 +1639,8 @@ impl Page {
                             format!(" · ~{} left", remaining(took * (1. - progress as f64) / progress as f64))
                         } else { String::new() };
                         (format!("Rendering… {:.0}%{left}", (progress * 100.).floor()), crate::render_log::AMBER)
+                    } else if page.path.is_some() && page.has_warnings() {
+                        (format!("Completed with warnings · {}", remaining(took)), crate::render_log::AMBER)
                     } else if page.path.is_some() {
                         (format!("Completed · {}", remaining(took)), crate::render_log::GREEN)
                     } else if page.failed {
@@ -1797,15 +1821,34 @@ mod tests {
         p.archive(); p.source = Some(PathBuf::from("new.mp4"));
         assert!(cancel.check().is_ok()); assert!(p.has_jobs());
         assert_eq!(p.history.len(), 1);
-        tx.send(Ok(PathBuf::from("output.mp4"))).unwrap();
+        let detail = "track 2 tkhd declares 250 ticks; elst gives 200 ticks (1000 ticks/s)";
+        tx.send(Ok((PathBuf::from("output.mp4"), vec![detail.into()]))).unwrap();
         p.poll(&mut vec![], 3);
         assert!(!p.has_jobs());
+        assert!(p.history[0].log.lines.iter().any(|line| line.kind == LogKind::Warning && line.text.contains(detail)));
+        assert!(p.history[0].status.starts_with("Exported with warnings"));
+        assert!(!p.history[0].failed);
         assert_eq!(p.history[0].path.as_deref(), Some(std::path::Path::new("output.mp4")));
         assert!(p.actions(PageViewport::new((720.,480.), true)).iter().any(|c| c.action == Action::OpenExport(0)));
         assert_eq!(p.source.as_deref(), Some(std::path::Path::new("new.mp4")));
         p.apply(Action::OpenExport(0));
         assert!(p.history.is_empty(), "selecting history must not create an empty queue row");
         assert_eq!(p.record.as_deref(), Some(std::path::Path::new("output.mp4")));
+    }
+
+    #[test]
+    fn editor_export_keeps_warnings_with_its_own_movie() {
+        let mut page = Page::default();
+        page.record = Some(PathBuf::from("other.mov"));
+        page.status = "Rendering".into();
+        let path = PathBuf::from("editor.mov");
+        page.log_editor_export(path.clone(), vec!["track 1 duration mismatch".into()]);
+        assert_eq!(page.status, "Rendering");
+        assert!(!page.has_warnings());
+        let editor = &page.history[0];
+        assert_eq!(editor.path.as_ref(), Some(&path));
+        assert!(editor.has_warnings());
+        assert!(editor.log_head(false).state.starts_with("Complete with warnings"));
     }
 
     #[test]
@@ -1843,12 +1886,12 @@ mod tests {
         let (tx2, done) = mpsc::channel();
         let launched = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = launched.clone();
-        p.job = Some(Job { pause: Arc::default(), launch: Some(Box::new(move || { flag.store(true, std::sync::atomic::Ordering::SeqCst); let _ = tx2.send(Ok(PathBuf::from("second.mp4"))); })),
+        p.job = Some(Job { pause: Arc::default(), launch: Some(Box::new(move || { flag.store(true, std::sync::atomic::Ordering::SeqCst); let _ = tx2.send(Ok((PathBuf::from("second.mp4"), Vec::new()))); })),
             latest: Arc::default(), stage: Arc::default(), frame: Arc::default(), done, cancel: Cancellation::default(), active: Arc::default(), copy_cancel: Arc::default() });
         p.poll(&mut vec![], 3);
         assert!(!launched.load(std::sync::atomic::Ordering::SeqCst));
         p.cancel(); assert!(!p.busy());
-        tx.send(Ok(PathBuf::from("first.mp4"))).unwrap();
+        tx.send(Ok((PathBuf::from("first.mp4"), Vec::new()))).unwrap();
         p.poll(&mut vec![], 3);
         assert!(!p.has_jobs()); assert!(!launched.load(std::sync::atomic::Ordering::SeqCst));
     }
