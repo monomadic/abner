@@ -4509,21 +4509,39 @@ impl Panel {
                 video = CanvasVideo::comparison(a, b, picture, mode, self.cursor.0, settings);
             }
             draw(items, video);
-            if show_ui && !self.editor_bar && self.active_editor.is_none() {
+            if !show_ui || (!self.editor_bar && self.active_editor.is_none()) {
                 let canvas = Canvas::new(cell);
                 let rendered = rendered_first != second;
+                let composite = !matches!(mode, Mode::Overlay | Mode::SideBySide);
+                let snapshot = shown.and_then(|f| self.renders.iter().find(|r| r.id == f.render));
                 let mut ribbon = |row, is_preview| {
-                    let (label, fill) = if is_preview {
-                        let chain = shown.and_then(|f| self.renders.iter().find(|r| r.id == f.render))
-                            .map(|r| r.chain.as_str()).filter(|name| !name.is_empty());
-                        (chain.map_or_else(|| "PREVIEW".into(), |name| format!("PREVIEW ({name})")), BLUE)
+                    let (label, fill, dims, fps) = if let Some(frame) = shown.filter(|_| is_preview) {
+                        let chain = snapshot.map(|r| r.chain.as_str()).filter(|name| !name.is_empty());
+                        (chain.map_or_else(|| "PREVIEW".into(), |name| format!("PREVIEW ({name})")),
+                            0xff49ed, frame.output, snapshot.map_or(self.rate, |r| r.rate))
                     } else {
-                        ("SOURCE".into(), hex_color(0x252525))
+                        ("SOURCE".into(), 0x36ffe1, self.source_dims, self.fps)
                     };
-                    canvas.ribbon(items, picture, row, label, fill, hex_color(0xffffff));
+                    let ink = hex_color(0x101018);
+                    if show_ui {
+                        canvas.ribbon(items, picture, row, label, hex_color(fill), ink);
+                    } else {
+                        let label = format!("{label}  ·  {} × {}  ·  {} FPS", dims[0], dims[1], fps_label(fps));
+                        // Keep both rows together when a composite reaches the bottom of the screen.
+                        let pitch = 26.;
+                        let bottom = cell.y + cell.h - 16. - if composite { pitch } else { 0. };
+                        let y = (picture.y + picture.h + 16.).min(bottom) + row as f32 * pitch;
+                        let left = picture.x.max(cell.x);
+                        let right = (picture.x + picture.w).min(cell.x + cell.w);
+                        items.push(Item::Text(TextItem {
+                            align: Align::Center, valign: VAlign::Middle, max_width: Some((cell.w - 32.).max(0.)),
+                            bg: Some(TextBg { radius: 4., pad_x: 11., pad_y: 3., ..TextBg::new(hex_color(fill)) }),
+                            ..TextItem::new((left + right) / 2., y, 12., ink, label)
+                        }));
+                    }
                 };
                 ribbon(0, rendered);
-                if !matches!(mode, Mode::Overlay | Mode::SideBySide) {
+                if composite {
                     ribbon(1, !rendered);
                 }
             }
@@ -5385,7 +5403,7 @@ mod tests {
         panel.source = 2;
         let mut items = Vec::new();
         panel.draw(&mut items, PageViewport::new((1920.0, 1080.0), true), 3, (1.0, (0.5, 0.5)), false, &crate::config::Config::default().compare, |items, video| video.draw(items, true));
-        assert_eq!(items.len(), 5);
+        assert_eq!(items.len(), 6);
         assert!(matches!(&items[1], Item::Rect(r) if r.r.x == 0.0 && r.r.y == 0.0 && r.r.h == 1080.0));
         assert!(matches!(&items[3], Item::Video { a: 2, r, .. } if r.y == 0.0 && r.h == 1080.0));
         assert!(matches!(items.last(), Some(Item::Clip(None))));
@@ -7153,6 +7171,7 @@ mod tests {
         panel.source_dims = [320, 180];
         panel.begin_render(0., "frame");
         panel.renders[0].chain = "Proteus".into();
+        panel.renders[0].rate = 59.94;
         let mut frame = mark(0.);
         frame.render = panel.rendering;
         panel.frames.push(frame);
@@ -7167,6 +7186,7 @@ mod tests {
             }).collect::<Vec<_>>()
         };
         assert_eq!(ribbons(&panel, true), ["PREVIEW (Proteus)"]);
+        assert_eq!(ribbons(&panel, false), ["PREVIEW (Proteus)  ·  2 × 2  ·  59.94 FPS"]);
         panel.comparison = Mode::SideBySide;
         assert_eq!(ribbons(&panel, true), ["PREVIEW (Proteus)", "SOURCE"]);
         panel.show_rendered = false;
@@ -7176,7 +7196,7 @@ mod tests {
         panel.time = 2.;
         panel.show_rendered = true;
         assert_eq!(ribbons(&panel, true), ["SOURCE"]);
-        assert!(ribbons(&panel, false).is_empty());
+        assert_eq!(ribbons(&panel, false), ["SOURCE  ·  320 × 180  ·  24 FPS"]);
     }
 
     #[test]
