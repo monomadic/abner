@@ -2591,12 +2591,6 @@ impl Panel {
         all.dedup();
         all
     }
-    /// The chip row (ALL, then each category), wrapped to the rail's width:
-    /// one geometry for drawing and hit testing.
-    #[cfg(test)]
-    fn chips(&self, vp: (f32, f32)) -> Vec<(RectPx, picker::CatalogFilter, String)> {
-        self.picker_chips(vp)
-    }
     fn set_filter(&mut self, filter: picker::CatalogFilter) {
         self.filter = filter;
         if let Some(p) = &mut self.picker { p.list_scroll = 0.0; }
@@ -5952,8 +5946,13 @@ mod tests {
         p.open_picker();
         let vp = (1280.0, 800.0);
         let viewport = PageViewport::new(vp, true);
-        let chips = p.chips(vp);
-        assert_eq!(chips.iter().map(|(_,_,l)|l.as_str()).collect::<Vec<_>>(), ["ALL", "STARRED", "INTERPOLATION", "DENOISING"]);
+        let chips = p.picker_chips(vp);
+        assert_eq!(chips.iter().map(|(_,_,l,_)|l.as_str()).collect::<Vec<_>>(), ["ALL", "STARRED", "INTERPOLATION", "DENOISING"]);
+        assert_eq!(chips.iter().map(|chip| chip.3.as_str()).collect::<Vec<_>>(), ["3", "0", "1", "2"]);
+        p.starred.insert(p.descriptors[1].id.clone());
+        p.picker.as_mut().unwrap().search = "example.b".into();
+        assert_eq!(p.picker_chips(vp).iter().map(|chip| chip.3.as_str()).collect::<Vec<_>>(), ["1", "1", "1", "0"]);
+        p.picker.as_mut().unwrap().search.clear();
         p.pick_candidate(1);
         let (chip, ..) = chips[3];
         p.click(chip.x + chip.w / 2.0, chip.y + chip.h / 2.0, viewport);
@@ -5964,7 +5963,7 @@ mod tests {
         let second = p.catalog_row(1, p.picker_layout(vp).list);
         p.click(second.x+20.0,second.y+10.0,viewport);
         assert_eq!(p.selected, 2);
-        let (all, ..)=p.chips(vp)[0];
+        let (all, ..)=p.picker_chips(vp)[0];
         p.click(all.x+5.0,all.y+5.0,viewport);
         assert_eq!(p.catalog_visible(), [0,1,2]);
         p.cancel_picker();

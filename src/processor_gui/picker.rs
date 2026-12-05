@@ -347,7 +347,7 @@ impl Panel {
             self.changed();
         }
     }
-    pub(super) fn catalog_visible(&self) -> Vec<usize> {
+    fn catalog_search_results(&self) -> impl Iterator<Item = usize> + '_ {
         let query = self
             .picker
             .as_ref()
@@ -355,20 +355,20 @@ impl Panel {
             .trim()
             .to_lowercase();
         (0..self.descriptors.len())
-            .filter(|i| {
-                (match &self.filter {
-                    CatalogFilter::All => true,
-                    CatalogFilter::Starred => self.starred.contains(&self.descriptors[*i].id),
-                    CatalogFilter::Category(c) => self.categories[*i].contains(c),
-                })
-                    && (query.is_empty()
-                        || self.descriptors[*i].name.to_lowercase().contains(&query)
-                        || self.descriptors[*i].id.to_lowercase().contains(&query)
-                        || category_label(&self.categories[*i])
-                            .to_lowercase()
-                            .contains(&query))
-            })
-            .collect()
+            .filter(move |&i| query.is_empty()
+                || self.descriptors[i].name.to_lowercase().contains(&query)
+                || self.descriptors[i].id.to_lowercase().contains(&query)
+                || category_label(&self.categories[i]).to_lowercase().contains(&query))
+    }
+    fn matches_filter(&self, i: usize, filter: &CatalogFilter) -> bool {
+        match filter {
+            CatalogFilter::All => true,
+            CatalogFilter::Starred => self.starred.contains(&self.descriptors[i].id),
+            CatalogFilter::Category(c) => self.categories[i].contains(c),
+        }
+    }
+    pub(super) fn catalog_visible(&self) -> Vec<usize> {
+        self.catalog_search_results().filter(|&i| self.matches_filter(i, &self.filter)).collect()
     }
     pub(super) fn search_changed(&mut self) {
         if let Some(p) = &mut self.picker {
@@ -381,7 +381,7 @@ impl Panel {
             self.pick_candidate(i);
         }
     }
-    pub(super) fn picker_chips(&self, vp: (f32, f32)) -> Vec<(RectPx, CatalogFilter, String)> {
+    pub(super) fn picker_chips(&self, vp: (f32, f32)) -> Vec<(RectPx, CatalogFilter, String, String)> {
         if self.picker.is_none() {
             return vec![];
         }
@@ -391,6 +391,7 @@ impl Panel {
         let width = panel.w - 39.0;
         let mut tree = Tree::new(Node::row().gap(2.0).wrap(6.0));
         let root = tree.root();
+        let results: Vec<_> = self.catalog_search_results().collect();
         let chips: Vec<_> = [CatalogFilter::All, CatalogFilter::Starred].into_iter()
             .chain(self.chip_categories().into_iter().map(CatalogFilter::Category))
             .map(|category| {
@@ -400,8 +401,9 @@ impl Panel {
                     CatalogFilter::Category(c) => c.label().to_uppercase(),
                 };
                 let padding = if category == CatalogFilter::Starred { 33.0 } else { 20.0 };
-                let w = (label.chars().count() as f32 * 6.7 + padding).clamp(53.0, width);
-                (tree.add(root, Node::fixed([w, 18.0])), category, label)
+                let count = results.iter().filter(|&&i| self.matches_filter(i, &category)).count().to_string();
+                let w = (label.chars().count() as f32 * 6.7 + padding + 6. + badge_width(&count)).clamp(53.0, width);
+                (tree.add(root, Node::fixed([w, 18.0])), category, label, count)
             })
             .collect();
         let solved = tree
@@ -409,7 +411,7 @@ impl Panel {
             .expect("valid category chip layout");
         chips
             .into_iter()
-            .map(|(id, category, label)| {
+            .map(|(id, category, label, count)| {
                 let r = solved[id];
                 (
                     RectPx {
@@ -420,6 +422,7 @@ impl Panel {
                     },
                     category,
                     label,
+                    count,
                 )
             })
             .collect()
@@ -577,7 +580,7 @@ impl Panel {
             return true;
         }
         self.picker.as_mut().unwrap().search_focus = false;
-        if let Some((_, c, _)) = self
+        if let Some((_, c, ..)) = self
             .picker_chips(vp)
             .into_iter()
             .find(|(r, ..)| hit(*r, x, y))
@@ -774,7 +777,7 @@ impl Panel {
                 hex_color(0x4d4d4d),
             )));
         }
-        for (r, c, name) in self.picker_chips(vp) {
+        for (r, c, name, count) in self.picker_chips(vp) {
             let selected = c == self.filter;
             if selected {
                 items.push(Item::Shape(ui_shape(r, [0.0; 4]).radius(9.0).stroke(
@@ -783,10 +786,16 @@ impl Panel {
                     StrokeAlign::Inside,
                 )));
             }
-            let label_rect = if c == CatalogFilter::Starred {
-                items.push(Item::FrameIcon { x: r.x + 10., y: r.y + 5., index: STAR_FILL });
-                RectPx { x: r.x + 13., w: r.w - 13., ..r }
-            } else { r };
+            let badge_w = badge_width(&count);
+            let badge = RectPx { x: r.x + r.w - 10. - badge_w, y: r.y + 2.5, w: badge_w, h: 13. };
+            items.push(Item::Shape(ui_shape(badge, hex_color(0xffffff)).radius(5.)));
+            picker_center(items, badge, &count, 10.5, 0x000000, 1);
+            let mut label_x = r.x + 10.;
+            if c == CatalogFilter::Starred {
+                items.push(Item::FrameIcon { x: label_x, y: r.y + 5., index: STAR_FILL });
+                label_x += 13.;
+            }
+            let label_rect = RectPx { x: label_x, w: (badge.x - 6. - label_x).max(0.), ..r };
             let ink = hex_color(if selected { 0xf0f0f0 } else { 0xc8c8c8 });
             items.push(Item::Label(
                 label(name, label_rect, 9.5, ink, MONO_FONT)
@@ -1194,6 +1203,10 @@ fn interface_text(
         hex_color(color),
         INTERFACE_FONT,
     )));
+}
+
+fn badge_width(count: &str) -> f32 {
+    (count.len() as f32 * 6.5 + 9.).max(18.)
 }
 
 fn picker_center(
@@ -1609,7 +1622,7 @@ mod tests {
         }
         let vp = (720.0, 480.0);
         let chips = p.picker_chips(vp);
-        let (r, category, _) = chips.last().unwrap();
+        let (r, category, ..) = chips.last().unwrap();
         assert!(r.y > chips[0].0.y, "the last chip wraps on a narrow popup");
         let layout = p.picker_layout(vp);
         assert!(r.y + r.h <= layout.body.y);
