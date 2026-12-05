@@ -5308,7 +5308,12 @@ impl App {
             if !l.mini && hover {
                 let button = card.remove_button();
                 let over = contains(button, self.cursor.0, self.cursor.1);
-                ButtonBar::button(items, button, "×", false, over, false);
+                let badge = inset_rect(button, 3.);
+                items.push(Item::Rect(RectItem { radius: badge.h / 2., border_w: 1.,
+                    border_color: hex_color(if over { 0xffffff } else { 0x868686 }),
+                    ..RectItem::new(badge, hex_color(if over { 0x343434 } else { 0x181818 })) }));
+                ui_label(items, badge.x + badge.w / 2., badge.y + badge.h / 2., 14.,
+                    hex_color(0xffffff), "×", Align::Center, badge.w);
                 if over {
                     items.push(Item::Text(TextItem { tooltip:true, align:Align::Right, valign:VAlign::Middle,
                         bg:Some(TextBg { radius:5.,pad_x:8.,pad_y:5.,..TextBg::new(hex_color(0x26282b)) }),
@@ -9005,7 +9010,7 @@ struct SourceCardLayout {
 
 impl SourceCardLayout {
     fn remove_button(&self) -> RectPx {
-        RectPx { x: self.thumb.x + self.thumb.w - 28., y: self.thumb.y + 6., w: 24., h: 24. }
+        RectPx { x: self.bounds.x + self.bounds.w - 28., y: self.bounds.y + 4., w: 24., h: 24. }
     }
 }
 
@@ -10571,7 +10576,12 @@ mod tests {
     fn source_hover_button_removes_the_target_card() {
         let Some(clip) = test_clip() else { return; };
         let mut app = mk_app(&clip, 2); app.vp = (1280.,800.);
-        let remove = app.source_rail().card(1).remove_button();
+        app.videos[1].info.width = 720;
+        app.videos[1].info.height = 1280;
+        let card = app.source_rail().card(1);
+        assert!(card.preview.w > card.thumb.w);
+        let remove = card.remove_button();
+        assert_eq!(remove.x + remove.w, card.preview.x + card.preview.w);
         app.mouse_down(remove.x+12.,remove.y+12.); app.mouse_up();
         assert_eq!(app.videos.len(),1); assert!(clip.exists());
     }
