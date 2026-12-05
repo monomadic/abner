@@ -476,11 +476,12 @@ impl Panel {
     }
     fn picker_description(&self) -> Option<&str> {
         let d = self.descriptors.get(self.selected)?;
-        // Older SeedVR2 adapters omit the description shown in the catalog design.
-        self.info_description().or(match d.id.as_str() {
-            "bytedance.seedvr2-research" => Some("Restore and upscale footage a few frames at a time."),
-            _ => None,
-        })
+        match d.id.as_str() {
+            "bytedance.seedvr2-research" => Some(
+                "Use SeedVR2 when a low-resolution or heavily compressed clip looks blurry or blocky, especially if you want to enlarge it. It looks at nearby frames together to keep textures steadier as things move. It can fill in missing detail, so fine features may differ from the original."
+            ),
+            _ => self.info_description(),
+        }
     }
     pub(super) fn picker_pitch(&self, i: usize) -> f32 {
         match self.fields[i].kind {
