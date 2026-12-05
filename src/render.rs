@@ -670,6 +670,18 @@ impl Gpu {
         let video_dims: &[(u32, u32)] = if video_dims.is_empty() { &dummy_dims } else { video_dims };
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance.create_surface(window)?;
+        #[cfg(target_os = "macos")]
+        // SAFETY: borrow the live surface's layer only to set its presentation gravity.
+        if let Some(metal) = unsafe { surface.as_hal::<wgpu::hal::api::Metal>() } {
+            use objc2_quartz_core::{kCAGravityBottomLeft, kCAGravityTopLeft};
+            let layer = metal.render_layer().lock();
+            // Pin the previous drawable at its original size until the resized
+            // frame arrives. The default gravity stretches it to the new bounds.
+            let top_left = unsafe {
+                if layer.contentsAreFlipped() { kCAGravityBottomLeft } else { kCAGravityTopLeft }
+            };
+            layer.setContentsGravity(top_left);
+        }
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -1167,7 +1179,7 @@ impl Gpu {
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
-        if width == 0 || height == 0 {
+        if width == 0 || height == 0 || (width, height) == (self.config.width, self.config.height) {
             return;
         }
         self.config.width = width;

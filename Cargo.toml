@@ -69,6 +69,7 @@ resvg = { version = "0.45", default-features = false }
 # on macOS Tahoe (the ~1px window border is drawn with the shadow, so we
 # need setHasShadow(false)), and the embedded Dock icon.
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer"] }
 filmcraft-platform = { git = "https://github.com/monomadic/filmcraft", rev = "c511b01027b107d088eb3a819affde36f831546d" }
 objc2-app-kit = { version = "0.2", features = [
     "NSResponder",
