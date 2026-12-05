@@ -601,6 +601,7 @@ impl Page {
             self.status = format!("Cleared {cleared} export{} from the queue", if cleared == 1 { "" } else { "s" });
         }
     }
+    pub(crate) fn has_render(&self) -> bool { self.record.is_some() || self.busy() }
     pub fn has_jobs(&self) -> bool { self.busy() || self.history.iter().any(Self::busy) }
     fn queue_rect(&self, l: Layout) -> RectPx {
         self.settings(l).queue
@@ -1616,7 +1617,6 @@ impl Page {
             if split.is_some() { items.push(Item::Clip(None)); }
             return;
         }
-        use crate::render::{TextItem, VAlign};
         let l = self.layout(viewport);
         let ink = hex_color(0xf4f3ed);
         let dim = hex_color(0xc6c8c0);
@@ -1646,7 +1646,20 @@ impl Page {
         surface(items, l.seek, 0x303132, 0.);
         surface(items,RectPx{w:l.seek.w * (time / if self.record.is_some() { self.duration.max(0.001) } else { crate::cut::output_duration(&self.keeps, info.duration).max(0.001) }).clamp(0., 1.) as f32,..l.seek},0x0059ff,0.);
         crate::app::footer_bar(items, vp);
-        for ExportControl { rect: r, label: t, selected, action: a, enabled } in self.actions(viewport) {
+        self.draw_controls(items, viewport, cursor, self.actions(viewport));
+    }
+
+    pub(crate) fn draw_rail_overlay(&self, items: &mut Vec<Item>, viewport: PageViewport, source: usize, info: &VideoInfo, cursor: (f32, f32)) {
+        let l = self.layout(viewport);
+        self.draw_sidebar(items, l, source, info);
+        self.draw_controls(items, viewport, (!self.dropdown_open()).then_some(cursor), self.sidebar_actions(l));
+    }
+
+    fn draw_controls(&self, items: &mut Vec<Item>, viewport: PageViewport, cursor: Option<(f32, f32)>, controls: Vec<ExportControl>) {
+        use crate::render::{TextItem, VAlign};
+        let l = self.layout(viewport);
+        let ink = hex_color(0xf4f3ed);
+        for ExportControl { rect: r, label: t, selected, action: a, enabled } in controls {
             let hovered = enabled && cursor.is_some_and(|(x, y)| hit(r, x, y));
             let disabled = !enabled;
             match a {
