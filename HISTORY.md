@@ -2,7 +2,7 @@
 
 ## 2026-12-05 — Figleaf workspace header
 
-The workspace header follows the Signal component in Abner Design System v2. Sources, Edit, Render and Export use the design’s icons and SF Pro Rounded labels. Edit opens the timeline and Render opens the processor workspace. Moving the pointer into the header reveals the sidebar controls. The footer shows the encode status when space permits.
+The workspace header follows the dark Signal instance in Abner Design System v2, with white outlines on black and a three-point orange ring around the active workspace. Sources, Edit, Render and Export use the design’s icons and SF Pro Rounded labels. Edit opens the timeline and Render opens the processor workspace. Moving the pointer into the header reveals the sidebar controls. The footer shows the encode status when space permits.
 
 ## 2026-12-05 — Process preview tags and Renders list spacing
 

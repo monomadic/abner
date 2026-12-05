@@ -5882,19 +5882,24 @@ impl ModeSelector {
         });
         static EXPORT: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/header-icons/export.svg")));
 
-        let ink = hex_color(0x222422);
+        let ink = hex_color(0xf4f3ed);
         for control in self.controls() {
             let Action::Tool(mode) = control.action else { continue };
             let r = control.r;
             let hovered = inside && contains(r, cursor.0, cursor.1);
             let bounds = Rect::new(r.x, r.y, r.w, r.h);
-            let fill = if hovered { 0xe4e2da } else if control.selected { 0xeeede6 } else { HEADER_PANEL };
+            let (stroke, border, fill) = if control.selected {
+                // The reference layers 20% black over 29% orange on the black panel.
+                (3., 0xff8800, 0x3b1f00)
+            } else {
+                (1., 0xffffff, if hovered { 0x202020 } else { HEADER_PANEL })
+            };
             items.push(Item::Shape(Shape::rect(bounds).radius(6.).fill(hex_color(fill))
-                .stroke(1., hex_color(0), StrokeAlign::Inside)));
-            let x = r.x + 11.;
+                .stroke(stroke, hex_color(border), StrokeAlign::Inside)));
+            let x = r.x + stroke + 10.;
             let cy = r.y + r.h / 2.;
             let vector = match mode {
-                WorkspacePage::Sources => Some((&*SOURCES, Rect::new(x, cy - 7., 20., 14.), Transform::IDENTITY)),
+                WorkspacePage::Sources => Some((&*SOURCES, Rect::new(x + 3.6821, cy - 7.2898, 12.6359, 14.5796), Transform::IDENTITY)),
                 WorkspacePage::Timeline => Some((&*EDIT, Rect::new(0., 0., 12., 16.),
                     Transform::new([[0., -1., x + 18.1836], [1., 0., cy - 6.]]))),
                 WorkspacePage::Process => Some((&*RENDER, Rect::new(x, cy - 8., 20., 16.), Transform::IDENTITY)),
@@ -5905,7 +5910,7 @@ impl ModeSelector {
                 items.push(Item::Shape(Shape::rect(rect).transform(transform)
                     .paint(Paint::Image(ImagePaint::new(image.clone())))));
             }
-            let inset = if matches!(mode, WorkspacePage::Crop | WorkspacePage::Mask) { 11. } else { 34. };
+            let inset = stroke + if matches!(mode, WorkspacePage::Crop | WorkspacePage::Mask) { 10. } else { 33. };
             let label = Rect::new(r.x + inset, r.y, r.w - inset - 2., r.h);
             items.push(Item::Label(Text::new(control.label, label).font(6).size(11., 16.)
                 .letter_spacing(0.5).align(Align::Start, Align::Center).color(ink).clip(label)));
@@ -7275,7 +7280,6 @@ impl App {
     fn build_header(&self, items: &mut Vec<Item>) {
         use figleaf::{Rect, Shape, StrokeAlign};
         items.push(Item::Shape(Shape::rect(Rect::new(0., 0., self.vp.0, HEADER_H)).fill(hex_color(HEADER_PANEL))));
-        items.push(Item::Shape(Shape::rect(Rect::new(0., HEADER_H - 1., self.vp.0, 1.)).fill(hex_color(0xc3c2be))));
         let can_hover = self.cursor_inside;
         self.mode_selector().draw(items, self.cursor, can_hover, self.processors.preview_progress());
         // Reveal the panel controls when the pointer enters the titlebar.
@@ -7284,8 +7288,8 @@ impl App {
                 if right && !self.has_inspector_toggle() { continue; }
                 let x = r.x + (r.w - 14.) / 2.;
                 let y = r.y + (r.h - 11.) / 2.;
-                let ink = hex_color(0x222422);
-                let fill = if contains(r, self.cursor.0, self.cursor.1) { 0xdad8d0 } else { HEADER_PANEL };
+                let ink = hex_color(0xf4f3ed);
+                let fill = if contains(r, self.cursor.0, self.cursor.1) { 0x303030 } else { HEADER_PANEL };
                 items.push(Item::Shape(Shape::rect(Rect::new(x, y, 14., 11.)).radius(2.)
                     .fill(hex_color(fill)).stroke(1., ink, StrokeAlign::Inside)));
                 items.push(Item::Shape(Shape::rect(Rect::new(x + if right { 9. } else { 4. }, y, 1., 11.)).fill(ink)));
@@ -8447,8 +8451,8 @@ const CUT_CUE: u32 = 0xc1a9ee;
 /// A chapter flag already passed; the snap lamp.
 const CUT_FLAG_PAST: u32 = 0x393a3a;
 const CUT_LAMP: u32 = 0x20c45f;
-/// Signal header and tool keys (Figma 77:778).
-const HEADER_PANEL: u32 = 0xf4f3ed;
+/// Signal header and tool keys (Figma 93:7598).
+const HEADER_PANEL: u32 = 0x000000;
 const TAB_W: f32 = 112.;
 const TAB_H: f32 = 32.;
 const TAB_GAP: f32 = 4.;
