@@ -478,7 +478,7 @@ impl Panel {
         let d = self.descriptors.get(self.selected)?;
         match d.id.as_str() {
             "bytedance.seedvr2-research" => Some(
-                "Use SeedVR2 when a low-resolution or heavily compressed clip looks blurry or blocky, especially if you want to enlarge it. It looks at nearby frames together to keep textures steadier as things move. It can fill in missing detail, so fine features may differ from the original."
+                "ByteDance’s diffusion model for restoration and upscaling. Generally for a compressed source that lost texture like hair, fabric, foliage. Invents detail. Uses neighboring frames with adaptive attention windows to reconstruct fine texture in compressed footage. This is the public 3B model, distilled from the 7B version."
             ),
             _ => self.info_description(),
         }
