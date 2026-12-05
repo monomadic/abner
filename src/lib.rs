@@ -925,14 +925,9 @@ impl ApplicationHandler for Runner {
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(size) => {
-                if let Some(gpu) = &mut self.gpu {
-                    gpu.resize(size.width, size.height);
-                }
-            }
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                if let Some(gpu) = &mut self.gpu {
-                    gpu.set_scale(scale_factor as f32);
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(window) = &self.window {
+                    window.request_redraw();
                 }
             }
             WindowEvent::DroppedFile(path) => {
@@ -1194,6 +1189,11 @@ impl ApplicationHandler for Runner {
                 };
                 let scale = window.scale_factor() as f32;
                 let size = window.inner_size();
+                if size.width == 0 || size.height == 0 {
+                    return;
+                }
+                gpu.resize(size.width, size.height);
+                gpu.set_scale(scale);
                 let vp = (size.width as f32 / scale, size.height as f32 / scale);
                 let desc = self.app.tick(dt, vp, scale);
                 update_native_header_controls(window, &self.app);
