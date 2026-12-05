@@ -497,7 +497,7 @@ impl Panel {
         let preset = self.preset_panel(vp);
         let y = preset.y + preset.h + 24.;
         RectPx {
-            x: vp.0 - self.right(vp),
+            x: self.side_rect(vp).x,
             y,
             w: self.right(vp),
             h: (self.inspector_actions(vp)[0].y - 34. - y - 18.).max(1.),

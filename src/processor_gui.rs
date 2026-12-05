@@ -1445,6 +1445,8 @@ pub struct Panel {
     /// The header's right toggle folded the settings column away: the
     /// picture and the transport take its width.
     pub(crate) settings_hidden: bool,
+    /// Visible fraction when the inspector overlays fullscreen video.
+    pub(crate) fullscreen_inspector: Option<f32>,
     /// The stage and phase last logged, so a phase is logged once.
     log_phase: (String, String),
     show_rendered: bool,
@@ -1563,6 +1565,7 @@ impl Default for Panel {
             render_error: None,
             log: RenderLog::default(),
             settings_hidden: false,
+            fullscreen_inspector: None,
             log_phase: Default::default(),
             show_rendered: true,
             comparison: Mode::Overlay,
@@ -2077,7 +2080,8 @@ impl Panel {
     /// The settings column, which becomes the mask inspector while painting.
     pub(crate) fn side_rect(&self, vp: (f32, f32)) -> RectPx {
         let w = self.right(vp);
-        RectPx { x: vp.0 - w, y: HEADER_H, w, h: (Self::bottom(vp) - HEADER_H).max(0.) }
+        let visible = self.fullscreen_inspector.map_or(w, |slide| (w * crate::app::slide_ease(slide)).round());
+        RectPx { x: vp.0 - visible, y: HEADER_H, w, h: (Self::bottom(vp) - HEADER_H).max(0.) }
     }
     pub(crate) fn rail_rect(&self, viewport: PageViewport) -> RectPx {
         let vp = viewport.size;
@@ -2902,7 +2906,7 @@ impl Panel {
         RectPx { x: r.x + r.w - 46.0, y: r.y + (r.h - 18.0) / 2.0, w: 34.0, h: 18.0 }
     }
     fn right(&self, vp: (f32, f32)) -> f32 {
-        if self.settings_hidden { return 0.0; }
+        if self.settings_hidden && self.fullscreen_inspector.is_none() { return 0.0; }
         if self.added.iter().any(|v| *v) { (vp.0 * 0.23).clamp(200.0, 290.0) } else { 0.0 }
     }
     fn canvas_layout(&self, viewport: PageViewport) -> Canvas {
@@ -2995,10 +2999,10 @@ impl Panel {
     }
 
     fn info(&self, vp: (f32, f32)) -> RectPx {
-        let w = self.right(vp);
+        let pane = self.side_rect(vp);
         let description = vp.1 >= 600.;
         let h = INFO_H + if description { INFO_DESCRIPTION_H } else { 0. };
-        RectPx { x: vp.0 - w, y: HEADER_H, w, h }
+        RectPx { h, ..pane }
     }
 
     fn preset_panel(&self, vp: (f32, f32)) -> RectPx {
@@ -3036,8 +3040,9 @@ impl Panel {
         let width = (attachment.w - 48. - 40.).min(PreviewTransport::WIDTH);
         PreviewTransport { x: attachment.x + 16., y: attachment.y + 18., width }
     }
-    fn settings_switch(vp: (f32, f32)) -> RectPx {
-        RectPx { x: vp.0 - 78.0, y: HEADER_H + 4.0, w: 61.0, h: 27.0 }
+    fn settings_switch(&self, vp: (f32, f32)) -> RectPx {
+        let pane = self.side_rect(vp);
+        RectPx { x: pane.x + pane.w - 78.0, y: HEADER_H + 4.0, w: 61.0, h: 27.0 }
     }
     /// Preset controls use the same bounds for drawing and pointer input.
     fn preset_buttons(&self, vp: (f32, f32)) -> [RectPx; 5] {
@@ -3177,7 +3182,11 @@ impl Panel {
         [preview, RectPx { x: preview.x + width + 10., ..preview }]
     }
 
-    fn draw_settings(&self, items: &mut Vec<Item>, viewport: PageViewport) {
+    pub(crate) fn inspector_interacting(&self) -> bool {
+        self.dragging.is_some() || self.editing_text() || self.dropdown_open()
+    }
+
+    pub(crate) fn draw_settings(&self, items: &mut Vec<Item>, viewport: PageViewport) {
         let vp = viewport.size;
         self.draw_info(items, vp);
         let preset = self.preset_panel(vp);
@@ -3540,7 +3549,7 @@ impl Panel {
             if !self.catalog_visible().contains(&self.selected) { return false; }
             layout.fields
         } else {
-            if self.right(vp) == 0. || x < vp.0 - self.right(vp) { return false; }
+            if self.right(vp) == 0. || x < self.side_rect(vp).x { return false; }
             self.fields_clip(vp)
         };
         if self.preset_name.is_some() && hit(self.preset_buttons(vp)[0], x, y) { return true; }
@@ -3631,7 +3640,7 @@ impl Panel {
             else {self.spatial_height(width)+(spatial..i).map(|j|self.field_pitch(j)).sum::<f32>()};
         let w=if paired {(width-12.)/2.}else{width};
         RectPx {
-            x: vp.0 - self.right(vp) + 16.0 + column as f32*(w+12.),
+            x: self.side_rect(vp).x + 16.0 + column as f32*(w+12.),
             y: self.fields_clip(vp).y + offset - self.scroll,
             w,
             h: if i<masks {mask_pitch(width)-8.} else if paired {96.} else {36.},
@@ -3801,7 +3810,7 @@ impl Panel {
             if self.busy { self.cancel_preview(); } else if self.modifies_video() { self.request_preview(); }
             return true;
         }
-        if self.right(vp) > 0. && hit(Self::settings_switch(vp), x, y) {
+        if self.right(vp) > 0. && hit(self.settings_switch(vp), x, y) {
             self.toggle_enabled(self.selected);
             return true;
         }
@@ -4418,7 +4427,7 @@ impl Panel {
         let tag = RectPx { x, y: pane.y + 10., w: 107., h: 12. };
         items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(tag, hex_color(0xffcf00)) }));
         ui_label(items, x + 3., tag.y + 6., 9., hex_color(0x141414), "PROCESSOR SETTINGS", Align::Left, tag.w - 6.);
-        let switch = Self::settings_switch(vp);
+        let switch = self.settings_switch(vp);
         draw_processor_switch(items, switch, self.enabled[i], self.switch_position(i, Instant::now()));
         items.push(Item::FrameIcon { x, y: pane.y + 28., index: PROCESSOR_ICON });
         text(items, tx, pane.y + 33., 13., &d.name, hex_color(SOURCE_INK), width);
@@ -4668,7 +4677,7 @@ impl Panel {
     }
     fn push_tip(&self, items: &mut Vec<Item>, viewport: PageViewport, y: f32, tip: String) {
         let vp = viewport.size;
-        let right = if self.picker.is_some() { self.picker_layout(vp).settings.x } else { vp.0 - self.right(vp) };
+        let right = if self.picker.is_some() { self.picker_layout(vp).settings.x } else { self.side_rect(vp).x };
         let wrap = (right - viewport.sidebar_width - 40.0).clamp(120.0, 300.0);
         items.push(Item::Text(TextItem {
             interface: true, tooltip:true,
@@ -5014,7 +5023,7 @@ mod tests {
         let previous = p.switch_slides[0].unwrap();
         let before = previous.position(true, half + Duration::from_secs_f32(SWITCH_SLIDE_S / 2.0));
         assert!(before > 0.5 && before < 1.0);
-        let right = Panel::settings_switch(vp);
+        let right = p.settings_switch(vp);
         p.click(right.x + 5.0, right.y + 5.0, viewport);
         assert!(!p.enabled[0]);
         let reversed = p.switch_slides[0].unwrap();
