@@ -1384,8 +1384,8 @@ impl Page {
         crate::processor_gui::draw_source_summary(items, RectPx { x: l.sidebar.x - SIDEBAR_PAD,
             w: l.sidebar.w + 2. * SIDEBAR_PAD, ..l.sidebar }, source, [info.width, info.height], &name, info.fps, &info.codec);
         let panel = settings.panel;
-        crate::app::sidebar_heading(items, l.sidebar.x, panel.y - 18., l.sidebar.w, "Export Settings", None);
-        surface(items, panel, 0x0f0f0f, 10.);
+        crate::app::sidebar_heading(items, panel.x, panel.y - 18., panel.w, "Export Settings", None);
+        crate::app::draw_sidebar_panel(items, panel);
         for (title, y) in [("Codec", settings.codec), ("Container", settings.container),
             ("Directory", settings.directory.y), ("Filename", settings.filename.y)] {
             export_label(items, RectPx { x: settings.x, y: y - 14., w: settings.width, h: 12. },
@@ -1407,8 +1407,7 @@ impl Page {
         items.push(Item::Clip(Some(queue)));
         let jobs = self.history.len() + usize::from(self.record.is_some());
         let body = crate::app::sidebar_section_body(queue);
-        items.push(Item::Rect(RectItem { radius: 14., border_w: 1., border_color: hex_color(0x2e2e2e),
-            ..RectItem::new(body, hex_color(0x121212)) }));
+        crate::app::draw_sidebar_panel(items, body);
         if jobs == 0 && body.h > 0. {
             items.push(Item::Clip(Some(body)));
             items.push(Item::Text(crate::render::TextItem { regular: true, wrap: Some(body.w - 32.),

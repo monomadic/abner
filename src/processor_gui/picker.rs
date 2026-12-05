@@ -677,10 +677,7 @@ impl Panel {
         self.draw_chain_heading(items, viewport);
         let top = self.group_top(vp);
         let box_r = rail_section(viewport, top, (self.detail(viewport).0.y - 16.0 - top).max(1.0));
-        items.push(Item::Rect(RectItem {
-            radius: 10.0,
-            ..RectItem::new(box_r, hex_color(0x0f0f0f))
-        }));
+        crate::app::draw_sidebar_panel(items, box_r);
         let b = self.pipeline_button(viewport);
         self.draw_pipeline_button(items, b, "+ Add Processor");
         if b.y + 100. <= box_r.y + box_r.h {
@@ -1423,7 +1420,7 @@ mod tests {
                 let group = items
                     .iter()
                     .find_map(|item| match item {
-                        Item::Rect(r) if r.color == hex_color(0x121212) => Some(r.r),
+                        Item::Rect(r) if r.r.y == p.group_top(vp) => Some(r.r),
                         _ => None,
                     })
                     .unwrap();

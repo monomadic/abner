@@ -4293,8 +4293,7 @@ impl Panel {
             let top = self.group_top(vp);
             let rows = pipeline_rows_height(visible.len());
             let h = rows.min(list.h) + 2. * GROUP_PAD;
-            items.push(Item::Rect(RectItem { radius: 14.0, border_w: 1.0, border_color: hex_color(0x2e2e2e),
-                ..RectItem::new(rail_section(viewport, top, h), hex_color(0x121212)) }));
+            crate::app::draw_sidebar_panel(items, rail_section(viewport, top, h));
         }
         self.draw_pipeline_button(items, self.pipeline_button(viewport), "Edit Pipeline");
         items.push(Item::Clip(Some(list)));
@@ -4326,7 +4325,7 @@ impl Panel {
             // Full layout anchored at the top, clipped while it folds.
             items.push(Item::Clip(Some(pane)));
             let list = self.renders_list(viewport);
-            items.push(Item::Rect(RectItem { radius: 14., border_w: 1., border_color: hex_color(0x2e2e2e), ..RectItem::new(list, hex_color(0x121212)) }));
+            crate::app::draw_sidebar_panel(items, list);
             let hy = pane.y + SECTION_HEAD_H / 2.0 + 2.0;
             let clear = self.renders_clear(viewport);
             crate::app::sidebar_heading_reserving(items, pane.x, hy, pane.w, "Renders", Some(self.visible_renders().count()),

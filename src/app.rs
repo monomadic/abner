@@ -8675,6 +8675,10 @@ pub(crate) fn footer_bar(items: &mut Vec<Item>, vp: (f32, f32)) {
 
 pub(crate) const SECTION_HEAD_H: f32 = 32.;
 
+pub(crate) fn draw_sidebar_panel(items: &mut Vec<Item>, bounds: RectPx) {
+    items.push(Item::Rect(RectItem { radius: 10., ..RectItem::new(bounds, hex_color(0x0f0f0f)) }));
+}
+
 pub(crate) fn sidebar_section_body(section: RectPx) -> RectPx {
     RectPx { y: section.y + SECTION_HEAD_H, h: (section.h - SECTION_HEAD_H).max(0.), ..section }
 }
