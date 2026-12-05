@@ -675,12 +675,8 @@ impl Panel {
             hex_color(0x050505),
         )));
         self.draw_chain_heading(items, viewport);
-        let box_r = RectPx {
-            x: viewport.panel_x + 15.,
-            y: self.group_top(vp),
-            w: w - 30.0,
-            h: (self.detail(viewport).0.y - 16.0 - self.group_top(vp)).max(1.0),
-        };
+        let top = self.group_top(vp);
+        let box_r = rail_section(viewport, top, (self.detail(viewport).0.y - 16.0 - top).max(1.0));
         items.push(Item::Rect(RectItem {
             radius: 10.0,
             ..RectItem::new(box_r, hex_color(0x0f0f0f))
@@ -699,10 +695,9 @@ impl Panel {
                 interface_center(
                     items,
                     RectPx {
-                        x: viewport.panel_x + 15.,
                         y: b.y + 49.0 + i as f32 * 17.0,
-                        w: w - 30.,
                         h: 17.0,
+                        ..box_r
                     },
                     line,
                     12.0,
@@ -1382,6 +1377,34 @@ mod tests {
         }
         assert_eq!(p.build_statuses.len(), 1);
     }
+    #[test]
+    fn pipeline_heading_and_count_align_with_the_panel() {
+        let mut p = catalog();
+        p.enter();
+        for populated in [false, true] {
+            p.added[0] = populated;
+            for panel_x in [0., -60.] {
+                let viewport = PageViewport { panel_x, ..PageViewport::new((1280., 800.), true) };
+                let mut items = Vec::new();
+                p.draw_rail(&mut items, viewport);
+                let group = items.iter().find_map(|item| match item {
+                    Item::Rect(r) if r.r.y == p.group_top(viewport.size) => Some(r.r),
+                    _ => None,
+                }).unwrap();
+                let title = items.iter().find_map(|item| match item {
+                    Item::Text(t) if t.text == "Pipeline" => Some(t),
+                    _ => None,
+                }).unwrap();
+                let badge = items.iter().find_map(|item| match item {
+                    Item::Rect(r) if r.r.y + r.r.h / 2. == title.y && r.color == hex_color(0x222222) => Some(r.r),
+                    _ => None,
+                }).unwrap();
+                assert_eq!(title.x, group.x);
+                assert_eq!(badge.x + badge.w, group.x + group.w);
+            }
+        }
+    }
+
     #[test]
     fn populated_rail_shows_edit_pipeline_below_the_rows() {
         let mut registry = Registry::default();

@@ -58,7 +58,11 @@ fn pipeline_rows_height(count: usize) -> f32 {
 pub(crate) const SOURCE_SUMMARY_H: f32 = 63.0;
 /// The rail's auto-layout padding in the Process frame: every section is
 /// inset this far from the rail's edges.
-const RAIL_PAD_X: f32 = 10.0;
+const RAIL_PAD_X: f32 = 15.0;
+
+fn rail_section(viewport: PageViewport, y: f32, h: f32) -> RectPx {
+    RectPx { x: viewport.panel_x + RAIL_PAD_X, y, w: viewport.panel_width - 2. * RAIL_PAD_X, h }
+}
 const RAIL_PAD_Y: f32 = 14.0;
 /// The host's own setting in a processor's settings object: how much to
 /// shrink the frame before the stage (1 = off; 2 and 4 pick the stage's 2x /
@@ -2778,12 +2782,11 @@ impl Panel {
             let bottom = Self::bottom(vp) - 20.0;
             let room = bottom - RAIL_GRIP_H - 16. - self.list_top(vp) - pipeline_rows_height(0) - GROUP_PAD;
             let height = (vp.1 * 0.335).clamp(110.0, 268.0).min(room.max(0.)) * self.detail_fold.fraction();
-            let pane = RectPx { x:viewport.panel_x + 15.0, y:bottom-height, w:l-30.0, h:height };
+            let pane = rail_section(viewport, bottom - height, height);
             return (RectPx { x:viewport.panel_x, w:l, y:pane.y-RAIL_GRIP_H, h:RAIL_GRIP_H }, pane);
         }
         let bottom = Self::actions_top(vp);
-        let (x, w) = (viewport.panel_x + RAIL_PAD_X, l - 2.0 * RAIL_PAD_X);
-        let none = RectPx { x, y: bottom, w, h: 0.0 };
+        let none = rail_section(viewport, bottom, 0.);
         let needed = CARD_PITCH + RAIL_FOOTER_H + RAIL_GRIP_H + RAIL_INSPECTOR_H;
         if bottom - self.list_top(vp) < needed {
             return (none, none);
@@ -2793,7 +2796,7 @@ impl Panel {
         let rows = pipeline_rows_height(self.visible().len());
         let available = (room - rows).max(RAIL_INSPECTOR_H).min(room - pipeline_rows_height(0));
         let shown = (available * t * t * (3.0 - 2.0 * t)).round();
-        let inspector = RectPx { x, y: bottom - shown, w, h: shown };
+        let inspector = rail_section(viewport, bottom - shown, shown);
         // The grip strip runs edge to edge, as the Sources rail's does; only
         // the pane under it is inset.
         let grip = RectPx { x: viewport.panel_x, y: inspector.y - RAIL_GRIP_H, w: l, h: RAIL_GRIP_H };
@@ -4226,14 +4229,18 @@ impl Panel {
             });
         }
     }
+    fn pipeline_header(viewport: PageViewport) -> RectPx {
+        rail_section(viewport, HEADER_H + SOURCE_SUMMARY_H + RAIL_PAD_Y, 24.)
+    }
+
     fn pipeline_heading(&self, viewport: PageViewport) -> (usize, Option<RectPx>) {
         let top = HEADER_H + SOURCE_SUMMARY_H;
         let pane = RectPx { x: viewport.panel_x, y: top, w: viewport.panel_width,
             h: self.detail(viewport).0.y - top };
+        let header = Self::pipeline_header(viewport);
         let count = self.added.iter().filter(|v| **v).count();
         let clear = (count > 0 && self.hovered(pane) && !self.modal_open()).then(||
-            crate::app::sidebar_clear(pane.x + RAIL_PAD_X, top + RAIL_PAD_Y + 12.,
-                pane.w - 2. * RAIL_PAD_X, count));
+            crate::app::sidebar_clear(header.x, header.y + header.h / 2., header.w, count));
         (count, clear)
     }
 
@@ -4253,12 +4260,12 @@ impl Panel {
     }
 
     fn draw_chain_heading(&self, items: &mut Vec<Item>, viewport: PageViewport) {
-        let x = viewport.panel_x + RAIL_PAD_X;
+        let header = Self::pipeline_header(viewport);
         draw_source_summary(items, RectPx { x: viewport.panel_x, y: HEADER_H, w: viewport.panel_width, h: SOURCE_SUMMARY_H },
             self.source, self.source_dims, &self.filename, self.fps, &self.source_codec);
         let (count, clear) = self.pipeline_heading(viewport);
-        crate::app::sidebar_heading_reserving(items, x, HEADER_H + SOURCE_SUMMARY_H + RAIL_PAD_Y + 12.,
-            viewport.panel_width - 2. * RAIL_PAD_X, "Pipeline", Some(count),
+        crate::app::sidebar_heading_reserving(items, header.x, header.y + header.h / 2.,
+            header.w, "Pipeline", Some(count),
             if clear.is_some() { crate::app::SIDEBAR_CLEAR_RESERVE } else { 0. });
         if let Some(r) = clear {
             crate::app::draw_sidebar_clear(items, r, "clear", self.hovered(r), true);
@@ -4287,7 +4294,7 @@ impl Panel {
             let rows = pipeline_rows_height(visible.len());
             let h = rows.min(list.h) + 2. * GROUP_PAD;
             items.push(Item::Rect(RectItem { radius: 14.0, border_w: 1.0, border_color: hex_color(0x2e2e2e),
-                ..RectItem::new(RectPx { x: viewport.panel_x + RAIL_PAD_X, y: top, w: l - 2.0 * RAIL_PAD_X, h }, hex_color(0x121212)) }));
+                ..RectItem::new(rail_section(viewport, top, h), hex_color(0x121212)) }));
         }
         self.draw_pipeline_button(items, self.pipeline_button(viewport), "Edit Pipeline");
         items.push(Item::Clip(Some(list)));
