@@ -9655,7 +9655,6 @@ mod tests {
         let button = app.controls().into_iter().find(|c| matches!(c.action, Action::OpenPipeline)).unwrap().r;
         app.mouse_down(button.x + 5., button.y + 5.);
         assert!(app.segment_dialog.is_some() && app.cut_mode && !app.processors.open);
-        app.key(Key::Tab);
         app.key(Key::Space);
         app.key(Key::Enter);
         assert!(app.segment_dialog.is_none());
@@ -9680,7 +9679,6 @@ mod tests {
         let dialog = app.segment_dialog.as_ref().unwrap();
         assert_eq!((dialog.start, dialog.end), (segment.start, segment.end));
         assert_eq!(app.t, before);
-        app.key(Key::Tab);
         app.key(Key::Space);
         app.key(Key::Escape);
         assert_eq!(app.cut.as_ref().unwrap().pipeline_at(segment.start).len(), 1);
@@ -9865,7 +9863,6 @@ mod tests {
         app.set_processors(registry);
         app.activate(Action::Tool(WorkspacePage::Process));
         app.open_processor_picker();
-        app.key(Key::Tab); // move focus from search to the processor list
         app.key(Key::Space); // check the processor
         app.key(Key::Enter);
         let frame = app.tick(0., (1280.,800.), 1.);
@@ -10385,7 +10382,8 @@ mod tests {
                         Item::Video { a, .. } => {
                             assert_eq!(a, app.active);
                             let r = clip.expect("preview clipped to this page's canvas");
-                            assert_eq!((r.x, r.y, r.w, r.h), (canvas.x, canvas.y, canvas.w, canvas.h));
+                            assert_eq!((r.x, r.w), (canvas.x, canvas.w));
+                            assert!(r.y >= canvas.y && r.y + r.h < canvas.y + canvas.h, "room below the image for its format");
                             previews += 1;
                         }
                         _ => {}

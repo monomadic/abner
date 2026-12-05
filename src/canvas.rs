@@ -10,7 +10,7 @@ pub(crate) struct ButtonBar {
     pub r: RectPx,
 }
 
-pub(crate) enum BarAction { Crop, Mask, Pipeline, SaveCopy, RenderCopy, Export }
+pub(crate) enum BarAction { Crop, Mask, Pipeline, SaveCopy, RenderCopy, Preview, Export }
 
 enum ButtonStyle {
     Standard,
@@ -400,6 +400,7 @@ impl ButtonBar {
                 Self::button(items, r, label, false, hovered, disabled);
                 return;
             }
+            BarAction::Preview => ("P", 22., false),
             BarAction::RenderCopy => ("", 0., false),
             BarAction::Crop => ("C", 22., true),
             BarAction::Mask => ("M", 22., true),

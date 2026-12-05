@@ -189,8 +189,8 @@ from one to the other, keeping its number.
   ⌘⇧[ / ⌘⇧] (or ⌃⇧; `Key::PrevMode`/`NextMode`, matched in lib.rs on both the bracket
   and its shifted brace) walk the header tabs in `WorkspacePage::ORDER` without
   wrapping (`cycle_workspace_mode`). On the Process page `[`/`]` walk the
-  sources, `+` duplicates, ←/→ step a frame (`Panel::key`); `R` / the footer's
-  Render frame button renders; Tab or the canvas's Source | Rendered switch
+  sources, `+` duplicates, ←/→ step a frame (`Panel::key`); `P` / the canvas toolbar's
+  Preview button previews the current frame; the footer's Render (R) is disabled; Tab or the canvas's Source | Rendered switch
   (`compare_switch`, shown once a frame is rendered here) flips the picture at the
   shared zoom, and `--processor-render` renders on open for captures;
   `--export-run OUT` presses Export on open, writing OUT (container from its extension,

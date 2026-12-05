@@ -245,7 +245,7 @@ impl Panel {
             scroll: self.scroll,
             drafts: BTreeMap::new(),
             search: String::new(),
-            search_focus: true,
+            search_focus: false,
             list_scroll: 0.0,
             message: String::new(),
         });
@@ -497,7 +497,7 @@ impl Panel {
         match key {
             Key::Escape => self.cancel_picker(),
             Key::Enter => self.keep_picker(),
-            Key::Space if !self.search_focused() && self.catalog_visible().contains(&self.selected) => {
+            Key::Space | Key::Char(' ') if !self.search_focused() && self.catalog_visible().contains(&self.selected) => {
                 self.toggle_candidate();
             }
             Key::Up | Key::Down => {
@@ -512,6 +512,7 @@ impl Panel {
                     } else {
                         (at + 1).min(rows.len() - 1)
                     };
+                    self.picker.as_mut().unwrap().search_focus = false;
                     self.pick_candidate(rows[at]);
                     // Conservative visible range works at the minimum window height.
                     self.picker.as_mut().unwrap().list_scroll =
@@ -1531,10 +1532,11 @@ mod tests {
     fn search_no_results_and_modal_input_never_mutate_the_chain() {
         let mut p = catalog();
         p.open_picker();
+        p.key(Key::Tab);
         p.text_input("example.b");
         assert_eq!(p.catalog_visible(), [1]);
         p.key(Key::Char('r'));
-        assert!(p.dirty.is_none());
+        assert!(p.pending_preview.is_none());
         assert!(p.catalog_visible().is_empty());
         assert!(p.chain().is_empty());
         p.edit_text(crate::text_edit::Edit::SelectAll);

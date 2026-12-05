@@ -1435,8 +1435,7 @@ pub struct Panel {
     budget: usize,
     generation: u64,
     cancel: Cancellation,
-    dirty: Option<Instant>,
-    render_segment: bool,
+    pending_preview: Option<(usize, &'static str)>,
     context: Option<(std::path::PathBuf, u64, Option<u64>)>,
     frames: Vec<Preview>,
     /// The chain `frames` was rendered through (`chain_key`), and earlier
@@ -1564,8 +1563,7 @@ impl Default for Panel {
             budget: DEFAULT_PREVIEW_BYTES,
             generation: 0,
             cancel: Cancellation::default(),
-            dirty: None,
-            render_segment: false,
+            pending_preview: None,
             context: None,
             frames: vec![],
             frames_key: String::new(),
@@ -1785,7 +1783,7 @@ impl Panel {
             self.changed_count = 0;
             self.render_elapsed = Duration::ZERO;
         }
-        self.dirty = None;
+        self.pending_preview = None;
         if let Some(saved) = self.saved.get_mut(self.selected) {
             *saved = self.settings.clone();
         }
@@ -1869,7 +1867,7 @@ impl Panel {
             // collecting its frames.
             self.editing = None;
             self.preset_name = None;
-            self.dirty = None;
+            self.pending_preview = None;
         }
     }
     pub fn start(&mut self, id: &str, settings: Value) -> Result<(), String> {
@@ -2123,8 +2121,7 @@ impl Panel {
         self.seek.take()
     }
     fn request_segment(&mut self) {
-        self.request_preview();
-        self.render_segment = true;
+        self.queue_preview(0, "segment");
         self.seek = Some(self.segment_start);
     }
     /// Render once the first tick has bound the clip: binding it resets
@@ -2133,13 +2130,18 @@ impl Panel {
         self.render_queued = true;
     }
     fn request_preview(&mut self) {
+        self.queue_preview(self.span_frames(), LENGTHS[self.length].1);
+    }
+    fn preview_current_frame(&mut self) {
+        if self.modifies_video() { self.queue_preview(1, "frame"); }
+    }
+    fn queue_preview(&mut self, span: usize, what: &'static str) {
         if self.picker.is_some() { return; }
         self.log.shown = true;
-        self.render_segment = false;
-        if self.span_frames() > 1 {
+        if span > 1 {
             self.loop_preview = true;
         }
-        self.dirty = Some(Instant::now());
+        self.pending_preview = Some((span, what));
         self.toggle_play = self.playback;
         self.show_rendered = true;
         if !self.busy {
@@ -2208,7 +2210,7 @@ impl Panel {
             worker.mailbox.0.lock().unwrap().pending = None;
         }
         self.generation += 1;
-        self.dirty = None;
+        self.pending_preview = None;
         self.busy = false;
         self.running = None;
         self.pending = None;
@@ -2625,6 +2627,9 @@ impl Panel {
             _ => None,
         };
         if edit.is_some_and(|edit| self.edit_text(edit)) { return true; }
+        if self.picker.is_some() && matches!(key, Key::Escape | Key::Enter) && self.preset_name.is_none() {
+            return self.picker_key(key);
+        }
         if self.open && self.preset_name.is_some() {
             match key {
                 Key::Escape=>self.preset_name=None,
@@ -2682,7 +2687,7 @@ impl Panel {
                 if self.shown().is_some() {
                     self.show_rendered = !self.show_rendered;
                 } else {
-                    self.status = "No rendered frame at this position · Render frame first".into();
+                    self.status = "No rendered frame at this position · press P to preview".into();
                 }
                 true
             }
@@ -2702,8 +2707,9 @@ impl Panel {
                 self.request_segment();
                 true
             }
-            Key::Char('r') => {
-                self.request_preview();
+            Key::Char('r') => true, // Reserved for Render.
+            Key::Char('p' | 'P') => {
+                self.preview_current_frame();
                 true
             }
             Key::Char('`') => {
@@ -2722,7 +2728,7 @@ impl Panel {
                 self.step(1);
                 true
             }
-            Key::Char('m' | 'M' | 'c' | 'C' | 't' | 'T' | 'p' | 'P') => true,
+            Key::Char('m' | 'M' | 'c' | 'C' | 't' | 'T') => true,
             Key::Render | Key::SaveProject => {
                 self.status =
                     "Process previews do not write media. Use Timeline for editing exports.".into();
@@ -2746,7 +2752,11 @@ impl Panel {
     fn footer(vp: (f32, f32)) -> RectPx {
         RectPx { x: 0.0, y: Self::bottom(vp), w: vp.0, h: FOOTER_H }
     }
-    /// Render frame, where the Timeline's footer keeps Split.
+    fn preview_button(&self, viewport: PageViewport) -> RectPx {
+        let bar = self.tool_bar(viewport);
+        let content = bar.content();
+        bar.shortcut(content.x, content.w.min(94.))
+    }
     pub(crate) fn render_button(vp: (f32, f32)) -> RectPx {
         footer_button(vp, None, 132.)
     }
@@ -3743,11 +3753,13 @@ impl Panel {
             return false;
         }
         if hit(Self::footer(vp), x, y) {
-            if hit(Self::render_button(vp), x, y) {
-                self.request_preview();
-            } else if hit(Self::segment_button(vp), x, y) {
+            if hit(Self::segment_button(vp), x, y) {
                 self.request_segment();
             }
+            return true;
+        }
+        if !self.editor_bar && self.active_editor.is_none() && hit(self.preview_button(viewport), x, y) {
+            self.preview_current_frame();
             return true;
         }
         if let Some(i) = (0..LENGTHS.len()).find(|i| hit(self.length_button(viewport, *i), x, y)) {
@@ -3953,7 +3965,7 @@ impl Panel {
     /// registry keeps the old rate until the next tick.
     fn update_rate(&mut self, info: &VideoInfo) {
         // A saved render can outlive a processor or a change to its declared rate.
-        if self.dirty.is_none()
+        if self.pending_preview.is_none()
             && self.current.is_some_and(|id| self.renders.iter().any(|r| r.id == id && r.archived_frames > 0))
         {
             return;
@@ -4159,8 +4171,8 @@ impl Panel {
             self.request_preview();
         }
         self.update_rate(info);
-        if self.picker.is_none() && self.dirty.is_some() && self.editing.is_none() && self.preset_name.is_none() {
-            self.dirty = None;
+        if self.picker.is_none() && self.editing.is_none() && self.preset_name.is_none()
+            && let Some((span, what)) = self.pending_preview.take() {
             let chain = self.chain();
             if chain.is_empty() && !self.descriptors.is_empty() {
                 self.status = "Nothing enabled · switch a processor on to run it".into();
@@ -4177,8 +4189,6 @@ impl Panel {
             } else if self.worker.is_some() {
                 // 0 is the whole segment; 1 an isolated frame; more, that
                 // many source frames from the playhead as one stream.
-                let span = if self.render_segment { 0 } else { self.span_frames() };
-                let what = if self.render_segment { "segment" } else { LENGTHS[self.length].1 };
                 let status = match span {
                     0 => "Rendering segment · stops at the preview cache limit…".into(),
                     1 => "Rendering current frame through the enabled chain…".into(),
@@ -4496,16 +4506,22 @@ impl Panel {
         let mode = if self.comparing() { self.comparison } else { Mode::Overlay };
         let shown = self.shown();
         let rendered_first = self.show_rendered && shown.is_some();
+        let snapshot = shown.and_then(|f| self.renders.iter().find(|r| r.id == f.render));
         let (a, b) = if rendered_first { (slot + 1, self.source) } else { (self.source, slot + 1) };
         for second in [false, true] {
             if second && mode != Mode::SideBySide { break; }
             let cell = self.preview_cell(area, second);
-            let (_, base) = self.preview_fit(cell, rendered_first != second, show_ui);
+            let (dims, base) = self.preview_fit(cell, rendered_first != second, show_ui);
             let picture = crate::canvas::zoomed(base, view.0, view.1);
             let mut video = CanvasVideo::source(if second { b } else { a }, picture);
-            if mode == Mode::SideBySide {
+            let show_format = show_ui && !self.editor_bar && self.active_editor.is_none();
+            let image_area = RectPx { h: (cell.h - 18.).max(0.), ..cell };
+            if show_format {
+                items.push(Item::Clip(Some(image_area)));
+            } else if mode == Mode::SideBySide {
                 items.push(Item::Clip(Some(cell)));
-            } else if mode != Mode::Overlay {
+            }
+            if !matches!(mode, Mode::SideBySide | Mode::Overlay) {
                 video = CanvasVideo::comparison(a, b, picture, mode, self.cursor.0, settings);
             }
             draw(items, video);
@@ -4513,7 +4529,6 @@ impl Panel {
                 let canvas = Canvas::new(cell);
                 let rendered = rendered_first != second;
                 let composite = !matches!(mode, Mode::Overlay | Mode::SideBySide);
-                let snapshot = shown.and_then(|f| self.renders.iter().find(|r| r.id == f.render));
                 let mut ribbon = |row, is_preview| {
                     let (label, fill, dims, fps) = if let Some(frame) = shown.filter(|_| is_preview) {
                         let chain = snapshot.map(|r| r.chain.as_str()).filter(|name| !name.is_empty());
@@ -4544,6 +4559,18 @@ impl Panel {
                 if composite {
                     ribbon(1, !rendered);
                 }
+            }
+            if show_format {
+                items.push(Item::Clip(Some(cell)));
+                let [resolution, cadence] = resolution_tags(dims, if rendered_first != second {
+                    snapshot.map_or(self.rate, |r| r.rate)
+                } else { self.fps });
+                let x = picture.x.max(cell.x + 5.);
+                let y = (picture.y + picture.h).min(image_area.y + image_area.h) + 3.;
+                items.push(Item::SourceFormatTags {
+                    bounds: figleaf::Rect::new(x, y, (cell.x + cell.w - x).max(0.), 11.),
+                    labels: [resolution, cadence, String::new(), String::new()],
+                });
             }
         }
     }
@@ -4585,7 +4612,6 @@ impl Panel {
             hex_color(0x000000),
         )));
         if viewport.panel_visible() { self.draw_rail(items, viewport); }
-        let cached = self.shown().filter(|_| self.show_rendered);
         let board = self.canvas_layout(viewport);
         board.draw(items, true, |items| {
             self.draw_preview(items, self.preview_area(viewport, true), slot, view, true, settings, draw_video);
@@ -4595,14 +4621,11 @@ impl Panel {
             }
         });
         items.push(Item::Clip(Some(r)));
-        let header = board.button_bar.unwrap().r;
-        let (dims, fps) = cached.map_or((self.source_dims, self.fps), |frame| (frame.output, self.rate));
-        let [resolution, cadence] = resolution_tags(dims, fps);
-        items.push(Item::SourceFormatTags {
-            bounds: figleaf::Rect::new(header.x + 12., header.y + (header.h - 11.) / 2., (header.w - 24.).max(0.), 11.),
-            labels: [resolution, cadence, String::new(), String::new()],
-        });
-        items.push(Item::Clip(Some(r)));
+        if !self.editor_bar && self.active_editor.is_none() {
+            let preview = self.preview_button(viewport);
+            ButtonBar::action(items, preview, crate::canvas::BarAction::Preview, "Preview",
+                hit(preview, self.cursor.0, self.cursor.1), !self.modifies_video());
+        }
         self.draw_progress(items, viewport, r);
         if !self.added.iter().any(|v| *v) { items.push(Item::Rect(RectItem::new(self.progress_panel(viewport), [0.0, 0.0, 0.0, 0.72]))); }
         self.draw_transport(items, viewport);
@@ -4974,15 +4997,7 @@ impl Panel {
     fn draw_footer(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
         crate::app::footer_bar(items, vp);
         let b = Self::render_button(vp);
-        draw_cut_footer_button(
-            items,
-            b,
-            ["Render frame", "Render 5 frames", "Render 1 sec", "Render 5 sec"][self.length],
-            "R",
-            false,
-            hit(b, self.cursor.0, self.cursor.1),
-            !self.modifies_video(),
-        );
+        draw_cut_footer_button(items, b, "Render", "R", false, false, true);
         // Export and the build stamp are `App::draw_footer_end`'s, painted after.
         let span = Self::segment_button(vp);
         draw_cut_footer_button(items, span, "Render segment", "⇧R", false,
@@ -5660,8 +5675,9 @@ mod tests {
     }
     #[test]
     fn preview_controls_cancel_without_losing_cached_frames_and_tab_compares() {
-        let mut p = Panel::default();
+        let mut p = populated(registry());
         p.enter();
+        p.enabled.fill(true);
         p.time = 1.0;
         p.frames = vec![mark(1.0)];
         assert!(p.key(Key::Tab));
@@ -5676,22 +5692,26 @@ mod tests {
             assert!(p.click(single.x + 5., single.y + 5., viewport));
             assert_eq!(p.show_rendered, rendered);
         }
-        assert!(p.seek.is_none() && p.dirty.is_none(), "the switch neither seeks nor renders");
+        assert!(p.seek.is_none() && p.pending_preview.is_none(), "the switch neither seeks nor renders");
         // The progress panel is not there until a preview is asked for: the
-        // footer's Render frame brings it up.
+        // canvas Preview button brings it up.
         assert_eq!(p.progress_panel(viewport).h, 0.0);
         let before = p.viewer(viewport);
-        let footer = Panel::render_button(viewport.size);
-        p.click(footer.x + 5.0, footer.y + 5.0, viewport);
-        assert!(p.dirty.take().is_some() && p.log.shown);
+        p.length = 1; // The inspector is set to five frames.
+        let preview = p.preview_button(viewport);
+        p.click(preview.x + 5.0, preview.y + 5.0, viewport);
+        assert_eq!(p.pending_preview.take(), Some((1, "frame")));
+        assert!(p.log.shown);
         assert!(p.viewer(viewport).h < before.h, "the picture gives the panel its room");
         // Closing the pane keeps its log; the next request brings both back.
         p.log_push(LogKind::Info, "kept");
         let close = p.log_close(viewport);
         assert!(p.click(close.x + 5.0, close.y + 5.0, viewport));
         assert!(!p.log.shown && p.progress_panel(viewport).h == 0.0 && p.log.lines.len() == 1);
-        p.click(footer.x + 5.0, footer.y + 5.0, viewport);
-        assert!(p.dirty.is_some() && p.log.shown && p.log.lines[0].text == "kept");
+        p.key(Key::Char('p'));
+        assert_eq!(p.pending_preview, Some((1, "frame")));
+        assert_eq!(p.length, 1);
+        assert!(p.pending_preview.is_some() && p.log.shown && p.log.lines[0].text == "kept");
         assert_eq!(p.preview_label(), "Preview");
         p.busy = true;
         assert_eq!(p.preview_label(), "Cancel");
@@ -5700,7 +5720,7 @@ mod tests {
         p.cancel_preview();
         assert!(token.check().is_err());
         assert!(p.generation > generation, "late output must be rejected");
-        assert!(!p.busy && p.dirty.is_none() && p.pending.is_none());
+        assert!(!p.busy && p.pending_preview.is_none() && p.pending.is_none());
         assert_eq!(p.frames.len(), 1, "Cancel preserves completed previews");
         p.time = 2.0;
         p.key(Key::Tab);
@@ -7402,13 +7422,13 @@ mod tests {
         panel.open = true;
         panel.segment_start = 0.5;
         assert!(panel.key(Key::Char('R')));
-        assert!(panel.render_segment);
+        assert_eq!(panel.pending_preview, Some((0, "segment")));
         assert_eq!(panel.take_seek(), Some(0.5));
         assert!(panel.key(Key::Char('r')));
-        assert!(!panel.render_segment);
+        assert_eq!(panel.pending_preview.take(), Some((0, "segment")), "disabled Render leaves the pending job alone");
         let button = Panel::segment_button((720., 480.));
         assert!(panel.click(button.x + 1., button.y + 1., PageViewport::new((720., 480.), true)));
-        assert!(panel.render_segment);
+        assert_eq!(panel.pending_preview, Some((0, "segment")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -7464,7 +7484,7 @@ mod tests {
         assert!(p.frames.is_empty());
         assert!(old.check().is_ok());
         assert!(
-            p.dirty.is_none(),
+            p.pending_preview.is_none(),
             "settings changes must not start expensive inference automatically"
         );
     }
