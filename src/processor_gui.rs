@@ -4643,7 +4643,7 @@ impl Panel {
         if !self.editor_bar && self.active_editor.is_none() {
             let preview = self.preview_button(viewport);
             ButtonBar::action(items, preview, crate::canvas::BarAction::Preview, "Preview",
-                hit(preview, self.cursor.0, self.cursor.1), !self.modifies_video());
+                self.hovered(preview), !self.modifies_video());
         }
         self.draw_progress(items, viewport, r);
         if !self.added.iter().any(|v| *v) { items.push(Item::Rect(RectItem::new(self.progress_panel(viewport), [0.0, 0.0, 0.0, 0.72]))); }
