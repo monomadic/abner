@@ -4500,7 +4500,8 @@ impl Panel {
     fn draw_preview(&self, items: &mut Vec<Item>, area: RectPx, slot: usize, view: (f32, (f32, f32)),
         show_ui: bool, settings: &crate::config::Compare, mut draw: impl FnMut(&mut Vec<Item>, CanvasVideo)) {
         let mode = if self.comparing() { self.comparison } else { Mode::Overlay };
-        let rendered_first = self.show_rendered && self.shown().is_some();
+        let shown = self.shown();
+        let rendered_first = self.show_rendered && shown.is_some();
         let (a, b) = if rendered_first { (slot + 1, self.source) } else { (self.source, slot + 1) };
         for second in [false, true] {
             if second && mode != Mode::SideBySide { break; }
@@ -4514,6 +4515,24 @@ impl Panel {
                 video = CanvasVideo::comparison(a, b, picture, mode, self.cursor.0, settings);
             }
             draw(items, video);
+            if show_ui && !self.editor_bar && self.active_editor.is_none() {
+                let canvas = Canvas::new(cell);
+                let rendered = rendered_first != second;
+                let mut ribbon = |row, is_preview| {
+                    let (label, fill) = if is_preview {
+                        let chain = shown.and_then(|f| self.renders.iter().find(|r| r.id == f.render))
+                            .map(|r| r.chain.as_str()).filter(|name| !name.is_empty());
+                        (chain.map_or_else(|| "PREVIEW".into(), |name| format!("PREVIEW ({name})")), BLUE)
+                    } else {
+                        ("SOURCE".into(), hex_color(0x252525))
+                    };
+                    canvas.ribbon(items, picture, row, label, fill, hex_color(0xffffff));
+                };
+                ribbon(0, rendered);
+                if !matches!(mode, Mode::Overlay | Mode::SideBySide) {
+                    ribbon(1, !rendered);
+                }
+            }
         }
     }
 
@@ -7127,6 +7146,38 @@ mod tests {
         panel.key(Key::Tab);
         assert_eq!((panel.comparison, panel.show_rendered), before);
         assert_eq!(pictures(&panel), vec![(2, 2, VideoMode::Tex)]);
+    }
+
+    #[test]
+    fn preview_ribbons_follow_the_displayed_frame_and_cell() {
+        let mut panel = Panel::default();
+        panel.source_dims = [320, 180];
+        panel.begin_render(0., "frame");
+        panel.renders[0].chain = "Proteus".into();
+        let mut frame = mark(0.);
+        frame.render = panel.rendering;
+        panel.frames.push(frame);
+        panel.begin_render(1., "frame");
+        let ribbons = |panel: &Panel, show_ui| {
+            let mut items = Vec::new();
+            let area = RectPx { x: 0., y: 0., w: 800., h: 480. };
+            panel.draw_preview(&mut items, area, 1, (1., (0.5, 0.5)), show_ui,
+                &crate::config::Config::default().compare, |items, video| video.draw(items, false));
+            items.into_iter().filter_map(|item| match item {
+                Item::Text(t) => Some(t.text), _ => None,
+            }).collect::<Vec<_>>()
+        };
+        assert_eq!(ribbons(&panel, true), ["PREVIEW (Proteus)"]);
+        panel.comparison = Mode::SideBySide;
+        assert_eq!(ribbons(&panel, true), ["PREVIEW (Proteus)", "SOURCE"]);
+        panel.show_rendered = false;
+        assert_eq!(ribbons(&panel, true), ["SOURCE", "PREVIEW (Proteus)"]);
+        panel.comparison = Mode::Blend;
+        assert_eq!(ribbons(&panel, true), ["SOURCE", "PREVIEW (Proteus)"]);
+        panel.time = 2.;
+        panel.show_rendered = true;
+        assert_eq!(ribbons(&panel, true), ["SOURCE"]);
+        assert!(ribbons(&panel, false).is_empty());
     }
 
     #[test]
