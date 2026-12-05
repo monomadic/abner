@@ -480,6 +480,57 @@ impl Panel {
             "bytedance.seedvr2-research" => Some(
                 "ByteDance’s diffusion model for restoration and upscaling. Generally for a compressed source that lost texture like hair, fabric, foliage. Invents detail. Uses neighboring frames with adaptive attention windows to reconstruct fine texture in compressed footage. This is the public 3B model, distilled from the 7B version."
             ),
+            "inpaint.static-overlay" => Some(
+                "For fixed logos, timestamps, or overlays on a moving background. Uses nearby frames to find the actual picture that passed behind the mark. Works best with a small mask and modest motion. Optional inpainting fills areas that stay hidden throughout the shot."
+            ),
+            "resolve.standard-faster" => Some(
+                "Resolve’s Standard Faster interpolation using classical TV-L1 optical flow. Tracks motion in both directions and warps source pixels to build each intermediate frame. Useful for comparing Resolve-style optical flow with neural interpolation such as RIFE. Watch for warped edges where objects cross or reveal the background."
+            ),
+            "rife.metal" => Some(
+                "A Metal implementation of the RIFE 4.26 neural frame interpolation model. Generates intermediate frames from adjacent source frames for slow motion or frame-rate conversion. Choose it when you want control over motion-estimation resolution, or use its comparison mode to test a reconstruction against a real source frame."
+            ),
+            "topaz.adjust-lighting" => Some(
+                "Topaz’s exposure correction for underexposed SDR footage. Use v3 for a strong shadow lift or v2 for a gentler correction on shots with mixed exposure. Each frame gets its own correction, so brightness can drift during a shot."
+            ),
+            "topaz.apollo" => Some(
+                "Topaz’s frame interpolation model for an exact 2× conversion, such as 24 to 48 fps. Apollo v8 uses surrounding frames for motion context and generates one midpoint between each pair of originals. For a fixed target such as 24 to 60 fps, RIFE and VT offer that directly."
+            ),
+            "topaz.astra" => Some(
+                "Topaz’s generative video restoration and upscaling model. For low-resolution footage where reconstructed detail needs to hold together in motion. Astra processes 8–16 frames together. Larger groups give it more context and use more memory. Color matching brings the result back toward the source."
+            ),
+            "topaz.astra-hq" => Some(
+                "A separate Astra restoration model with overlapping six-frame windows. Each window advances three frames and blends into the previous result. Compare it with standard Astra on pans or moving subjects where changes in generated texture are easy to see."
+            ),
+            "topaz.nyx" => Some(
+                "Topaz’s video denoising model. For shots where sensor noise is the main problem, particularly in low-light footage and shadows. Nyx v3 cleans at the original resolution or denoises and upscales 2×. Stronger noise reduction can also smooth out film grain and fine texture."
+            ),
+            "topaz.proteus" => Some(
+                "Topaz’s general-purpose restoration and upscaling model. For footage with a mix of compression blocks, noise, soft edges, and sharpening halos. Tune each correction separately, let Proteus estimate the settings from the footage, or use its estimate as a starting point. Supports 1×, 2×, and 4×."
+            ),
+            "topaz.proteus-natural" => Some(
+                "A fixed 2× upscaler from the Proteus family. Processes up to eight consecutive frames together and applies its own enhancement settings. Choose Natural for a straight 2× upscale, or standard Proteus when you want to tune noise, sharpening, and compression cleanup separately."
+            ),
+            "topaz.remove-v2-research" => Some(
+                "Topaz’s object-removal model, based on Stable Diffusion 1.x inpainting. Generates replacement content inside each painted area. Each region is processed at 512 × 512, so a tight mask gives the model more resolution for detail than a broad selection. Runs locally."
+            ),
+            "topaz.spot-healing" => Some(
+                "Uses the public Big LaMa inpainting model to fill a painted area from its surroundings in the same frame. Useful for blemishes, small objects, and repeated backgrounds where a neighboring frame has no clean view. Each frame gets a separate fill, so the repair can change in motion."
+            ),
+            "topaz.superfocus" => Some(
+                "Topaz’s generative refocusing model for shots that missed focus. Uses a specialized adapter on the Wonder 3 base to rebuild detail in soft areas at the original resolution. It can invent texture. The strength control blends the reconstruction with the source."
+            ),
+            "topaz.wonder-precise26-research" => Some(
+                "A research variant of Wonder 3 using an adapter recovered from Topaz Precise 2.6. For comparing how closely a generative restoration follows the source. In local tests, the default setting stayed closest to the input. Lowering the mask value gives the model more freedom to invent detail."
+            ),
+            "topaz.wonder3" => Some(
+                "Topaz’s frame-by-frame diffusion model for rebuilding missing texture at the original resolution. Shares its 3B base with ByteDance’s SeedVR2 and adds a Topaz fine-tune. Each frame gets its own reconstruction, so fine detail can flicker. Optional motion-guided blending steadies it at the cost of some sharpness."
+            ),
+            "topaz.wonder35-research" => Some(
+                "An experimental Wonder variant that runs the 3.5 adapter from Topaz’s Wonder All package on the Wonder 3 base. For comparing how the two versions reconstruct texture from the same frame. This implementation has yet to be checked against a reference render."
+            ),
+            "videotoolbox.interpolate" => Some(
+                "Apple’s VideoToolbox frame interpolation, using the same engine as Abner’s companion retiming tool. For converting to a delivery rate such as 59.94 or 60 fps while preserving running time. Choose a target rate or a 2×, 3×, or 4× multiple."
+            ),
             _ => self.info_description(),
         }
     }
