@@ -496,13 +496,16 @@ impl Panel {
         self.changed();
         true
     }
-    pub(crate) fn picker_space(&mut self, repeat: bool) -> bool {
-        if !self.open || self.picker.is_none() || self.dropdown.is_some()
+    pub(crate) fn pipeline_space(&mut self, repeat: bool) -> bool {
+        if !self.open || self.dropdown.is_some()
             || self.editing.is_some() || self.preset_name.is_some() {
             return false;
         }
-        if !repeat && self.catalog_visible().contains(&self.selected) {
-            self.toggle_candidate();
+        if repeat { return true; }
+        if self.picker.is_some() {
+            if self.catalog_visible().contains(&self.selected) { self.toggle_candidate(); }
+        } else if self.added.get(self.selected) == Some(&true) {
+            self.toggle_enabled(self.selected);
         }
         true
     }
@@ -532,7 +535,7 @@ impl Panel {
         match key {
             Key::Escape => self.cancel_picker(),
             Key::Enter => self.keep_picker(self.catalog_visible().contains(&self.selected)),
-            Key::Space | Key::Char(' ') => { self.picker_space(false); }
+            Key::Space | Key::Char(' ') => { self.pipeline_space(false); }
             Key::Up | Key::Down => {
                 let rows = self.catalog_visible();
                 if !rows.is_empty() {
@@ -1582,8 +1585,8 @@ mod tests {
         p.key(Key::Tab);
         p.text_input("example.c");
         let id = p.descriptors[p.selected].id.clone();
-        assert!(p.picker_space(false));
-        assert!(p.picker_space(true));
+        assert!(p.pipeline_space(false));
+        assert!(p.pipeline_space(true));
         assert_eq!(p.picker.as_ref().unwrap().members, [id.clone()]);
         p.key(Key::Space);
         assert!(p.picker.as_ref().unwrap().members.is_empty());
@@ -1608,6 +1611,19 @@ mod tests {
             assert_eq!(p.selected, expected);
         }
         assert_eq!(p.enabled, [false; 3]);
+        assert!(p.key(Key::Space));
+        assert!(p.pipeline_space(true));
+        assert_eq!(p.enabled, [true, false, false]);
+        p.pipeline_list_shortcut("n", viewport);
+        assert!(p.key(Key::Space));
+        assert_eq!(p.enabled, [true, false, true]);
+        p.pipeline_list_shortcut("p", viewport);
+        assert!(p.key(Key::Space));
+        assert_eq!(p.enabled, [false, false, true]);
+        assert!(!p.toggle_play);
+        p.added.fill(false);
+        assert!(p.key(Key::Space));
+        assert_eq!(p.added, [false; 3]);
     }
 
     #[test]

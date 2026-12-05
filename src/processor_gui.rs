@@ -2691,10 +2691,7 @@ impl Panel {
                 }
                 true
             }
-            Key::Space => {
-                self.toggle_play = true;
-                true
-            }
+            Key::Space | Key::Char(' ') => self.pipeline_space(false),
             Key::PreviousKeyframe => {
                 self.jump(false);
                 true

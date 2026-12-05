@@ -384,7 +384,7 @@ to reorder them. Each processor retains its own settings when focus moves.
 
 The viewer shares the app’s pan and zoom. Its transport offers previous rendered
 frame, frame back, play/pause, frame forward and next rendered frame. Click or drag
-the timeline to seek; Space plays/pauses, ← / → step, `[` / `]` change source, and
+the timeline to seek. Space toggles the focused processor on or off, ← / → step, `[` / `]` change source, and
 `+` duplicates the focused source. The selector above the picture offers Single, Wipe, Blend, Checker,
 Difference and Side by side when a render covers the playhead. Tab swaps the source
 and rendered images at the current zoom. Clicking Single again also flips the image. The canvas toolbar’s **Preview** (P) processes the current frame through the focused processor. The inspector’s Preview uses the selected length of one frame, five frames, one second or five seconds. Resolution and frame rate appear beneath the picture. The footer’s **Render** (R) is reserved for future use.

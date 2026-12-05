@@ -2687,7 +2687,8 @@ impl App {
         self.segment_dialog.as_mut().map_or(&mut self.processors, |d| &mut d.panel)
     }
     pub(crate) fn pipeline_checkbox_space(&mut self, repeat: bool) -> bool {
-        self.pipeline_key_panel().picker_space(repeat)
+        if self.mask_mode && self.segment_dialog.is_none() && !self.processors.modal_open() { return false; }
+        self.pipeline_key_panel().pipeline_space(repeat)
     }
     pub(crate) fn pipeline_list_shortcut(&mut self, letter: &str) -> bool {
         let viewport = self.page_viewport();
