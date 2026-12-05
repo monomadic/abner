@@ -4187,7 +4187,7 @@ impl Panel {
             });
         }
     }
-    fn heading_edit(viewport: PageViewport) -> RectPx {
+    pub(crate) fn heading_edit(viewport: PageViewport) -> RectPx {
         RectPx { x: viewport.panel_x + viewport.panel_width - RAIL_PAD_X - 32.,
             y: HEADER_H + SOURCE_SUMMARY_H + RAIL_PAD_Y, w: 32., h: 24. }
     }
@@ -4248,6 +4248,13 @@ impl Panel {
     /// strip, compact processor rows (name, categories, OFF/ON switch) ringed
     /// orange on the focused one, then the folding focused inspector and the
     /// renders pane.
+    pub(crate) fn card_pressed(&self) -> bool { self.card_drag.is_some() }
+
+    pub(crate) fn draw_rail_overlay(&self, items: &mut Vec<Item>, viewport: PageViewport) {
+        self.draw_rail(items, viewport);
+        self.draw_floating_card(items, viewport);
+    }
+
     fn draw_rail(&self, items: &mut Vec<Item>, viewport: PageViewport) {
         let vp = viewport.size;
         if !self.added.iter().any(|x| *x) { self.draw_empty_chain(items, viewport); return; }
@@ -4604,6 +4611,10 @@ impl Panel {
             Align::Right, t.w * 0.45);
         self.draw_footer(items, vp);
         if self.right(vp) > 0.0 && self.picker.is_none() { self.draw_settings(items, viewport); }
+        self.draw_floating_card(items, viewport);
+    }
+
+    fn draw_floating_card(&self, items: &mut Vec<Item>, viewport: PageViewport) {
         if self.floating_card() {
             items.push(Item::Clip(None));
             self.draw_processor_card(items, self.selected,
