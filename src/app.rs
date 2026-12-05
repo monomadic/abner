@@ -1039,6 +1039,7 @@ impl App {
 
     pub fn cursor_left(&mut self) {
         self.cursor_inside = false;
+        self.processors.pointer_left();
         self.mouse_up();
     }
 
@@ -5863,7 +5864,7 @@ impl ModeSelector {
     /// selected one carries a 2px `HEADER_RING` ring over the ring colour
     /// at 18% and #f0f3f7 type. The design's alphas are baked with `mix()`
     /// over the panel — linear blending would read them far too bright.
-    fn draw(&self, items: &mut Vec<Item>, cursor: (f32, f32), inside: bool) {
+    fn draw(&self, items: &mut Vec<Item>, cursor: (f32, f32), inside: bool, preview: Option<(f32, f32)>) {
         let ground = 0x050506;
         for control in self.controls() {
             let r = control.r;
@@ -5875,6 +5876,13 @@ impl ModeSelector {
                 items.push(Item::Rect(RectItem { radius: 4.0, border_w: 1.0,
                     border_color: mix(ground, 0xffffff, if hovered { 0.28 } else { 0.12 }),
                     ..RectItem::new(r, hex_color(ground)) }));
+            }
+            if matches!(control.action, Action::Tool(WorkspacePage::Process))
+                && let Some((offset, width)) = preview
+            {
+                items.push(Item::Rect(RectItem::new(RectPx {
+                    x: r.x + r.w * offset, y: r.y + r.h - 4., w: (r.w * width).max(1.), h: 4.,
+                }, hex_color(SOURCE_RING))));
             }
             let color = hex_color(if control.selected { SOURCE_INK } else if hovered { 0xffffff } else { 0xededec });
             items.push(Item::Text(TextItem { inspector: 2, align: Align::Left, valign: VAlign::Middle,
@@ -7246,7 +7254,7 @@ impl App {
         items.push(Item::Rect(RectItem { radius: 5., ..RectItem::new(toggle, hex_color(if hover { 0x333333 } else { 0x1c1d1c })) }));
         items.push(Item::FrameIcon { x: toggle.x + 7., y: toggle.y + 7., index: 22 });
         let r = self.header_tabs();
-        self.mode_selector().draw(items, self.cursor, self.cursor_inside);
+        self.mode_selector().draw(items, self.cursor, self.cursor_inside, self.processors.preview_progress());
         if self.has_inspector_toggle() {
             let toggle = self.inspector_toggle();
             draw_sidebar_toggle(items, toggle, true, self.show_inspector, self.cursor_inside && contains(toggle, self.cursor.0, self.cursor.1));
@@ -8703,10 +8711,10 @@ pub(crate) fn sidebar_clear(x: f32, cy: f32, width: f32, count: usize) -> RectPx
     RectPx { x: x + width - sidebar_count_w(count.to_string().len()) - 6. - w, y: cy - 8., w, h: 16. }
 }
 
-pub(crate) fn draw_sidebar_clear(items: &mut Vec<Item>, r: RectPx, hovered: bool, enabled: bool) {
+pub(crate) fn draw_sidebar_clear(items: &mut Vec<Item>, r: RectPx, label: &str, hovered: bool, enabled: bool) {
     let live = hovered && enabled;
     inspector_label(items, r.x + r.w / 2., r.y + r.h / 2., 11., hex_color(if !enabled { 0x5a5a5a } else if live { 0xe6e6e6 } else { 0x9a9a9a }),
-        "Clear", Align::Center, r.w);
+        label, Align::Center, r.w);
 }
 
 /// Layout input shared by the Process and Export pages.
