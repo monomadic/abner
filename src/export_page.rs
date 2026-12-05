@@ -2330,7 +2330,7 @@ mod tests {
         if prores_only {
             let dest = dir.join("segment-chain.mov");
             let inputs = crate::spatial::JobInputs {
-                pipelines: vec![crate::spatial::ClipPipeline { start: 0.125, end: 0.375,
+                pipelines: vec![crate::spatial::ClipPipeline { start: 0.125, end: 0.375, presets: Default::default(),
                     stages: vec![("test.red".into(), serde_json::json!({}))] }], ..Default::default()
             };
             crate::media_io::pipeline_export_with_inputs(&inputs, &info, &dest,

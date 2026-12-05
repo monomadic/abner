@@ -919,8 +919,8 @@ impl App {
     }
 
     fn open_pipeline_for_range(&mut self, start: f64, end: f64) {
-        let stages = self.cut.as_ref().unwrap().pipeline_at((start + end) / 2.);
-        match self.processors.segment_picker(stages) {
+        let pipeline = self.cut.as_ref().unwrap().clip_pipeline_at((start + end) / 2.);
+        match self.processors.segment_picker(pipeline) {
             Ok(panel) => {
                 self.playing = false;
                 self.segment_dialog = Some(Box::new(SegmentDialog { panel, start, end,
@@ -935,7 +935,7 @@ impl App {
             let d = self.segment_dialog.take().unwrap();
             if d.panel.picker_applied && self.cut_mode && self.videos.get(self.active).is_some_and(|v| v.spatial_id == d.owner)
                 && let Some(cut) = self.cut.as_mut() {
-                cut.set_pipeline(d.start, d.end, d.panel.export_setup().1);
+                cut.set_pipeline(d.panel.segment_pipeline(d.start, d.end));
             }
         }
     }
@@ -9583,8 +9583,8 @@ mod tests {
         let saved = app.cut.as_ref().unwrap().crop_at(rows[1].1).unwrap();
         for with_pipeline in [false, true] {
             if with_pipeline {
-                app.cut.as_mut().unwrap().set_pipeline(rows[1].1, rows[1].2,
-                    vec![("test.processor".into(), serde_json::json!({}))]);
+                app.cut.as_mut().unwrap().set_pipeline(crate::spatial::ClipPipeline { start: rows[1].1, end: rows[1].2,
+                    stages: vec![("test.processor".into(), serde_json::json!({}))], presets: Default::default() });
             }
             app.mouse_down(rows[0].0.x + 4., rows[0].0.y + 4.);
             let mut items = Vec::new();

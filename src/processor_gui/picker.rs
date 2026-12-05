@@ -25,7 +25,7 @@ const HEADER_HEIGHT: f32 = 98.0;
 pub(super) struct Picker {
     members: Vec<String>,
     pub(super) focus: usize,
-    pub(super) preset: usize,
+    pub(super) presets: BTreeMap<String, String>,
     pub(super) scroll: f32,
     pub(super) drafts: BTreeMap<String, Value>,
     pub(super) search: String,
@@ -241,7 +241,7 @@ impl Panel {
         self.picker = Some(Picker {
             members: self.visible().iter().map(|&i| self.descriptors[i].id.clone()).collect(),
             focus: self.selected,
-            preset: self.preset,
+            presets: self.selected_presets.clone(),
             scroll: self.scroll,
             drafts: BTreeMap::new(),
             search: String::new(),
@@ -286,7 +286,6 @@ impl Panel {
         };
         self.filter = CatalogFilter::All;
         self.select(p.focus);
-        self.preset = p.preset;
         self.scroll = p.scroll;
         self.editing = None;
         self.preset_name = None;
@@ -316,6 +315,11 @@ impl Panel {
             self.added[i] = member;
             if member && let Some(settings) = draft.drafts.remove(&d.id) {
                 self.saved[i] = settings;
+                if let Some(preset) = draft.presets.remove(&d.id) {
+                    self.selected_presets.insert(d.id.clone(), preset);
+                } else {
+                    self.selected_presets.remove(&d.id);
+                }
             }
         }
         // Keep existing stages in order and append new ones in checkbox order.
@@ -1242,7 +1246,10 @@ mod tests {
                 id: self.0.into(),
                 name: self.0.into(),
                 settings_schema: json!({"properties":{"amount":{"type":"number","minimum":0.0,"maximum":1.0,"default":0.5},"mode":{"type":"string","enum":["a","b"],"default":"a"}}}),
-                presets: vec![],
+                presets: ["first", "second"].into_iter().map(|id| abner_processor_api::Preset {
+                    id: id.into(), name: id.into(), description: String::new(),
+                    settings: json!({"amount": 0.75}),
+                }).collect(),
             }
         }
         fn create(&self, _: usize, _: usize, _: &Value) -> Result<Box<dyn Session>, String> {
@@ -1294,6 +1301,41 @@ mod tests {
             assert_eq!(panel.modal_open(), in_catalog);
         }
     }
+    #[test]
+    fn apply_keeps_the_chosen_preset_when_a_pipeline_is_reopened() {
+        let mut panel = catalog();
+        let vp = (1280.0, 800.0);
+        let viewport = PageViewport::new(vp, true);
+        panel.open_picker();
+        panel.pick_candidate(1);
+        panel.toggle_candidate();
+        let field = panel.preset_buttons(vp)[0];
+        panel.click(field.x + 5., field.y + 5., viewport);
+        panel.key(Key::Down);
+        panel.key(Key::Down);
+        panel.key(Key::Enter);
+        assert_eq!(panel.preset, 1);
+        panel.pick_candidate(0);
+        panel.pick_candidate(1);
+        assert_eq!(panel.preset, 1);
+        let apply = panel.picker_layout(vp).add;
+        panel.click(apply.x + 5., apply.y + 5., viewport);
+        assert_eq!(panel.selected, 0);
+        assert_eq!(panel.preset, 1);
+        let pipeline = panel.segment_pipeline(2., 4.);
+        assert_eq!(pipeline.stages, vec![("example.b".into(), json!({"amount":0.75,"mode":"a"}))]);
+        let saved = serde_json::to_string(&pipeline).unwrap();
+        let pipeline = serde_json::from_str(&saved).unwrap();
+        let mut reopened = panel.segment_picker(Some(&pipeline)).unwrap();
+        reopened.pick_candidate(0);
+        assert_eq!(reopened.preset, 1);
+        reopened.preset = usize::MAX;
+        reopened.apply_preset();
+        reopened.cancel_picker();
+        assert_eq!(reopened.preset, 1);
+        assert_eq!(reopened.settings["amount"], json!(0.75));
+    }
+
     #[test]
     fn catalog_setting_dropdown_edits_only_the_draft() {
         let mut panel = catalog();

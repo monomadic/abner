@@ -25,6 +25,8 @@ pub(crate) struct ClipPipeline {
     pub start: f64,
     pub end: f64,
     pub stages: Pipeline,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub presets: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]

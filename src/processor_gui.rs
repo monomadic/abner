@@ -200,6 +200,8 @@ struct Render {
     rate: f64,
     /// Every processor in chain order: id, enabled, settings.
     stages: Vec<(String, bool, Value)>,
+    #[serde(default)]
+    presets: BTreeMap<String, String>,
     focus: String,
     /// The source it was rendered from (`Panel::input_owner`).
     #[serde(skip)]
@@ -1375,6 +1377,7 @@ pub struct Panel {
     build_statuses: BTreeMap<String, String>,
     selected: usize,
     saved: Vec<Value>,
+    selected_presets: BTreeMap<String, String>,
     enabled: Vec<bool>,
     /// Membership is independent of bypass: the installed catalog starts outside the chain.
     added: Vec<bool>,
@@ -1513,6 +1516,7 @@ impl Default for Panel {
             build_statuses: BTreeMap::new(),
             selected: 0,
             saved: vec![],
+            selected_presets: BTreeMap::new(),
             enabled: vec![],
             added: vec![],
             picker: None,
@@ -1689,9 +1693,10 @@ impl Panel {
         s.editor_request = None;
         s
     }
-    pub(crate) fn segment_picker(&self, stages: &[(String, Value)]) -> Result<Self, String> {
+    pub(crate) fn segment_picker(&self, pipeline: Option<&crate::spatial::ClipPipeline>) -> Result<Self, String> {
         let mut panel = Self::from_registry(self.registry.clone(), self.preset_dir.clone(), false);
-        for (position, (id, settings)) in stages.iter().enumerate() {
+        if let Some(p) = pipeline { panel.selected_presets = p.presets.clone(); }
+        for (position, (id, settings)) in pipeline.into_iter().flat_map(|p| &p.stages).enumerate() {
             let from = panel.descriptors.iter().position(|d| &d.id == id)
                 .ok_or_else(|| format!("Processor unavailable: {id}"))?;
             panel.shift_processor(from, position);
@@ -1713,7 +1718,10 @@ impl Panel {
         self.dragging = None;
         self.dropdown = None;
         self.selected = index;
-        self.preset = usize::MAX;
+        let descriptor = &self.descriptors[index];
+        let presets = self.picker.as_ref().map_or(&self.selected_presets, |p| &p.presets);
+        self.preset = presets.get(&descriptor.id)
+            .and_then(|id| descriptor.presets.iter().position(|p| &p.id == id)).unwrap_or(usize::MAX);
         self.preset_name = None;
         self.fields = fields(&self.descriptors[index].settings_schema);
         // Keep discovery overrides available to presets/CLI, but out of the UI.
@@ -2298,6 +2306,7 @@ impl Panel {
             rate: self.rate,
             stages: self.descriptors.iter().enumerate().filter(|(i, _)| self.added[*i])
                 .map(|(i, d)| (d.id.clone(), self.enabled[i], self.saved[i].clone())).collect(),
+            presets: self.selected_presets.clone(),
             focus: self.descriptors.get(self.selected).map_or_else(String::new, |d| d.id.clone()),
             owner: self.input_owner,
             chain: names.join(" → "),
@@ -2401,11 +2410,13 @@ impl Panel {
     fn open_render(&mut self, id: u64) {
         if !self.load_saved_frames(id) { return; }
         let Some(r) = self.visible_renders().find(|r| r.id == id) else { return };
+        let presets = r.presets.clone();
         let (stages, focus, time, rate, many) =
             (r.stages.clone(), r.focus.clone(), r.time, r.rate, r.frames > 1);
         self.added.fill(false);
         self.enabled.fill(false);
         self.reorder(&stages.iter().map(|s| s.0.clone()).collect::<Vec<_>>());
+        self.selected_presets = presets;
         let now = Instant::now();
         for (stage, on, settings) in stages {
             let Some(i) = self.descriptors.iter().position(|d| d.id == stage) else { continue };
@@ -3111,6 +3122,7 @@ impl Panel {
                 };
                 self.user_presets.insert(id, path);
                 self.preset_name = None;
+                self.remember_preset();
                 self.status = format!("Saved preset {}", name.trim());
             }
             Err(e) => self.status = format!("Could not save preset: {e}"),
@@ -3144,7 +3156,24 @@ impl Panel {
             Err(e) => self.status = format!("Could not delete preset: {e}"),
         }
     }
+    fn remember_preset(&mut self) {
+        let descriptor = &self.descriptors[self.selected];
+        let presets = self.picker.as_mut().map_or(&mut self.selected_presets, |p| &mut p.presets);
+        if let Some(p) = descriptor.presets.get(self.preset) {
+            presets.insert(descriptor.id.clone(), p.id.clone());
+        } else {
+            presets.remove(&descriptor.id);
+        }
+    }
+    pub(crate) fn segment_pipeline(&self, start: f64, end: f64) -> crate::spatial::ClipPipeline {
+        let stages = self.export_setup().1;
+        let presets = stages.iter().filter_map(|(id, _)| {
+            Some((id.clone(), self.selected_presets.get(id)?.clone()))
+        }).collect();
+        crate::spatial::ClipPipeline { start, end, stages, presets }
+    }
     fn apply_preset(&mut self) {
+        self.remember_preset();
         self.settings = defaults(&self.fields);
         if let Some(p) = self.descriptors[self.selected].presets.get(self.preset)
             && let Some(map) = p.settings.as_object()
