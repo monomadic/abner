@@ -1597,7 +1597,7 @@ impl Page {
                     if self.filename_edit.is_some() && let Some(Item::Text(text)) = items.last_mut() { self.filename_cursor.show(text); }
                 }
                 Action::ToggleQueue => crate::app::draw_rail_grip(items, r, r.w, hovered),
-                Action::ClearQueue => crate::app::draw_sidebar_clear(items, r, hovered, enabled),
+                Action::ClearQueue => crate::app::draw_sidebar_clear(items, r, "Clear", hovered, enabled),
                 Action::OpenExport(index)=>{
                     let page = self.history.get(index).unwrap_or(self);
                     let name = page.record.as_deref().and_then(|p| p.file_name())

@@ -1957,6 +1957,18 @@ impl Panel {
             .map_or_else(|| self.pointer_time(x, timeline), |(f, _)| f.pts)
     }
 
+    pub(crate) fn dropdown_open(&self) -> bool {
+        self.open && self.dropdown.is_some()
+    }
+
+    pub(crate) fn pointer_left(&mut self) {
+        self.cursor = (-1., -1.);
+    }
+
+    fn hovered(&self, rect: RectPx) -> bool {
+        !self.dropdown_open() && hit(rect, self.cursor.0, self.cursor.1)
+    }
+
     pub fn pointer(&mut self, x: f32, y: f32, viewport: PageViewport) -> bool {
         let vp = viewport.size;
         if !self.open {
@@ -2028,7 +2040,7 @@ impl Panel {
     }
     /// Keep redraws hot only while work or a visible UI transition is running.
     pub fn animating(&self) -> bool {
-        self.open && (self.busy || self.autoplay.is_some()
+        self.busy || self.open && (self.autoplay.is_some()
             || self.card_slides.values().any(|s| s.at.elapsed().as_secs_f32() < CARD_SLIDE_S)
             || self.switch_slides.iter().flatten().any(|s| s.at.elapsed().as_secs_f32() < SWITCH_SLIDE_S)
             || self.detail_fold.animating())
@@ -2398,7 +2410,8 @@ impl Panel {
         let (_, pane) = self.detail(viewport);
         let count = self.visible_renders().count();
         let r = crate::app::sidebar_clear(pane.x, pane.y + SECTION_HEAD_H / 2.0 + 2.0, pane.w, count);
-        (count > 0 && r.y + r.h <= pane.y + pane.h).then_some(r)
+        let hover_area = RectPx { x: viewport.panel_x, w: viewport.panel_width, ..pane };
+        (count > 0 && self.hovered(hover_area) && !self.modal_open() && r.y + r.h <= pane.y + pane.h).then_some(r)
     }
     /// History belongs to the focused source, just like its preview cache.
     fn visible_renders(&self) -> impl DoubleEndedIterator<Item = &Render> {
@@ -3712,7 +3725,11 @@ impl Panel {
             return true;
         }
         if self.modal_open() { return self.picker_click(x, y, vp); }
-        if viewport.panel_visible() && (hit(self.add_button(viewport), x, y) || hit(Self::heading_add(viewport), x, y)) { self.open_picker(); return true; }
+        if viewport.panel_visible() && self.pipeline_heading(viewport).1.is_some_and(|r| hit(r, x, y)) {
+            self.clear_pipeline();
+            return true;
+        }
+        if viewport.panel_visible() && (hit(self.add_button(viewport), x, y) || hit(Self::heading_edit(viewport), x, y)) { self.open_picker(); return true; }
         let r = Self::bounds(vp);
         if !hit(r, x, y) {
             return false;
@@ -4198,21 +4215,61 @@ impl Panel {
             });
         }
     }
-    fn heading_add(viewport: PageViewport) -> RectPx {
-        RectPx { x: viewport.panel_x + viewport.panel_width - RAIL_PAD_X - 24.,
-            y: HEADER_H + SOURCE_SUMMARY_H + RAIL_PAD_Y, w: 24., h: 24. }
+    fn heading_edit(viewport: PageViewport) -> RectPx {
+        RectPx { x: viewport.panel_x + viewport.panel_width - RAIL_PAD_X - 32.,
+            y: HEADER_H + SOURCE_SUMMARY_H + RAIL_PAD_Y, w: 32., h: 24. }
+    }
+
+    fn pipeline_heading(&self, viewport: PageViewport) -> (Option<usize>, Option<RectPx>) {
+        let top = HEADER_H + SOURCE_SUMMARY_H;
+        let pane = RectPx { x: viewport.panel_x, y: top, w: viewport.panel_width,
+            h: self.detail(viewport).0.y - top };
+        let count = self.added.iter().filter(|v| **v).count();
+        let edit = Self::heading_edit(viewport);
+        let x = pane.x + RAIL_PAD_X;
+        if count == 0 || !self.hovered(pane) || self.modal_open() {
+            return (Some(count), None);
+        }
+        let width = edit.x - x - 2.;
+        let mut clear = crate::app::sidebar_clear(x, edit.y + edit.h / 2., width, count);
+        // In the narrow rail, give the count's space to the hover action.
+        if clear.x - x < 68. {
+            clear.x = x + width - clear.w;
+            (None, Some(clear))
+        } else {
+            (Some(count), Some(clear))
+        }
+    }
+
+    fn clear_pipeline(&mut self) {
+        for (i, added) in self.added.iter().enumerate() {
+            if *added {
+                self.saved[i] = defaults(&fields(&self.descriptors[i].settings_schema));
+            }
+        }
+        self.added.fill(false);
+        self.enabled.fill(false);
+        self.switch_slides.fill(None);
+        self.list_scroll = 0.;
+        self.autoplay = None;
+        self.select(0);
     }
 
     fn draw_chain_heading(&self, items: &mut Vec<Item>, viewport: PageViewport) {
         let x = viewport.panel_x + RAIL_PAD_X;
         draw_source_summary(items, RectPx { x: viewport.panel_x, y: HEADER_H, w: viewport.panel_width, h: SOURCE_SUMMARY_H },
             self.source, self.source_dims, &self.filename, self.fps, &self.source_codec);
-        let add = Self::heading_add(viewport);
-        crate::app::sidebar_heading(items, x, add.y + 12., (add.x - x - 4.).min(115.),
-            "Processors", Some(self.added.iter().filter(|v| **v).count()));
+        let edit = Self::heading_edit(viewport);
+        let (count, clear) = self.pipeline_heading(viewport);
+        crate::app::sidebar_heading_reserving(items, x, edit.y + 12., edit.x - x - 2.,
+            "Pipeline", count,
+            if clear.is_some() { crate::app::SIDEBAR_CLEAR_RESERVE } else { 0. });
+        if let Some(r) = clear {
+            crate::app::draw_sidebar_clear(items, r, "clear", self.hovered(r), true);
+        }
         items.push(Item::Rect(RectItem { radius: 7., border_w: 1., border_color: hex_color(0x656565),
-            ..RectItem::new(add, hex_color(if hit(add, self.cursor.0, self.cursor.1) { 0x242424 } else { 0x050506 })) }));
-        ui_label(items, add.x + 12., add.y + 12., 16., WORKSPACE_DIM, "+", Align::Center, add.w);
+            ..RectItem::new(edit, hex_color(if self.hovered(edit) { 0x242424 } else { 0x050506 })) }));
+        ui_label(items, edit.x + edit.w / 2., edit.y + edit.h / 2., 11., WORKSPACE_DIM, "edit", Align::Center, edit.w);
     }
 
     /// The left column as the Sources rail draws it (278:584): a heading
@@ -4275,7 +4332,7 @@ impl Panel {
             crate::app::sidebar_heading_reserving(items, pane.x, hy, pane.w, "Renders", Some(self.visible_renders().count()),
                 if clear.is_some() { crate::app::SIDEBAR_CLEAR_RESERVE } else { 0. });
             if let Some(r) = clear {
-                crate::app::draw_sidebar_clear(items, r, over(r), !self.clearable_renders().is_empty());
+                crate::app::draw_sidebar_clear(items, r, "clear", over(r), !self.clearable_renders().is_empty());
             }
             items.push(Item::Clip(Some(list)));
             if self.visible_renders().next().is_none() {
@@ -4354,14 +4411,8 @@ impl Panel {
                     let track = RectPx { x: tx, y: row.y + row.h - 5.0, w: width, h: 3.0 };
                     items.push(Item::Rect(RectItem { radius: 1.5,
                         ..RectItem::new(track, hex_color(0x303235)) }));
-                    let fill = if let Some(fraction) = self.render_fraction() {
-                        RectPx { w: track.w * fraction, ..track }
-                    } else {
-                        // Unknown totals still show activity without inventing a percentage.
-                        let travel = 0.5 - 0.5 * (self.busy_since.elapsed().as_secs_f32() * 3.0).cos();
-                        RectPx { x: track.x + track.w * 0.7 * travel, w: track.w * 0.3, ..track }
-                    };
-                    if fill.w > 0.0 {
+                    if let Some((offset, width)) = self.preview_progress() {
+                        let fill = RectPx { x: track.x + track.w * offset, w: track.w * width, ..track };
                         items.push(Item::Rect(RectItem { radius: 1.5,
                             ..RectItem::new(fill, hex_color(RENDERING)) }));
                     }
@@ -4737,6 +4788,18 @@ impl Panel {
         self.render_floor.set(shown);
         Some(shown)
     }
+    /// Offset and width within a live progress bar. Unknown totals use a moving segment.
+    pub(crate) fn preview_progress(&self) -> Option<(f32, f32)> {
+        if !self.busy { return None; }
+        Some(match self.render_fraction() {
+            Some(fraction) => (0., fraction),
+            None => {
+                let travel = 0.5 - 0.5 * (self.busy_since.elapsed().as_secs_f32() * 3.).cos();
+                (0.7 * travel, 0.3)
+            }
+        })
+    }
+
     /// The frame bar under the total: the working stage's steps through its
     /// current call. A one-frame render's total already is that frame, so it
     /// shows only the phase-local fallback there.
@@ -4981,6 +5044,31 @@ mod tests {
         p.close();
         assert!(!p.animating(), "hidden controls never keep the loop hot");
     }
+    #[test]
+    fn pipeline_and_renders_clear_only_the_hovered_pane() {
+        let mut p = populated(registry());
+        p.enter();
+        p.toggle_enabled(0);
+        p.begin_render(0., "frame");
+        let viewport = PageViewport::new((1280., 800.), true);
+        let card = p.card(0, viewport);
+        p.pointer(card.x + 2., card.y + 2., viewport);
+        let clear = p.pipeline_heading(viewport).1.unwrap();
+        assert!(p.renders_clear(viewport).is_none());
+        let (_, pane) = p.detail(viewport);
+        p.pointer(pane.x + 2., pane.y + 2., viewport);
+        assert!(p.pipeline_heading(viewport).1.is_none());
+        assert!(p.renders_clear(viewport).is_some());
+        p.pointer_left();
+        assert!(p.pipeline_heading(viewport).1.is_none() && p.renders_clear(viewport).is_none());
+        p.pointer(clear.x + 2., clear.y + 2., viewport);
+        assert!(p.click(clear.x + 2., clear.y + 2., viewport));
+        assert!(p.visible().is_empty() && p.export_setup().1.is_empty());
+        assert_eq!(p.visible_renders().count(), 1);
+        let edit = Panel::heading_edit(viewport);
+        assert!(p.click(edit.x + 2., edit.y + 2., viewport) && p.modal_open());
+    }
+
     #[test]
     fn switching_a_stage_off_and_on_keeps_its_rendered_frames() {
         let mut p = populated(registry());
@@ -5598,6 +5686,7 @@ mod tests {
         // 100% while the frame kept rendering.
         p.feedback = Some(feedback(None, Some(12)));
         assert_eq!(p.render_fraction(), None, "activity, not a percentage");
+        assert_eq!(p.preview_progress().unwrap().1, 0.3);
         assert_eq!(p.frame_bar(), Some(1.0), "the phase still shows as detail");
         p.feedback = Some(feedback(Some((21, 63)), Some(12)));
         assert!((p.render_fraction().unwrap() - 1.0 / 3.0).abs() < 1e-6);
@@ -5605,6 +5694,11 @@ mod tests {
         p.feedback = Some(feedback(Some((63, 63)), None));
         assert!(p.render_fraction().unwrap() < 1.0, "the last step is not the delivered frame");
         assert!(p.feedback.as_ref().unwrap().status().ends_with("transformer · step 63/63"));
+        assert_eq!(p.preview_progress(), p.render_fraction().map(|width| (0., width)));
+        p.busy = false;
+        p.render_result = Some(true);
+        assert_eq!(p.preview_progress(), None);
+        p.busy = true;
         // A stretch: whole frames plus the working one, and a frame bar.
         p.render_floor.set(0.0);
         p.expected = 4;
