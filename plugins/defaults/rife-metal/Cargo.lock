@@ -869,7 +869,7 @@ dependencies = [
 [[package]]
 name = "moover"
 version = "0.1.0"
-source = "git+https://github.com/monomadic/moover?rev=33d6a85c3aba0f616dcaa4de079b04192e51ccde#33d6a85c3aba0f616dcaa4de079b04192e51ccde"
+source = "git+https://github.com/monomadic/moover?rev=ae6b5407da4064b25a3d1f2cd3352d919aa61da6#ae6b5407da4064b25a3d1f2cd3352d919aa61da6"
 dependencies = [
  "mp4-atom",
 ]
