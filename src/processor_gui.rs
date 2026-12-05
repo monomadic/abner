@@ -2782,7 +2782,7 @@ impl Panel {
         }
         let t = self.detail_fold.fraction();
         let rows = self.visible().len() as f32 * CARD_PITCH;
-        let group_end = self.list_top(vp) + rows + 12. + 32. + GROUP_PAD;
+        let group_end = self.list_top(vp) + rows + GROUP_PAD;
         let available = (bottom - group_end - RAIL_GRIP_H).max(RAIL_INSPECTOR_H);
         let shown = (available * t * t * (3.0 - 2.0 * t)).round();
         let inspector = RectPx { x, y: bottom - shown, w, h: shown };
@@ -2796,7 +2796,7 @@ impl Panel {
         let (grip, _) = self.detail(viewport);
         let y = self.list_top(vp);
         let end = if grip.h > 0.0 { grip.y } else { Self::actions_top(vp) };
-        RectPx { x: viewport.panel_x, y, w: viewport.panel_width, h: (end - GROUP_PAD - y - if self.added.iter().any(|v| *v) { 44.0 } else { 0.0 }).max(CARD_PITCH) }
+        RectPx { x: viewport.panel_x, y, w: viewport.panel_width, h: (end - GROUP_PAD - y).max(CARD_PITCH) }
     }
     /// Processor `i`'s row; a row the filter hides has no area.
     fn card(&self, i: usize, viewport: PageViewport) -> RectPx {
@@ -3729,7 +3729,10 @@ impl Panel {
             self.clear_pipeline();
             return true;
         }
-        if viewport.panel_visible() && (hit(self.add_button(viewport), x, y) || hit(Self::heading_edit(viewport), x, y)) { self.open_picker(); return true; }
+        if viewport.panel_visible() && !self.added.iter().any(|v| *v) && hit(self.empty_pipeline_button(viewport), x, y) {
+            self.open_picker();
+            return true;
+        }
         let r = Self::bounds(vp);
         if !hit(r, x, y) {
             return false;
@@ -4215,35 +4218,21 @@ impl Panel {
             });
         }
     }
-    fn heading_edit(viewport: PageViewport) -> RectPx {
-        RectPx { x: viewport.panel_x + viewport.panel_width - RAIL_PAD_X - 32.,
-            y: HEADER_H + SOURCE_SUMMARY_H + RAIL_PAD_Y, w: 32., h: 24. }
-    }
-
-    fn pipeline_heading(&self, viewport: PageViewport) -> (Option<usize>, Option<RectPx>) {
+    fn pipeline_heading(&self, viewport: PageViewport) -> (usize, Option<RectPx>) {
         let top = HEADER_H + SOURCE_SUMMARY_H;
         let pane = RectPx { x: viewport.panel_x, y: top, w: viewport.panel_width,
             h: self.detail(viewport).0.y - top };
         let count = self.added.iter().filter(|v| **v).count();
-        let edit = Self::heading_edit(viewport);
-        let x = pane.x + RAIL_PAD_X;
-        if count == 0 || !self.hovered(pane) || self.modal_open() {
-            return (Some(count), None);
-        }
-        let width = edit.x - x - 2.;
-        let mut clear = crate::app::sidebar_clear(x, edit.y + edit.h / 2., width, count);
-        // In the narrow rail, give the count's space to the hover action.
-        if clear.x - x < 68. {
-            clear.x = x + width - clear.w;
-            (None, Some(clear))
-        } else {
-            (Some(count), Some(clear))
-        }
+        let clear = (count > 0 && self.hovered(pane) && !self.modal_open()).then(||
+            crate::app::sidebar_clear(pane.x + RAIL_PAD_X, top + RAIL_PAD_Y + 12.,
+                pane.w - 2. * RAIL_PAD_X, count));
+        (count, clear)
     }
 
     fn clear_pipeline(&mut self) {
         for (i, added) in self.added.iter().enumerate() {
             if *added {
+                self.selected_presets.remove(&self.descriptors[i].id);
                 self.saved[i] = defaults(&fields(&self.descriptors[i].settings_schema));
             }
         }
@@ -4259,17 +4248,14 @@ impl Panel {
         let x = viewport.panel_x + RAIL_PAD_X;
         draw_source_summary(items, RectPx { x: viewport.panel_x, y: HEADER_H, w: viewport.panel_width, h: SOURCE_SUMMARY_H },
             self.source, self.source_dims, &self.filename, self.fps, &self.source_codec);
-        let edit = Self::heading_edit(viewport);
         let (count, clear) = self.pipeline_heading(viewport);
-        crate::app::sidebar_heading_reserving(items, x, edit.y + 12., edit.x - x - 2.,
-            "Pipeline", count,
+        crate::app::sidebar_heading_reserving(items, x, HEADER_H + SOURCE_SUMMARY_H + RAIL_PAD_Y + 12.,
+            viewport.panel_width - 2. * RAIL_PAD_X, "Pipeline", Some(count),
             if clear.is_some() { crate::app::SIDEBAR_CLEAR_RESERVE } else { 0. });
         if let Some(r) = clear {
             crate::app::draw_sidebar_clear(items, r, "clear", self.hovered(r), true);
         }
-        items.push(Item::Rect(RectItem { radius: 7., border_w: 1., border_color: hex_color(0x656565),
-            ..RectItem::new(edit, hex_color(if self.hovered(edit) { 0x242424 } else { 0x050506 })) }));
-        ui_label(items, edit.x + edit.w / 2., edit.y + edit.h / 2., 11., WORKSPACE_DIM, "edit", Align::Center, edit.w);
+
     }
 
     /// The left column as the Sources rail draws it (278:584): a heading
@@ -4289,14 +4275,12 @@ impl Panel {
         let list = self.list(viewport);
         let visible = self.visible();
         if !visible.is_empty() {
-            // The group contains the visible rows and the Add Processor footer.
             let top = self.group_top(vp);
-            let add = self.add_button(viewport);
-            let h = add.y + add.h + GROUP_PAD - top;
+            let rows = (visible.len() - 1) as f32 * CARD_PITCH + ROW_H;
+            let h = rows.min(list.h) + 2. * GROUP_PAD;
             items.push(Item::Rect(RectItem { radius: 14.0, border_w: 1.0, border_color: hex_color(0x2e2e2e),
                 ..RectItem::new(RectPx { x: viewport.panel_x + RAIL_PAD_X, y: top, w: l - 2.0 * RAIL_PAD_X, h }, hex_color(0x121212)) }));
         }
-        self.draw_add_button(items, viewport);
         items.push(Item::Clip(Some(list)));
         let now = Instant::now();
         for &i in &visible {
@@ -5065,7 +5049,7 @@ mod tests {
         assert!(p.click(clear.x + 2., clear.y + 2., viewport));
         assert!(p.visible().is_empty() && p.export_setup().1.is_empty());
         assert_eq!(p.visible_renders().count(), 1);
-        let edit = Panel::heading_edit(viewport);
+        let edit = p.empty_pipeline_button(viewport);
         assert!(p.click(edit.x + 2., edit.y + 2., viewport) && p.modal_open());
     }
 

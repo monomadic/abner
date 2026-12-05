@@ -630,25 +630,17 @@ impl Panel {
         }
     }
 
-    pub(super) fn add_button(&self, viewport: PageViewport) -> RectPx {
+    pub(crate) fn empty_pipeline_button(&self, viewport: PageViewport) -> RectPx {
         let vp = viewport.size;
-        let empty = !self.added.iter().any(|v| *v);
         let width = (viewport.panel_width - 44.).min(174.);
         RectPx {
             x: viewport.panel_x + (viewport.panel_width - width) / 2.,
-            y: if empty {
-                self.group_top(vp) + (self.detail(viewport).0.y - 16.0 - self.group_top(vp)) * 0.328
-            } else {
-                let list = self.list(viewport);
-                let rows = self.visible().len() as f32 * CARD_PITCH - 3.0;
-                list.y + rows.min(list.h) + 12.0
-            },
+            y: self.group_top(vp) + (self.detail(viewport).0.y - 16.0 - self.group_top(vp)) * 0.328,
             w: width,
             h: 32.0,
         }
     }
-    pub(super) fn draw_add_button(&self, items: &mut Vec<Item>, viewport: PageViewport) {
-        let r = self.add_button(viewport);
+    fn draw_empty_pipeline_button(&self, items: &mut Vec<Item>, r: RectPx) {
         items.push(Item::Rect(RectItem {
             radius: 7.0,
             border_w: 1.0,
@@ -662,7 +654,7 @@ impl Panel {
                 }),
             )
         }));
-        text_center(items, r, "+ Add Processor", 11.0, 0xa3a3a3);
+        text_center(items, r, "Edit Pipeline", 11.0, 0xa3a3a3);
     }
     pub(super) fn draw_empty_chain(&self, items: &mut Vec<Item>, viewport: PageViewport) {
         let vp = viewport.size;
@@ -687,8 +679,8 @@ impl Panel {
             radius: 10.0,
             ..RectItem::new(box_r, hex_color(0x0f0f0f))
         }));
-        self.draw_add_button(items, viewport);
-        let b = self.add_button(viewport);
+        let b = self.empty_pipeline_button(viewport);
+        self.draw_empty_pipeline_button(items, b);
         if b.y + 100. <= box_r.y + box_r.h {
             for (i, line) in [
                 "Choose a processor",
@@ -1385,7 +1377,7 @@ mod tests {
         assert_eq!(p.build_statuses.len(), 1);
     }
     #[test]
-    fn populated_rail_box_contains_rows_and_does_not_cover_add_button() {
+    fn populated_rail_contains_rows_and_omits_the_pipeline_button() {
         let mut registry = Registry::default();
         for id in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"] {
             registry.register(Box::new(Example(id))).unwrap();
@@ -1399,26 +1391,17 @@ mod tests {
             let viewport = PageViewport::new(vp, true);
                 let mut items = Vec::new();
                 p.draw_rail(&mut items, viewport);
-                let (box_at, group) = items
+                let group = items
                     .iter()
-                    .enumerate()
-                    .find_map(|(i, item)| match item {
-                        Item::Rect(r) if r.color == hex_color(0x121212) => Some((i, r.r)),
+                    .find_map(|item| match item {
+                        Item::Rect(r) if r.color == hex_color(0x121212) => Some(r.r),
                         _ => None,
                     })
                     .unwrap();
-                let button = p.add_button(viewport);
-                let button_at = items.iter().position(|item| matches!(item, Item::Rect(r)
-                    if r.r.x == button.x && r.r.y == button.y && r.r.w == button.w && r.r.h == button.h)).unwrap();
-                assert!(
-                    box_at < button_at,
-                    "the box must be painted behind Add Processor"
-                );
-                assert!(button.y >= group.y && button.y + button.h <= group.y + group.h);
+                assert!(!items.iter().any(|item| matches!(item, Item::Text(t) if t.text == "Edit Pipeline")));
                 let list = p.list(viewport);
                 for i in p.visible() {
                     let row = p.card(i, viewport);
-                    assert!((row.y + row.h).min(list.y + list.h) <= button.y - 12.0);
                     assert!(row.y.max(list.y) >= group.y);
                     assert!((row.y + row.h).min(list.y + list.h) <= group.y + group.h);
                 }
@@ -1433,7 +1416,7 @@ mod tests {
         assert!(p.chain().is_empty());
         assert!(!p.modifies_video());
         assert_eq!(p.viewer(PageViewport::new((1280.0, 800.0), true)).w, 1090.0);
-        let b = p.add_button(PageViewport::new((1280.0, 800.0), true));
+        let b = p.empty_pipeline_button(PageViewport::new((1280.0, 800.0), true));
         assert!(p.click(b.x + 10.0, b.y + 10.0, PageViewport::new((1280.0, 800.0), true)));
         assert!(p.modal_open());
         assert_eq!(p.catalog_visible().len(), 3);
