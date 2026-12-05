@@ -493,6 +493,16 @@ impl Panel {
         self.changed();
         true
     }
+    pub(crate) fn pipeline_list_shortcut(&mut self, letter: &str) -> bool {
+        if !self.open || self.picker.is_none() || self.dropdown.is_some() || self.preset_name.is_some() {
+            return false;
+        }
+        match letter {
+            "n" | "N" => self.picker_key(Key::Down),
+            "p" | "P" => self.picker_key(Key::Up),
+            _ => false,
+        }
+    }
     pub(super) fn picker_key(&mut self, key: Key) -> bool {
         match key {
             Key::Escape => self.cancel_picker(),
@@ -1527,6 +1537,22 @@ mod tests {
         p.remove_selected();
         assert!(p.chain().is_empty());
         assert!(p.visible().is_empty());
+    }
+    #[test]
+    fn control_n_and_p_follow_filtered_processor_rows() {
+        let mut p = catalog();
+        assert!(!p.pipeline_list_shortcut("p"));
+        p.open_picker();
+        for i in [0, 2] { p.starred.insert(p.descriptors[i].id.clone()); }
+        p.set_filter(CatalogFilter::Starred);
+        p.key(Key::Tab);
+        p.text_input("example");
+        for (letter, selected) in [("n", 2), ("n", 2), ("p", 0), ("p", 0)] {
+            assert!(p.pipeline_list_shortcut(letter));
+            assert_eq!(p.selected, selected);
+        }
+        assert_eq!(p.picker.as_ref().unwrap().search, "example");
+        assert!(p.picker.as_ref().unwrap().members.is_empty());
     }
     #[test]
     fn search_no_results_and_modal_input_never_mutate_the_chain() {

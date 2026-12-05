@@ -2683,6 +2683,10 @@ impl App {
         if let Some(d) = &mut self.segment_dialog { return d.panel.edit_text(edit); }
         if self.export_page.open { self.export_page.edit_text(edit) } else { self.processors.edit_text(edit) }
     }
+    pub(crate) fn pipeline_list_shortcut(&mut self, letter: &str) -> bool {
+        let panel = self.segment_dialog.as_mut().map_or(&mut self.processors, |d| &mut d.panel);
+        panel.pipeline_list_shortcut(letter)
+    }
     pub fn processor_text(&mut self, text: &str) -> bool {
         if let Some(d) = &mut self.segment_dialog { return d.panel.text_input(text); }
         if self.export_page.open { self.export_page.text_input(text) } else { self.processors.text_input(text) }

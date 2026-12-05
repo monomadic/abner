@@ -959,6 +959,13 @@ impl ApplicationHandler for Runner {
                 use text_edit::Edit;
                 let command = self.mods.super_key();
                 let control = self.mods.control_key();
+                if control && !command && !self.mods.alt_key() && !self.mods.shift_key()
+                    && let WinitKey::Character(letter) = event.key_without_modifiers()
+                    && self.app.pipeline_list_shortcut(&letter)
+                {
+                    if let Some(w) = &self.window { w.request_redraw(); }
+                    return;
+                }
                 // 0: a grapheme, 1: a word (⌥), 2: to the end of the field (⌘).
                 let reach = if command { 2 } else if self.mods.alt_key() { 1 } else { 0 };
                 let edit = match event.key_without_modifiers() {
