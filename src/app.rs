@@ -422,6 +422,7 @@ pub struct App {
     rail_slide: f32,
     /// Temporary hover overlay, independent of the workspace sidebar preference.
     fullscreen_rail_open: bool,
+    fullscreen_inspector_open: bool,
     fullscreen_rail_slide: f32,
     /// The timeline's inspector (the right toggle of the same component):
     /// independent of the rail, same 200 ms slide, this time off the
@@ -882,6 +883,7 @@ impl App {
             sidebar_visible: true,
             rail_slide: 1.0,
             fullscreen_rail_open: false,
+            fullscreen_inspector_open: false,
             fullscreen_rail_slide: 0.,
             show_inspector: true,
             side_slide: 1.0,
@@ -1047,6 +1049,7 @@ impl App {
     pub fn cursor_left(&mut self) {
         self.cursor_inside = false;
         self.fullscreen_rail_open = false;
+        self.fullscreen_inspector_open = false;
         self.processors.pointer_left();
         self.mouse_up();
     }
@@ -1244,9 +1247,9 @@ impl App {
     pub fn crop_cursor(&self) -> Option<CropCursor> {
         if self.dropdown_open() { return None; }
         let (x, y) = self.cursor;
-        if self.cursor_inside && (self.fullscreen_rail_hit(x) || self.processors.modal_open()) && !self.show_ui {
+        if self.cursor_inside && (self.fullscreen_panel_hit(x) || self.processors.modal_open()) && !self.show_ui {
             return (self.export_page.open && self.export_page.text_field_at(self.page_viewport(), x, y)
-                || self.processors.modal_open() && self.processors.text_field_at(self.vp, x, y)).then_some(CropCursor::Text);
+                || self.processors.open && self.processors.text_field_at(self.vp, x, y)).then_some(CropCursor::Text);
         }
         if self.show_ui && self.cursor_inside && self.leave_prompt.is_none() {
             if let Some(d) = &self.segment_dialog { return d.panel.text_field_at(self.vp,x,y).then_some(CropCursor::Text); }
@@ -1327,7 +1330,7 @@ impl App {
     pub fn brush_cursor_visible(&self) -> bool {
         // The marquee owns the pointer while it is up — the brush would be
         // painting into a region the crop is about to throw away.
-        if !self.mask_mode || !self.cursor_inside || !self.ready() || self.fullscreen_rail_hit(self.cursor.0) || self.active_marquee().is_some() || self.leave_prompt.is_some() {
+        if !self.mask_mode || !self.cursor_inside || !self.ready() || self.fullscreen_panel_hit(self.cursor.0) || self.active_marquee().is_some() || self.leave_prompt.is_some() {
             return false;
         }
         // Autodetect's setup owns the picture: a drag there is the search area's.
@@ -2744,7 +2747,7 @@ impl App {
         if k == self.keys.quit { self.cmds.push(Cmd::Quit); return; }
         if let Some(d) = &mut self.segment_dialog { d.panel.key(k); self.finish_segment_dialog(); return; }
         if self.fullscreen && !self.show_ui && k == self.keys.fullscreen_video
-            && !self.processors.modal_open() && !self.export_page.editing_filename() && !self.dropdown_open() {
+            && !self.processors.modal_open() && !self.processors.editing_text() && !self.export_page.editing_filename() && !self.dropdown_open() {
             self.toggle_video_fullscreen();
             return;
         }
@@ -2970,6 +2973,8 @@ impl App {
         let on = !(self.fullscreen && !self.show_ui);
         self.fullscreen_rail_open = false;
         self.fullscreen_rail_slide = 0.;
+        self.fullscreen_inspector_open = false;
+        self.processors.fullscreen_inspector = (on && self.processors.open).then_some(0.);
         self.show_ui = !on;
         if self.fullscreen != on {
             self.fullscreen = on;
@@ -3012,14 +3017,17 @@ impl App {
     pub fn cursor_moved(&mut self, x: f32, y: f32) {
         let viewport = self.page_viewport();
         if self.fullscreen_rail_available() {
-            let captured = self.processors.card_pressed() || self.processors.modal_open() || self.dropdown_open();
+            let captured = self.processors.card_pressed() || self.processors.inspector_interacting() || self.processors.modal_open() || self.dropdown_open();
             let canvas_drag = self.drag.is_some() || self.painting || self.crop_drag.is_some();
             if x <= FULLSCREEN_RAIL_EDGE && !captured && !canvas_drag {
                 self.fullscreen_rail_open = true;
             }
             if self.processors.open {
+                if !captured && !canvas_drag && x >= self.vp.0 - FULLSCREEN_RAIL_EDGE && self.processors.side_rect(self.vp).w > 0. {
+                    self.fullscreen_inspector_open = true;
+                }
                 self.processors.pointer(x, y, viewport);
-                if captured || (!canvas_drag && self.fullscreen_rail_hit(x)) {
+                if captured || (!canvas_drag && self.fullscreen_panel_hit(x)) {
                     self.cursor = (x, y);
                     self.cursor_inside = true;
                     return;
@@ -3156,6 +3164,21 @@ impl App {
         if self.processors.modal_open() { self.processors.click(x, y, self.page_viewport()); return; }
         if self.export_page.dropdown_open() {
             self.export_page.dropdown_click(viewport, x, y);
+            return;
+        }
+        if self.fullscreen_inspector_hit(x) || (self.fullscreen_rail_available() && self.processors.dropdown_open()) {
+            self.canvas_click = None;
+            if self.processors.dropdown_open() {
+                self.processors.click(x, y, viewport);
+            } else if contains(self.processors.side_rect(self.vp), x, y) {
+                if contains(self.processors.inspector_actions(self.vp)[1], x, y) {
+                    self.toggle_video_fullscreen();
+                    self.export();
+                } else {
+                    self.processors.click(x, y, viewport);
+                    self.apply_processor_transport();
+                }
+            }
             return;
         }
         let over_rail = self.fullscreen_rail_hit(x);
@@ -3443,7 +3466,7 @@ impl App {
     pub fn scroll(&mut self, dx: f32, dy: f32) {
         let viewport = self.page_viewport();
         if let Some(d) = &mut self.segment_dialog { d.panel.scroll(dy, self.cursor, viewport); return; }
-        if self.fullscreen_rail_hit(self.cursor.0) || (self.fullscreen_rail_available() && (self.processors.modal_open() || self.dropdown_open())) {
+        if self.fullscreen_panel_hit(self.cursor.0) || (self.fullscreen_rail_available() && (self.processors.modal_open() || self.dropdown_open())) {
             if self.processors.open { self.processors.scroll(dy, self.cursor, viewport); }
             else { self.export_page.scroll(dy, self.cursor, viewport); }
             return;
@@ -3501,7 +3524,7 @@ impl App {
     /// sits under it stays put, and every stream shares the resulting
     /// center. Positive delta = fingers spreading = zoom in.
     pub fn pinch(&mut self, delta: f32) {
-        if self.fullscreen_rail_hit(self.cursor.0) || self.segment_dialog.is_some() || self.processors.modal_open() || self.export_page.dropdown_open() { return; }
+        if self.fullscreen_panel_hit(self.cursor.0) || self.segment_dialog.is_some() || self.processors.modal_open() || self.export_page.dropdown_open() { return; }
         self.stroke_last = None;
         if self.ready() && !self.export_page.open && !self.processors.open && self.cut_mode && self.show_ui && self.cut_over_panel() {
             let lane = self.cut_lanes().video;
@@ -3888,6 +3911,18 @@ impl App {
             self.fullscreen_rail_open = false;
             self.fullscreen_rail_slide = 0.;
         }
+        if self.fullscreen_rail_available() && self.processors.open {
+            let pane = self.processors.side_rect(self.vp);
+            if pane.w == 0. || (self.cursor.0 < self.vp.0 - pane.w - FULLSCREEN_RAIL_GRACE
+                && !self.processors.inspector_interacting()) {
+                self.fullscreen_inspector_open = false;
+            }
+            self.processors.fullscreen_inspector = Some(toward(
+                self.processors.fullscreen_inspector.unwrap_or(0.), self.fullscreen_inspector_open));
+        } else {
+            self.fullscreen_inspector_open = false;
+            self.processors.fullscreen_inspector = None;
+        }
         self.rail_slide = toward(self.rail_slide, self.sidebar_visible);
         self.side_slide = toward(self.side_slide, self.show_inspector);
         let step = dt / DETAIL_SLIDE_S;
@@ -4117,7 +4152,15 @@ impl App {
                 if self.processors.open { self.processors.draw_rail_overlay(&mut items, viewport); }
                 else { self.export_page.draw_rail_overlay(&mut items, viewport, self.active, &self.videos[self.active].info, self.cursor); }
             }
-            if self.processors.open { self.processors.draw_picker(&mut items, viewport); }
+            if self.processors.open {
+                let pane = self.processors.side_rect(vp);
+                if pane.x < vp.0 && !self.processors.modal_open() {
+                    items.push(Item::Clip(None));
+                    items.push(Item::Rect(RectItem::new(RectPx { y: 0., h: vp.1, ..pane }, hex_color(0x050505))));
+                    self.processors.draw_settings(&mut items, viewport);
+                }
+                self.processors.draw_picker(&mut items, viewport);
+            }
         }
         let animating = self.source_copy.is_some() || self.export_page.has_jobs() || self.export_page.playing() || self.processors.animating()
             || (self.export_page.open && self.export_page.queue_fold.animating())
@@ -4167,6 +4210,16 @@ impl App {
 
     fn fullscreen_rail_available(&self) -> bool {
         self.fullscreen && !self.show_ui && (self.processors.open || (self.export_page.open && self.export_page.has_render()))
+    }
+
+    fn fullscreen_inspector_hit(&self, x: f32) -> bool {
+        self.fullscreen_rail_available() && self.processors.open
+            && self.processors.fullscreen_inspector.is_some_and(|slide| slide > 0.)
+            && x >= self.processors.side_rect(self.vp).x && x < self.vp.0
+    }
+
+    fn fullscreen_panel_hit(&self, x: f32) -> bool {
+        self.fullscreen_rail_hit(x) || self.fullscreen_inspector_hit(x)
     }
 
     fn fullscreen_rail_hit(&self, x: f32) -> bool {
@@ -4990,7 +5043,8 @@ impl App {
     }
 
     fn rail_sliding(&self) -> bool {
-        self.fullscreen_rail_slide != if self.fullscreen_rail_open { 1. } else { 0. }
+        self.processors.fullscreen_inspector.is_some_and(|slide| slide != if self.fullscreen_inspector_open { 1. } else { 0. })
+            || self.fullscreen_rail_slide != if self.fullscreen_rail_open { 1. } else { 0. }
             || self.rail_slide != if self.sidebar_visible { 1.0 } else { 0.0 }
             || self.side_slide != if self.show_inspector { 1.0 } else { 0.0 }
             || self.detail_slide != if self.show_detail { 1.0 } else { 0.0 }
@@ -8920,7 +8974,7 @@ fn sliding_rail_width(panel: f32, slide: f32) -> f32 {
     (RAIL_MINI_W + (panel - RAIL_MINI_W) * slide_ease(slide)).round()
 }
 
-fn slide_ease(t: f32) -> f32 {
+pub(crate) fn slide_ease(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
     t * t * (3. - 2. * t)
 }
@@ -11303,6 +11357,47 @@ mod tests {
         assert!(!app.page_viewport().panel_visible());
         app.key(Key::Enter);
         assert!(!app.sidebar_visible && !app.page_viewport().panel_visible());
+    }
+
+    #[test]
+    fn fullscreen_process_inspector_slides_over_the_picture_and_accepts_input() {
+        let clip = test_clip().unwrap();
+        let mut app = mk_app(&clip, 1);
+        let mut registry = abner_processor_api::Registry::default();
+        registry.register(Box::new(TestProcessor)).unwrap();
+        app.set_processors(registry);
+        app.processors.start("test.processor", serde_json::json!({})).unwrap();
+        let vp = (1280., 800.);
+        app.set_inspector_visible(false);
+        app.tick(0., vp, 1.);
+        app.key(Key::Enter);
+        app.cursor_moved(vp.0 - 10., 400.);
+        app.tick(RAIL_SLIDE_S, vp, 1.);
+        assert_eq!(app.processors.side_rect(vp).x, vp.0);
+        let picture = app.gesture_base(640., 400.);
+        app.cursor_moved(vp.0 - 1., 400.);
+        app.tick(RAIL_SLIDE_S / 2., vp, 1.);
+        let pane = app.processors.side_rect(vp);
+        assert!(pane.x < vp.0 && pane.x > vp.0 - pane.w);
+        assert!(!app.page_viewport().panel_visible());
+        app.cursor_moved(vp.0 - pane.w - 16., 400.);
+        let frame = app.tick(RAIL_SLIDE_S, vp, 1.);
+        assert_eq!(app.processors.side_rect(vp).x, vp.0 - pane.w);
+        assert!(frame.items.iter().any(|i| matches!(i, Item::Text(t) if t.text == "PROCESSOR SETTINGS")));
+        let after = app.gesture_base(640., 400.);
+        assert_eq!((picture.x, picture.y, picture.w, picture.h), (after.x, after.y, after.w, after.h));
+        // Use the inspector's on/off switch while the video stays fullscreen.
+        app.mouse_down(vp.0 - 50., HEADER_H + 15.);
+        assert!(app.processors.export_setup().1.is_empty());
+        assert!(app.fullscreen);
+        app.cursor_moved(vp.0 - pane.w - 40., 400.);
+        app.tick(RAIL_SLIDE_S / 2., vp, 1.);
+        assert_eq!(app.processors.side_rect(vp).x, pane.x);
+        app.tick(RAIL_SLIDE_S, vp, 1.);
+        assert_eq!(app.processors.side_rect(vp).x, vp.0);
+        app.key(Key::Enter);
+        app.tick(0., vp, 1.);
+        assert!(!app.show_inspector && app.processors.side_rect(vp).w == 0.);
     }
 
     #[test]

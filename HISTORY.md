@@ -2,7 +2,7 @@
 
 ## 2026-12-05 — Fullscreen pipeline sidebar
 
-On Process and when viewing an export render, moving within four points of the fullscreen video's left edge slides the pipeline or export sidebar over the picture. It retreats when the pointer moves more than 32 points past the panel. The workspace remembers its original sidebar setting.
+On Process and when viewing an export render, moving within four points of the fullscreen video's left edge slides the pipeline or export sidebar over the picture. It retreats when the pointer moves more than 32 points past the panel. The right edge uses the same gesture for the Process settings inspector when a pipeline contains a processor, including during preview renders. Both panels preserve the fullscreen video framing and their workspace visibility settings.
 
 ## 2026-12-05 — Figleaf footer buttons
 
