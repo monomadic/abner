@@ -4890,9 +4890,9 @@ impl App {
         self.select_workspace_mode(order[next]);
     }
 
-    /// The eight-point inset, native traffic lights and first four-point gap.
+    /// The eight-point inset, native traffic lights and first ten-point gap.
     fn header_left(&self) -> f32 {
-        if self.fullscreen { 8.0 } else { 74.0 }
+        if self.fullscreen { 8.0 } else { 80.0 }
     }
 
     fn sidebar_toggle(&self) -> RectPx {
@@ -4920,7 +4920,7 @@ impl App {
         let active = self.workspace_mode();
         let count = active.visible_tabs().count() as f32;
         let toggle = self.sidebar_toggle();
-        let left = toggle.x + toggle.w + TAB_GAP;
+        let left = toggle.x + toggle.w + 10.;
         // Balance the native traffic-light inset on both sides of the navigation.
         let available = (self.vp.0 - 2. * left).max(0.);
         let width = (count * TAB_W + (count - 1.) * TAB_GAP).min(available);
@@ -5871,28 +5871,13 @@ impl ModeSelector {
     }
 
     fn draw(&self, items: &mut Vec<Item>, cursor: (f32, f32), inside: bool, preview: Option<(f32, f32)>) {
-        use figleaf::{ImagePaint, Paint, Rect, Shape, StrokeAlign, Text, Transform, paint::Align};
+        use figleaf::{ImagePaint, Paint, Rect, Shape, StrokeAlign, Text, paint::Align};
         use std::sync::LazyLock;
         use crate::render::toolbar_icon_image;
         static SOURCES: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/header-icons/sources.svg")));
         static EDIT: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/header-icons/edit.svg")));
-        // Figma's wand.and.sparkles at 4×. The system SFNSRounded face omits the symbol.
-        static RENDER: LazyLock<figleaf::Image> = LazyLock::new(|| {
-            let (rgba, w, h) = crate::render::decode_png(include_bytes!("../assets/header-icons/render.png"), "Render wand");
-            figleaf::Image::new([w, h], rgba)
-        });
+        static RENDER: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/header-icons/render.svg")));
         static EXPORT: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/header-icons/export.svg")));
-
-        // Preserve each exported silhouette in both the light and dark ink states.
-        fn recolor(image: &figleaf::Image, rgb: [u8; 3]) -> figleaf::Image {
-            let mut rgba = image.rgba.to_vec();
-            for pixel in rgba.chunks_exact_mut(4) { pixel[..3].copy_from_slice(&rgb); }
-            figleaf::Image::new(image.size, rgba)
-        }
-        static LIGHT_SOURCES: LazyLock<figleaf::Image> = LazyLock::new(|| recolor(&SOURCES, [255; 3]));
-        static DARK_EDIT: LazyLock<figleaf::Image> = LazyLock::new(|| recolor(&EDIT, [0; 3]));
-        static DARK_RENDER: LazyLock<figleaf::Image> = LazyLock::new(|| recolor(&RENDER, [0; 3]));
-        static DARK_EXPORT: LazyLock<figleaf::Image> = LazyLock::new(|| recolor(&EXPORT, [0; 3]));
 
         for control in self.controls() {
             let Action::Tool(mode) = control.action else { continue };
@@ -5900,44 +5885,34 @@ impl ModeSelector {
             let hovered = inside && contains(r, cursor.0, cursor.1);
             let bounds = Rect::new(r.x, r.y, r.w, r.h);
             let selected = control.selected;
-            let ink = hex_color(if selected { 0 } else { 0xf4f3ed });
+            let ink = hex_color(0xf4f3ed);
             let button = Shape::rect(bounds).radius(6.);
             items.push(Item::Shape(if selected {
-                button.fill(hex_color(0xc6a987)).stroke(2., hex_color(0xff8800), StrokeAlign::Outside)
-                    .shadow(figleaf::Shadow::inner([0., 0., 0., 0.29], [3., 3.], 2.5))
+                button.fill(hex_color(0x373736)).stroke(2., hex_color(0xff8800), StrokeAlign::Outside)
+                    .shadow(figleaf::Shadow::inner([0., 0., 0., 0.51], [3., 3.], 2.))
             } else {
                 button.fill(hex_color(if hovered { 0x181818 } else { HEADER_PANEL }))
                     .stroke(1., hex_color(0x161414), StrokeAlign::Inside)
             }));
-            // Figma's intrinsic label widths center each 20-point icon slot and its label together.
-            let label_width = match mode {
-                WorkspacePage::Sources => 54.,
-                WorkspacePage::Timeline => 26.,
-                WorkspacePage::Process => 48.,
-                WorkspacePage::Export => 43.,
-                WorkspacePage::Crop | WorkspacePage::Mask => 0.,
+            // Figma's 13-point label widths, paired with the corresponding 20-point SVG slots.
+            let content = match mode {
+                WorkspacePage::Sources => Some((&*SOURCES, 51.)),
+                WorkspacePage::Timeline => Some((&*EDIT, 24.)),
+                WorkspacePage::Process => Some((&*RENDER, 44.)),
+                WorkspacePage::Export => Some((&*EXPORT, 41.)),
+                WorkspacePage::Crop | WorkspacePage::Mask => None,
             };
-            let x = r.x + ((r.w - 20. - 4. - label_width) / 2.).max(0.);
-            let cy = r.y + r.h / 2.;
-            let vector = match mode {
-                WorkspacePage::Sources => Some((if selected { &*SOURCES } else { &*LIGHT_SOURCES }, Rect::new(x, cy - 10., 20., 20.), Transform::IDENTITY)),
-                WorkspacePage::Timeline => Some((if selected { &*DARK_EDIT } else { &*EDIT }, Rect::new(0., 0., 10.554, 14.254),
-                    Transform::new([[0., -1., x + 17.0], [1., 0., cy - 5.]]))),
-                WorkspacePage::Process => Some((if selected { &*DARK_RENDER } else { &*RENDER }, Rect::new(x, cy - 11., 20., 16.), Transform::IDENTITY)),
-                WorkspacePage::Export => Some((if selected { &*DARK_EXPORT } else { &*EXPORT }, Rect::new(x + 5., cy - 7., 10.322, 13.08), Transform::IDENTITY)),
-                _ => None,
-            };
-            if let Some((image, rect, transform)) = vector {
-                items.push(Item::Shape(Shape::rect(rect).transform(transform)
-                    .paint(Paint::Image(ImagePaint::new(image.clone())))));
-            }
-            let (label, align) = if vector.is_some() {
-                let left = x + 24.;
+            let (label, align) = if let Some((image, label_width)) = content {
+                let group_width = 20. + 1. + label_width;
+                let x = r.x + ((r.w - 4. - group_width) / 2.).max(0.);
+                let slot = Rect::new(x, r.y + (r.h - 20.) / 2., 20., 20.);
+                items.push(Item::Shape(Shape::rect(slot).paint(Paint::Image(ImagePaint::new(image.clone())))));
+                let left = x + 21.;
                 (Rect::new(left, r.y, (r.x + r.w - left).max(0.), r.h), Align::Start)
             } else {
                 (bounds, Align::Center)
             };
-            items.push(Item::Label(Text::new(control.label, label).font(6).size(14., 16.)
+            items.push(Item::Label(Text::new(control.label, label).font(6).size(13., 16.)
                 .letter_spacing(0.5).align(align, Align::Center).color(ink).clip(label)));
             if mode == WorkspacePage::Process && let Some((offset, width)) = preview {
                 let track = r.w - 12.;
@@ -10744,7 +10719,7 @@ mod tests {
         assert_eq!(app.workspace().rail, SOURCES_DEFAULT_W);
         assert!(app.controls().iter().any(|c| matches!(c.action, Action::ToggleSources) && c.selected));
         let r = app.sidebar_toggle();
-        assert_eq!((r.x, r.y, r.w, r.h), (74., 8., 28., 28.));
+        assert_eq!((r.x, r.y, r.w, r.h), (80., 8., 28., 28.));
         assert!(tabs.x >= r.x + r.w + TAB_GAP);
         app.mouse_down(r.x + 16.0, r.y + 14.0);
         app.mouse_up();
