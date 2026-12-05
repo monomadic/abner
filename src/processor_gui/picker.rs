@@ -301,17 +301,20 @@ impl Panel {
         }
     }
 
-    fn keep_picker(&mut self) {
+    fn keep_picker(&mut self, include_focus: bool) {
         if self.descriptors.is_empty() || !self.finish_field_edit() {
             return;
         }
         self.picker_applied = true;
         let mut draft = self.picker.take().unwrap();
         let focus = self.descriptors[self.selected].id.clone();
+        if include_focus && !draft.members.contains(&focus) {
+            draft.members.push(focus.clone());
+        }
         draft.drafts.insert(focus.clone(), self.settings.clone());
         for (i, d) in self.descriptors.iter().enumerate() {
             let member = draft.members.contains(&d.id);
-            self.enabled[i] = member && (!self.added[i] || self.enabled[i]);
+            self.enabled[i] = member && (!self.added[i] || self.enabled[i] || (include_focus && d.id == focus));
             self.added[i] = member;
             if member && let Some(settings) = draft.drafts.remove(&d.id) {
                 self.saved[i] = settings;
@@ -493,23 +496,43 @@ impl Panel {
         self.changed();
         true
     }
-    pub(crate) fn pipeline_list_shortcut(&mut self, letter: &str) -> bool {
-        if !self.open || self.picker.is_none() || self.dropdown.is_some() || self.preset_name.is_some() {
+    pub(crate) fn picker_space(&mut self, repeat: bool) -> bool {
+        if !self.open || self.picker.is_none() || self.dropdown.is_some()
+            || self.editing.is_some() || self.preset_name.is_some() {
             return false;
         }
-        match letter {
-            "n" | "N" => self.picker_key(Key::Down),
-            "p" | "P" => self.picker_key(Key::Up),
-            _ => false,
+        if !repeat && self.catalog_visible().contains(&self.selected) {
+            self.toggle_candidate();
         }
+        true
+    }
+    pub(crate) fn pipeline_list_shortcut(&mut self, letter: &str, viewport: PageViewport) -> bool {
+        if !self.open || self.dropdown.is_some() || self.preset_name.is_some() {
+            return false;
+        }
+        let key = match letter {
+            "n" | "N" => Key::Down,
+            "p" | "P" => Key::Up,
+            _ => return false,
+        };
+        if self.picker.is_some() { return self.picker_key(key); }
+        let rows = self.visible();
+        if rows.is_empty() || !self.finish_field_edit() { return true; }
+        let next = match rows.iter().position(|&i| i == self.selected) {
+            None => 0,
+            Some(at) if key == Key::Down => (at + 1).min(rows.len() - 1),
+            Some(at) => at.saturating_sub(1),
+        };
+        if rows[next] != self.selected { self.select(rows[next]); }
+        let top = next as f32 * CARD_PITCH;
+        self.list_scroll = self.list_scroll.clamp((top + ROW_H - self.list(viewport).h).max(0.), top);
+        true
     }
     pub(super) fn picker_key(&mut self, key: Key) -> bool {
         match key {
             Key::Escape => self.cancel_picker(),
-            Key::Enter => self.keep_picker(),
-            Key::Space | Key::Char(' ') if !self.search_focused() && self.catalog_visible().contains(&self.selected) => {
-                self.toggle_candidate();
-            }
+            Key::Enter => self.keep_picker(self.catalog_visible().contains(&self.selected)),
+            Key::Space | Key::Char(' ') => { self.picker_space(false); }
             Key::Up | Key::Down => {
                 let rows = self.catalog_visible();
                 if !rows.is_empty() {
@@ -539,9 +562,6 @@ impl Panel {
                     self.text_cursor = Default::default();
                 }
                 self.text_input(&c.to_string());
-            }
-            Key::Space if self.search_focused() => {
-                self.text_input(" ");
             }
             _ => {}
         }
@@ -573,7 +593,7 @@ impl Panel {
             return true;
         }
         if hit(l.add, x, y) {
-            self.keep_picker();
+            self.keep_picker(false);
             return true;
         }
         if let Some((i, _)) = self.editing.as_ref()
@@ -1500,7 +1520,7 @@ mod tests {
         p.settings["amount"] = json!(0.8);
         p.changed();
         p.toggle_candidate();
-        p.keep_picker();
+        p.keep_picker(false);
         assert_eq!(
             p.chain()[0],
             ("example.c".into(), json!({"amount":0.8,"mode":"a"}))
@@ -1525,7 +1545,7 @@ mod tests {
             .unwrap();
         p.pick_candidate(i);
         p.toggle_candidate();
-        p.keep_picker();
+        p.keep_picker(false);
         assert_eq!(
             p.chain().iter().map(|s| s.0.as_str()).collect::<Vec<_>>(),
             ["example.c", "example.a"]
@@ -1541,19 +1561,55 @@ mod tests {
     #[test]
     fn control_n_and_p_follow_filtered_processor_rows() {
         let mut p = catalog();
-        assert!(!p.pipeline_list_shortcut("p"));
+        let viewport = PageViewport::new((1280., 800.), true);
+        assert!(!p.pipeline_list_shortcut("p", viewport));
         p.open_picker();
         for i in [0, 2] { p.starred.insert(p.descriptors[i].id.clone()); }
         p.set_filter(CatalogFilter::Starred);
         p.key(Key::Tab);
         p.text_input("example");
         for (letter, selected) in [("n", 2), ("n", 2), ("p", 0), ("p", 0)] {
-            assert!(p.pipeline_list_shortcut(letter));
+            assert!(p.pipeline_list_shortcut(letter, viewport));
             assert_eq!(p.selected, selected);
         }
         assert_eq!(p.picker.as_ref().unwrap().search, "example");
         assert!(p.picker.as_ref().unwrap().members.is_empty());
     }
+    #[test]
+    fn space_toggles_filtered_checkmark_and_enter_includes_focus() {
+        let mut p = catalog();
+        p.open_picker();
+        p.key(Key::Tab);
+        p.text_input("example.c");
+        let id = p.descriptors[p.selected].id.clone();
+        assert!(p.picker_space(false));
+        assert!(p.picker_space(true));
+        assert_eq!(p.picker.as_ref().unwrap().members, [id.clone()]);
+        p.key(Key::Space);
+        assert!(p.picker.as_ref().unwrap().members.is_empty());
+        p.key(Key::Enter);
+        assert_eq!(p.chain()[0].0, id);
+        p.enabled[0] = false;
+        p.open_picker();
+        p.pick_candidate(0);
+        p.key(Key::Enter);
+        assert!(p.enabled[0]);
+    }
+
+    #[test]
+    fn render_navigation_skips_processors_outside_pipeline() {
+        let mut p = catalog();
+        p.enter();
+        p.added = vec![true, false, true];
+        p.enabled.fill(false);
+        let viewport = PageViewport::new((1280., 800.), true);
+        for (key, expected) in [("n", 2), ("n", 2), ("p", 0), ("p", 0)] {
+            assert!(p.pipeline_list_shortcut(key, viewport));
+            assert_eq!(p.selected, expected);
+        }
+        assert_eq!(p.enabled, [false; 3]);
+    }
+
     #[test]
     fn search_no_results_and_modal_input_never_mutate_the_chain() {
         let mut p = catalog();
@@ -1582,11 +1638,11 @@ mod tests {
         let i = p.fields.iter().position(|f| f.key == "amount").unwrap();
         p.editing = Some((i, "not a number".into()));
         p.toggle_candidate();
-        p.keep_picker();
+        p.keep_picker(false);
         assert!(p.modal_open());
         assert!(p.chain().is_empty());
         p.editing = Some((i, "0.25".into()));
-        p.keep_picker();
+        p.keep_picker(false);
         assert!(!p.modal_open());
         assert_eq!(p.chain()[0].1["amount"], json!(0.25));
     }
@@ -1595,14 +1651,14 @@ mod tests {
         let mut p = catalog();
         p.open_picker();
         p.toggle_candidate();
-        p.keep_picker();
+        p.keep_picker(false);
         p.toggle_enabled(0);
         p.begin_render(0.0, "frame");
         let render = p.rendering;
         p.open_picker();
         p.pick_candidate(1);
         p.toggle_candidate();
-        p.keep_picker();
+        p.keep_picker(false);
         assert_eq!(p.visible().len(), 2);
         p.open_render(render);
         assert_eq!(p.visible().len(), 1);
@@ -1694,7 +1750,7 @@ mod tests {
         p.open_picker();
         p.pick_candidate(0);
         p.toggle_candidate();
-        p.keep_picker();
+        p.keep_picker(false);
         assert_eq!(p.chain()[0].0, "example.a");
         assert_eq!(p.chain().len(), 1);
     }

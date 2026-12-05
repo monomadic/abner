@@ -959,6 +959,14 @@ impl ApplicationHandler for Runner {
                 use text_edit::Edit;
                 let command = self.mods.super_key();
                 let control = self.mods.control_key();
+                if self.mods.is_empty()
+                    && (matches!(&event.logical_key, WinitKey::Named(NamedKey::Space))
+                        || event.logical_key.to_text() == Some(" "))
+                    && self.app.pipeline_checkbox_space(event.repeat)
+                {
+                    if let Some(w) = &self.window { w.request_redraw(); }
+                    return;
+                }
                 if control && !command && !self.mods.alt_key() && !self.mods.shift_key()
                     && let WinitKey::Character(letter) = event.key_without_modifiers()
                     && self.app.pipeline_list_shortcut(&letter)

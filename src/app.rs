@@ -2683,9 +2683,16 @@ impl App {
         if let Some(d) = &mut self.segment_dialog { return d.panel.edit_text(edit); }
         if self.export_page.open { self.export_page.edit_text(edit) } else { self.processors.edit_text(edit) }
     }
+    fn pipeline_key_panel(&mut self) -> &mut crate::processor_gui::Panel {
+        self.segment_dialog.as_mut().map_or(&mut self.processors, |d| &mut d.panel)
+    }
+    pub(crate) fn pipeline_checkbox_space(&mut self, repeat: bool) -> bool {
+        self.pipeline_key_panel().picker_space(repeat)
+    }
     pub(crate) fn pipeline_list_shortcut(&mut self, letter: &str) -> bool {
-        let panel = self.segment_dialog.as_mut().map_or(&mut self.processors, |d| &mut d.panel);
-        panel.pipeline_list_shortcut(letter)
+        let viewport = self.page_viewport();
+        if self.editor.is_some() && self.segment_dialog.is_none() && !self.processors.modal_open() { return false; }
+        self.pipeline_key_panel().pipeline_list_shortcut(letter, viewport)
     }
     pub fn processor_text(&mut self, text: &str) -> bool {
         if let Some(d) = &mut self.segment_dialog { return d.panel.text_input(text); }

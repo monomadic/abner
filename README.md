@@ -388,7 +388,7 @@ the timeline to seek; Space plays/pauses, ← / → step, `[` / `]` change sourc
 `+` duplicates the focused source. The selector above the picture offers Single, Wipe, Blend, Checker,
 Difference and Side by side when a render covers the playhead. Tab swaps the source
 and rendered images at the current zoom. Clicking Single again also flips the image. The canvas toolbar’s **Preview** (P) processes the current frame through the focused processor. The inspector’s Preview uses the selected length of one frame, five frames, one second or five seconds. Resolution and frame rate appear beneath the picture. The footer’s **Render** (R) is reserved for future use.
-In the Render Pipeline picker, Ctrl-N moves down the list and Ctrl-P moves up. Space toggles the focused processor, Enter applies the draft and Esc reverts it.
+Ctrl-N and Ctrl-P move down and up the current pipeline on the Render page and through visible results in the picker. In the picker, Space toggles the focused checkmark. Enter adds and enables the focused processor and applies the draft. Click Apply to keep the checkmarks exactly as set, or press Esc to revert.
 **Render segment** starts at the kept segment’s beginning and stops at its end or
 the preview cache budget. The progress panel reports decoding and processor work.
 
