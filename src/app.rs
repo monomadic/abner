@@ -5484,11 +5484,17 @@ impl App {
                 let button = card.remove_button();
                 let over = contains(button, self.cursor.0, self.cursor.1);
                 let badge = inset_rect(button, 3.);
-                items.push(Item::Rect(RectItem { radius: badge.h / 2., border_w: 1.,
-                    border_color: hex_color(if over { 0xffffff } else { 0x868686 }),
-                    ..RectItem::new(badge, hex_color(if over { 0x343434 } else { 0x181818 })) }));
-                ui_label(items, badge.x + badge.w / 2., badge.y + badge.h / 2., 14.,
-                    hex_color(0xffffff), "×", Align::Center, badge.w);
+                items.push(Item::Rect(RectItem { radius: badge.h / 2.,
+                    ..RectItem::new(badge, [0., 0., 0., if over { 0.88 } else { 0.78 }]) }));
+                let cx = badge.x + badge.w / 2.;
+                let cy = badge.y + badge.h / 2.;
+                let cos = std::f32::consts::FRAC_1_SQRT_2;
+                for sin in [cos, -cos] {
+                    let stroke = figleaf::Shape::rect(figleaf::Rect::new(-5., -0.75, 10., 1.5))
+                        .radius(0.75).fill(hex_color(0xffffff))
+                        .transform(figleaf::Transform::new([[cos, -sin, cx], [sin, cos, cy]]));
+                    items.push(Item::Shape(stroke));
+                }
                 if over {
                     items.push(Item::Text(TextItem { tooltip:true, align:Align::Right, valign:VAlign::Middle,
                         bg:Some(TextBg { radius:5.,pad_x:8.,pad_y:5.,..TextBg::new(hex_color(0x26282b)) }),
