@@ -11286,7 +11286,7 @@ mod tests {
         let open_picture = app.gesture_base(640., 400.);
         assert_eq!((picture.x, picture.y, picture.w, picture.h),
             (open_picture.x, open_picture.y, open_picture.w, open_picture.h));
-        let edit = crate::processor_gui::Panel::heading_edit(app.page_viewport());
+        let edit = app.processors.pipeline_button(app.page_viewport());
         app.mouse_down(edit.x + 2., edit.y + 2.);
         assert!(app.processors.modal_open());
         app.cursor_moved(800., 400.);
