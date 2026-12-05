@@ -5909,13 +5909,21 @@ impl ModeSelector {
                 button.fill(hex_color(if hovered { 0x181818 } else { HEADER_PANEL }))
                     .stroke(1., hex_color(0x161414), StrokeAlign::Inside)
             }));
-            let x = r.x + if selected { 10. } else { 11. };
+            // Figma's intrinsic label widths center each 20-point icon slot and its label together.
+            let label_width = match mode {
+                WorkspacePage::Sources => 54.,
+                WorkspacePage::Timeline => 26.,
+                WorkspacePage::Process => 48.,
+                WorkspacePage::Export => 43.,
+                WorkspacePage::Crop | WorkspacePage::Mask => 0.,
+            };
+            let x = r.x + ((r.w - 20. - 4. - label_width) / 2.).max(0.);
             let cy = r.y + r.h / 2.;
             let vector = match mode {
-                WorkspacePage::Sources => Some((if selected { &*SOURCES } else { &*LIGHT_SOURCES }, Rect::new(x + 3.6821, cy - 7.2898, 12.6359, 14.5796), Transform::IDENTITY)),
+                WorkspacePage::Sources => Some((if selected { &*SOURCES } else { &*LIGHT_SOURCES }, Rect::new(x, cy - 10., 20., 20.), Transform::IDENTITY)),
                 WorkspacePage::Timeline => Some((if selected { &*DARK_EDIT } else { &*EDIT }, Rect::new(0., 0., 10.554, 14.254),
                     Transform::new([[0., -1., x + 17.0], [1., 0., cy - 5.]]))),
-                WorkspacePage::Process => Some((if selected { &*DARK_RENDER } else { &*RENDER }, Rect::new(x, cy - 8., 20., 16.), Transform::IDENTITY)),
+                WorkspacePage::Process => Some((if selected { &*DARK_RENDER } else { &*RENDER }, Rect::new(x, cy - 11., 20., 16.), Transform::IDENTITY)),
                 WorkspacePage::Export => Some((if selected { &*DARK_EXPORT } else { &*EXPORT }, Rect::new(x + 5., cy - 7., 10.322, 13.08), Transform::IDENTITY)),
                 _ => None,
             };
@@ -5923,10 +5931,14 @@ impl ModeSelector {
                 items.push(Item::Shape(Shape::rect(rect).transform(transform)
                     .paint(Paint::Image(ImagePaint::new(image.clone())))));
             }
-            let label_x = x + if matches!(mode, WorkspacePage::Crop | WorkspacePage::Mask) { 0. } else { 24. };
-            let label = Rect::new(label_x, r.y, r.x + r.w - label_x - 2., r.h);
+            let (label, align) = if vector.is_some() {
+                let left = x + 24.;
+                (Rect::new(left, r.y, (r.x + r.w - left).max(0.), r.h), Align::Start)
+            } else {
+                (bounds, Align::Center)
+            };
             items.push(Item::Label(Text::new(control.label, label).font(6).size(14., 16.)
-                .letter_spacing(0.5).align(Align::Start, Align::Center).color(ink).clip(label)));
+                .letter_spacing(0.5).align(align, Align::Center).color(ink).clip(label)));
             if mode == WorkspacePage::Process && let Some((offset, width)) = preview {
                 let track = r.w - 12.;
                 items.push(Item::Shape(Shape::rect(Rect::new(r.x + 6. + track * offset,
