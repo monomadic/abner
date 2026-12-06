@@ -4,6 +4,41 @@ use super::*;
 use figleaf::{Shadow, StrokeAlign, Text, paint::Align as Place, text::TextTruncation};
 
 const CATALOG_PITCH: f32 = 30.0;
+const SECTION_HEADER: f32 = 23.;
+const SECTION_PAD: f32 = 5.;
+const MONO_BOLD_FONT: usize = 7;
+
+struct CatalogRows {
+    visible: Vec<usize>,
+    favorites: usize,
+}
+
+impl CatalogRows {
+    fn sections(&self) -> impl Iterator<Item = (&'static str, usize, f32)> {
+        let remaining = self.visible.len() - self.favorites;
+        let second_top = if self.favorites == 0 { 0. } else {
+            SECTION_HEADER + 2. * SECTION_PAD + self.favorites as f32 * CATALOG_PITCH
+        };
+        [("Favorites", self.favorites, 0.), ("All", remaining, second_top)]
+            .into_iter().filter(|&(_, count, _)| count > 0)
+    }
+
+    fn row_top(&self, n: usize) -> f32 {
+        let second = self.favorites > 0 && n >= self.favorites;
+        SECTION_HEADER + SECTION_PAD + n as f32 * CATALOG_PITCH
+            + if second { SECTION_HEADER + 2. * SECTION_PAD } else { 0. }
+    }
+
+    fn height(&self) -> f32 {
+        self.sections().map(|(_, count, _)| SECTION_HEADER + 2. * SECTION_PAD
+            + count as f32 * CATALOG_PITCH).sum()
+    }
+
+    fn row(&self, n: usize, area: RectPx) -> RectPx {
+        RectPx { y: area.y + self.row_top(n), h: CATALOG_PITCH, ..area }
+    }
+}
+
 const SEARCH_ICON: usize = 13;
 const ROW_SELECTED: usize = 23;
 const ROW_IDLE: usize = 24;
@@ -406,6 +441,12 @@ impl Panel {
         rows.sort_by_key(|&i| !self.starred.contains(&self.descriptors[i].id));
         rows
     }
+    fn catalog_rows(&self) -> CatalogRows {
+        let visible = self.catalog_visible();
+        let favorites = visible.partition_point(|&i| self.starred.contains(&self.descriptors[i].id));
+        CatalogRows { visible, favorites }
+    }
+
     pub(super) fn search_changed(&mut self) {
         if let Some(p) = &mut self.picker {
             p.list_scroll = 0.0;
@@ -646,7 +687,8 @@ impl Panel {
             Key::Enter => self.keep_picker(self.catalog_visible().contains(&self.selected)),
             Key::Space | Key::Char(' ') => { self.pipeline_space(false); }
             Key::Up | Key::Down => {
-                let rows = self.catalog_visible();
+                let catalog = self.catalog_rows();
+                let rows = &catalog.visible;
                 if !rows.is_empty() {
                     if !self.finish_field_edit() {
                         return true;
@@ -661,7 +703,7 @@ impl Panel {
                     self.pick_candidate(rows[at]);
                     // Conservative visible range works at the minimum window height.
                     self.picker.as_mut().unwrap().list_scroll =
-                        (at.saturating_sub(1)) as f32 * CATALOG_PITCH;
+                        if at == 0 { 0. } else { catalog.row_top(at - 1) };
                 }
             }
             Key::Tab => {
@@ -683,7 +725,7 @@ impl Panel {
         let l = self.picker_layout(vp);
         if hit(l.browser, cursor.0, cursor.1) {
             let max =
-                (self.catalog_visible().len() as f32 * CATALOG_PITCH + 3.0 - l.list_content().h).max(0.0);
+                (self.catalog_rows().height() - l.list_content().h).max(0.0);
             let p = self.picker.as_mut().unwrap();
             p.list_scroll = (p.list_scroll - dy).clamp(0.0, max);
         } else if hit(l.fields, cursor.0, cursor.1) {
@@ -732,8 +774,10 @@ impl Panel {
             return true;
         }
         if hit(l.list_content(), x, y) {
-            for (n, i) in self.catalog_visible().into_iter().enumerate() {
-                let row = self.catalog_row(n, l.list);
+            let catalog = self.catalog_rows();
+            let area = self.catalog_area(l.list);
+            for (n, &i) in catalog.visible.iter().enumerate() {
+                let row = catalog.row(n, area);
                 if hit(row, x, y) {
                     self.pick_candidate(i);
                     if hit(PickerLayout::checkbox(row), x, y) {
@@ -766,13 +810,18 @@ impl Panel {
         }
         self.settings_click(x, y, vp)
     }
+    #[cfg(test)]
     pub(super) fn catalog_row(&self, n: usize, r: RectPx) -> RectPx {
+        self.catalog_rows().row(n, self.catalog_area(r))
+    }
+
+    fn catalog_area(&self, r: RectPx) -> RectPx {
         RectPx {
             x: r.x + 12.0,
-            y: r.y + 17.0 + n as f32 * CATALOG_PITCH
+            y: r.y + 12.0
                 - self.picker.as_ref().map_or(0.0, |p| p.list_scroll),
-            w: r.w - 22.0,
-            h: CATALOG_PITCH,
+            w: r.w - 24.0,
+            h: r.h,
         }
     }
 
@@ -992,9 +1041,18 @@ impl Panel {
             ),
         ));
         items.push(Item::Clip(Some(l.list_content())));
-        let visible = self.catalog_visible();
+        let catalog = self.catalog_rows();
+        let visible = &catalog.visible;
+        let area = self.catalog_area(l.list);
+        for (title, count, top) in catalog.sections() {
+            let header = RectPx { y: area.y + top, h: SECTION_HEADER, ..area };
+            items.push(Item::Label(label(title, header, 9., ink, MONO_BOLD_FONT)
+                .align(Place::Start, Place::End)));
+            items.push(Item::Label(label(count.to_string(), header, 9., ink, MONO_BOLD_FONT)
+                .align(Place::End, Place::End)));
+        }
         for (n, &i) in visible.iter().enumerate() {
-            let row = self.catalog_row(n, l.list);
+            let row = catalog.row(n, area);
             if row.y + row.h < l.list.y || row.y > l.list.y + l.list.h {
                 continue;
             }
@@ -1536,6 +1594,40 @@ mod tests {
         }
         assert_eq!(p.build_statuses.len(), 1);
     }
+    #[test]
+    fn catalog_headers_count_matching_rows_and_do_not_take_clicks() {
+        let mut panel = catalog();
+        panel.open_picker();
+        let vp = (1280., 800.);
+        let viewport = PageViewport::new(vp, true);
+        let headers = |p: &Panel| {
+            let mut items = Vec::new();
+            p.draw_picker(&mut items, viewport);
+            items.into_iter().filter_map(|item| match item {
+                Item::Label(t) if t.font == MONO_BOLD_FONT => Some(t.string),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        assert_eq!(headers(&panel), ["All", "3"]);
+        panel.starred.insert(panel.descriptors[2].id.clone());
+        assert_eq!(headers(&panel), ["Favorites", "1", "All", "2"]);
+        let list = panel.picker_layout(vp).list;
+        let first = panel.catalog_row(0, list);
+        let second = panel.catalog_row(1, list);
+        assert_eq!(first.y, list.y + 40.);
+        assert_eq!(second.y - first.y, 63.);
+        panel.picker_click(first.x + 8., first.y + 12., vp);
+        assert_eq!(panel.selected, 2);
+        panel.picker_click(second.x + 8., second.y - 10., vp);
+        assert_eq!(panel.selected, 2);
+        panel.picker_click(second.x + 8., second.y + 12., vp);
+        assert_eq!(panel.selected, 0);
+        panel.set_filter(CatalogFilter::Starred);
+        assert_eq!(headers(&panel), ["Favorites", "1"]);
+        panel.picker.as_mut().unwrap().search = "no match".into();
+        assert!(headers(&panel).is_empty());
+    }
+
     #[test]
     fn pipeline_heading_and_count_align_with_the_panel() {
         let mut p = catalog();
