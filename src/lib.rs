@@ -658,6 +658,7 @@ impl Runner {
             videos.len(),
             if replace { "open and retain sources" } else { "add and select" }
         );
+        self.save_resume();
         self.app.add_videos(videos, replace);
         // The recent entry is what is open NOW — the pair, not the one
         // clip just added to it — so the launch window brings the
@@ -665,6 +666,12 @@ impl Runner {
         recent::record(self.app.videos.iter().map(|v| v.info.path.as_path()));
         self.app.set_recent(recent::load());
         self.sync_videos();
+    }
+
+    fn save_resume(&self) {
+        if let Some((group, state)) = self.app.resume_snapshot() {
+            recent::save_resume(&group, &state);
+        }
     }
 
     fn apply_cmds(&mut self, event_loop: &ActiveEventLoop) {
@@ -715,6 +722,7 @@ impl Runner {
                 Cmd::Reveal(path) => open::reveal(&path),
                 Cmd::CopyFile(path) => open::copy_file(&path),
                 Cmd::CopyPathname(path) => open::copy_pathname(&path),
+                Cmd::SaveResume(group, state) => recent::save_resume(&group, &state),
                 Cmd::Quit => event_loop.exit(),
                 Cmd::ToggleFullscreen => {
                     if let Some(w) = &self.window {
@@ -723,7 +731,9 @@ impl Runner {
                 }
                 Cmd::OpenRecent(n) => {
                     if let Some(paths) = self.app.recent_group(n) {
+                        let resume = recent::load_resume(&paths);
                         self.files_dropped(paths, false);
+                        if let Some(state) = resume { self.app.restore_resume(state); }
                         self.animating = true;
                         if let Some(w) = &self.window {
                             w.request_redraw();
@@ -867,6 +877,10 @@ fn set_window_shadow(w: &Window, on: bool) {
 }
 
 impl ApplicationHandler for Runner {
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.save_resume();
+    }
+
     fn resumed(&mut self, _event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;

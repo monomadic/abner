@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-07 — Resume recent projects
+
+Selecting a recent project on the launch screen restores the focused source, its displayed frame and the workspace page. Playback opens paused.
+
 ## 2026-12-05 — Figleaf workspace header
 
 The workspace header follows the dark Signal instance in Abner Design System v2, with centered workspace buttons, 13-point semibold labels and a charcoal selected button with an orange outline. Each workspace button centers its 20-point icon slot and SF Pro Rounded label together with a one-point gap and four points of trailing padding. Edit opens the timeline and Render opens the processor workspace. Sidebar icons remain visible at both ends of the header. The footer shows the encode status when space permits.
