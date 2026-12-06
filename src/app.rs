@@ -4603,6 +4603,7 @@ impl App {
     fn header_controls(&self) -> Vec<Control> {
         let mut controls = self.mode_selector().controls();
         controls.push(Control::new(self.sidebar_toggle(), "", self.sidebar_visible, Action::ToggleSources));
+        controls.push(Control::new(self.theme_toggle(), "Switch header theme", false, Action::ToggleTheme));
         if self.has_inspector_toggle() {
             controls.push(Control::new(self.inspector_toggle(), "", self.show_inspector, Action::ToggleInspector));
         }
@@ -4822,6 +4823,13 @@ impl App {
             Action::ToggleSources => {
                 self.sidebar_visible = !self.sidebar_visible;
             }
+            Action::ToggleTheme => {
+                use crate::config::HeaderTheme;
+                self.header_theme = match self.header_theme {
+                    HeaderTheme::Dark => HeaderTheme::Light,
+                    HeaderTheme::Light => HeaderTheme::Dark,
+                };
+            }
             Action::ToggleInspector => self.show_inspector = !self.show_inspector,
             Action::ToggleDetail => self.show_detail = !self.show_detail,
             Action::View(_) if self.videos.len() < 2 => {},
@@ -4958,15 +4966,19 @@ impl App {
         }
     }
 
+    fn theme_toggle(&self) -> RectPx {
+        let inspector = self.inspector_toggle();
+        RectPx { x: inspector.x - TAB_GAP - 26., ..inspector }
+    }
+
     /// The four Signal keys and any temporary editor share the available width.
     fn mode_selector(&self) -> ModeSelector {
         let active = self.workspace_mode();
         let count = active.visible_tabs().count() as f32;
         let toggle = self.sidebar_toggle();
         let left = toggle.x + toggle.w + 10.;
-        // The two flexible spaces share the remaining width. The inspector key
-        // and its gap shift the tab group 15 points left of the window center.
-        let center = self.vp.0 / 2. - 15.;
+        // The theme and inspector keys follow the right flexible space.
+        let center = self.vp.0 / 2. - (self.inspector_toggle().w + self.theme_toggle().w + 2. * TAB_GAP) / 2.;
         let available = (2. * (center - left)).max(0.);
         let width = (count * TAB_W + (count - 1.) * TAB_GAP).min(available);
         ModeSelector {
@@ -5095,7 +5107,7 @@ impl App {
         let sources = self.workspace_mode() == WorkspacePage::Sources;
         for control in self.controls() {
             let hovered = contains(control.r, self.cursor.0, self.cursor.1) && self.cursor_inside;
-            if matches!(control.action, Action::Tool(_) | Action::ToggleSources | Action::ToggleInspector | Action::ToggleDetail)
+            if matches!(control.action, Action::Tool(_) | Action::ToggleSources | Action::ToggleTheme | Action::ToggleInspector | Action::ToggleDetail)
                 || control.r.y >= vp.1 - STATUS_H {
                 continue;
             }
@@ -5900,6 +5912,7 @@ struct HeaderStyle {
     export: figleaf::Image,
     sidebar: figleaf::Image,
     inspector: figleaf::Image,
+    theme: figleaf::Image,
 }
 
 impl HeaderStyle {
@@ -5916,6 +5929,7 @@ impl HeaderStyle {
                     render: toolbar_icon_image(include_bytes!(concat!("../assets/header-icons/", $dir, "render.svg"))),
                     export: toolbar_icon_image(include_bytes!(concat!("../assets/header-icons/", $dir, "export.svg"))),
                     sidebar: toolbar_icon_image(include_bytes!(concat!("../assets/header-icons/", $dir, "sidebar.svg"))),
+                    theme: toolbar_icon_image(include_bytes!(concat!("../assets/header-icons/", $dir, "theme.svg"))),
                     inspector: toolbar_icon_image(include_bytes!(concat!("../assets/header-icons/", $dir, "inspector.svg"))),
                 }
             };
@@ -7361,7 +7375,7 @@ impl App {
         items.push(Item::Shape(Shape::rect(Rect::new(0., HEADER_H - 1., self.vp.0, 1.)).fill(mix(style.panel, 0, 0.2))));
         let can_hover = self.cursor_inside;
         self.mode_selector().draw(items, self.cursor, can_hover, self.processors.preview_progress(), style);
-        for (r, image) in [(self.sidebar_toggle(), &style.sidebar), (self.inspector_toggle(), &style.inspector)] {
+        for (r, image) in [(self.sidebar_toggle(), &style.sidebar), (self.theme_toggle(), &style.theme), (self.inspector_toggle(), &style.inspector)] {
             let button = Shape::rect(Rect::new(r.x, r.y, r.w, r.h));
             items.push(Item::Shape(button.paint(figleaf::Paint::Image(figleaf::ImagePaint::new(image.clone())))));
         }
@@ -8694,7 +8708,7 @@ impl DetectionReview {
     }
 }
 #[derive(Clone, Copy)]
-enum Action { OpenPipeline, LaunchEditor(bool), ResetEdit, ApplyEdit, CancelEdit, DetectRun, DetectDiscard, DetectAccept, DetectOffset(i8), DetectWhere(bool), DetectRange(u8), DetectRetry(u8), LeaveDiscard, LeaveKeep, LeaveApply, Erase(bool), MaskView(u8), BrushPreset(u16), InvertMask, ClearMask, Fullscreen, CopySource, ToggleSources, ToggleInspector, ToggleDetail, Tool(WorkspacePage), View(Mode), Autodetect, DetectionArea, UndoMask, RedoMask, Brush(bool), Save, Export, Param(bool), Cut(CutAction) }
+enum Action { OpenPipeline, LaunchEditor(bool), ResetEdit, ApplyEdit, CancelEdit, DetectRun, DetectDiscard, DetectAccept, DetectOffset(i8), DetectWhere(bool), DetectRange(u8), DetectRetry(u8), LeaveDiscard, LeaveKeep, LeaveApply, Erase(bool), MaskView(u8), BrushPreset(u16), InvertMask, ClearMask, Fullscreen, CopySource, ToggleSources, ToggleTheme, ToggleInspector, ToggleDetail, Tool(WorkspacePage), View(Mode), Autodetect, DetectionArea, UndoMask, RedoMask, Brush(bool), Save, Export, Param(bool), Cut(CutAction) }
 #[derive(Clone, Copy, PartialEq)]
 enum CutAction { TogglePosters, FrameChanges(bool), TimeDisplay(bool),
     // Set in / out: no key or button reaches these while the feature is disabled.
@@ -10657,13 +10671,32 @@ mod tests {
     }
 
     #[test]
+    fn header_theme_key_switches_both_ways() {
+        use crate::config::HeaderTheme;
+        let Some(clip) = test_clip() else { return };
+        let mut app = mk_app(&clip, 2);
+        app.vp = (1440., 800.);
+        let key = app.theme_toggle();
+        assert_eq!(key.x + key.w + TAB_GAP, app.inspector_toggle().x);
+        let (x, y) = (key.x + key.w / 2., key.y + key.h / 2.);
+        assert!(!app.titlebar_background(x, y));
+        assert_eq!(app.header_theme, HeaderTheme::Dark);
+        for theme in [HeaderTheme::Light, HeaderTheme::Dark] {
+            app.mouse_down(x, y);
+            app.mouse_up();
+            assert_eq!(app.header_theme, theme);
+            assert!(app.sidebar_visible);
+        }
+    }
+
+    #[test]
     fn native_titlebar_excludes_controls_content_and_fullscreen() {
         let Some(clip) = test_clip() else { return };
         let mut app = mk_app(&clip, 2);
         app.vp = (1280.0, 800.0);
         // Four permanent tabs; temporary editor tabs share the same header area.
         let tabs = app.header_tabs();
-        assert_eq!((tabs.x, tabs.w, tabs.h), (393., 464., TAB_H));
+        assert_eq!((tabs.x, tabs.w, tabs.h), (378., 464., TAB_H));
         assert!(app.titlebar_background(950.0, 20.0));
         assert!(!app.titlebar_background(50.0, 20.0));
         assert!(!app.titlebar_background(100.0, 20.0));
@@ -10676,7 +10709,7 @@ mod tests {
             assert_eq!(controls.len(), if matches!(mode, WorkspacePage::Crop | WorkspacePage::Mask){5}else{4});
             assert_eq!(controls.iter().filter(|c| c.selected).count(), 1);
             let during = app.header_tabs();
-            assert_eq!((during.x + during.w / 2., during.y, during.h), (app.vp.0 / 2. - 15., tabs.y, tabs.h));
+            assert_eq!((during.x + during.w / 2., during.y, during.h), (app.vp.0 / 2. - 30., tabs.y, tabs.h));
             assert_eq!(during.w, controls.len() as f32 * TAB_W + (controls.len() - 1) as f32 * TAB_GAP);
             for control in &controls {
                 assert!(!app.titlebar_background(control.r.x + control.r.w/2.,control.r.y + control.r.h/2.));
