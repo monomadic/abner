@@ -1680,12 +1680,6 @@ impl Panel {
         let registry = shared;
         let worker = (preview && !descriptors.is_empty()).then(|| Worker::new(registry.clone()));
         let mut s = Self::default();
-        if let Some(root) = &preset_dir {
-            s.starred = descriptors.iter()
-                .filter(|d| crate::processor_presets::is_starred(root, &d.id))
-                .map(|d| d.id.clone())
-                .collect();
-        }
         s.preset_dir = preset_dir;
         s.user_presets = user_presets;
         s.declarations = declarations;
@@ -4244,11 +4238,6 @@ impl Panel {
         rail_section(viewport, HEADER_H + SOURCE_SUMMARY_H + RAIL_PAD_Y, 24.)
     }
 
-    pub(crate) fn heading_edit(viewport: PageViewport) -> RectPx {
-        RectPx { x: viewport.panel_x + viewport.panel_width - RAIL_PAD_X - 32.,
-            y: HEADER_H + SOURCE_SUMMARY_H + RAIL_PAD_Y, w: 32., h: 24. }
-    }
-
     fn pipeline_heading(&self, viewport: PageViewport) -> (usize, Option<RectPx>) {
         let top = HEADER_H + SOURCE_SUMMARY_H;
         let pane = RectPx { x: viewport.panel_x, y: top, w: viewport.panel_width,
@@ -4312,13 +4301,11 @@ impl Panel {
         self.draw_chain_heading(items, viewport);
         let list = self.list(viewport);
         let visible = self.visible();
-        if !visible.is_empty() {
-            let top = self.group_top(vp);
-            let rows = pipeline_rows_height(visible.len());
-            let h = rows.min(list.h) + 2. * GROUP_PAD;
-            crate::app::draw_sidebar_panel(items, rail_section(viewport, top, h));
-        }
-        self.draw_pipeline_button(items, self.pipeline_button(viewport), "Edit Pipeline");
+        let button = self.pipeline_button(viewport);
+        let top = self.group_top(vp);
+        let height = button.y + button.h + GROUP_PAD - top;
+        crate::app::draw_sidebar_panel(items, rail_section(viewport, top, height));
+        self.draw_pipeline_button(items, button, "Edit Pipeline");
         items.push(Item::Clip(Some(list)));
         let now = Instant::now();
         for &i in &visible {
@@ -6026,7 +6013,7 @@ mod tests {
         assert_eq!(p.selected, 2);
         let (all, ..)=p.picker_chips(vp)[0];
         p.click(all.x+5.0,all.y+5.0,viewport);
-        assert_eq!(p.catalog_visible(), [0,1,2]);
+        assert_eq!(p.catalog_visible(), [1,0,2]);
         p.cancel_picker();
         assert_eq!(p.selected,0);
     }

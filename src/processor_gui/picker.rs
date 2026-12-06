@@ -10,6 +10,7 @@ const ROW_IDLE: usize = 24;
 const CHECKED: usize = 25;
 const CHECKED_IDLE: usize = 28;
 const STAR: usize = 26;
+const FAVORITE_STAR: usize = 29;
 const STAR_FILL: usize = 27;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,6 +251,12 @@ impl Panel {
         if self.picker.is_some() {
             return;
         }
+        if let Some(root) = &self.preset_dir {
+            self.starred = self.descriptors.iter()
+                .filter(|d| crate::processor_presets::is_starred(root, &d.id))
+                .map(|d| d.id.clone())
+                .collect();
+        }
         self.dropdown = None;
         self.picker_applied = false;
         self.card_drag = None;
@@ -272,9 +279,10 @@ impl Panel {
         });
         self.text_cursor = Default::default();
         self.open = true;
-        if let Some(i) = (0..self.descriptors.len())
+        let catalog = self.catalog_visible();
+        if let Some(i) = catalog.iter().copied()
             .find(|i| !self.added[*i])
-            .or_else(|| (!self.descriptors.is_empty()).then_some(0))
+            .or_else(|| catalog.first().copied())
         {
             self.pick_candidate(i);
         }
@@ -392,7 +400,11 @@ impl Panel {
         }
     }
     pub(super) fn catalog_visible(&self) -> Vec<usize> {
-        self.catalog_search_results().filter(|&i| self.matches_filter(i, &self.filter)).collect()
+        let mut rows: Vec<_> = self.catalog_search_results()
+            .filter(|&i| self.matches_filter(i, &self.filter))
+            .collect();
+        rows.sort_by_key(|&i| !self.starred.contains(&self.descriptors[i].id));
+        rows
     }
     pub(super) fn search_changed(&mut self) {
         if let Some(p) = &mut self.picker {
@@ -769,7 +781,7 @@ impl Panel {
         let width = (viewport.panel_width - 44.).min(174.);
         let y = if self.added.iter().any(|v| *v) {
             let list = self.list(viewport);
-            list.y + pipeline_rows_height(self.visible().len()).min(list.h) + 2. * GROUP_PAD
+            list.y + pipeline_rows_height(self.visible().len()).min(list.h) + GROUP_PAD
         } else {
             self.group_top(vp) + (self.detail(viewport).0.y - 16. - self.group_top(vp)) * 0.328
         };
@@ -1041,10 +1053,8 @@ impl Panel {
                 h.w - 51.0,
             );
             let star = l.star();
-            if self.starred.contains(&d.id) {
-                items.push(Item::Shape(ui_shape(star, hex_color(0x895900)).radius(4.)));
-            }
-            items.push(Item::FrameIcon { x: star.x + 2., y: star.y + 2., index: STAR });
+            let index = if self.starred.contains(&d.id) { FAVORITE_STAR } else { STAR };
+            items.push(Item::FrameIcon { x: star.x + 2., y: star.y + 2., index });
             let mut x = h.x;
             for category in &self.categories[self.selected] {
                 let name = category.label().to_uppercase();
@@ -1578,19 +1588,21 @@ mod tests {
                     .unwrap();
                 assert!(items.iter().any(|item| matches!(item, Item::Text(t) if t.text == "Edit Pipeline")));
                 let button = p.pipeline_button(viewport);
-                assert!(button.y >= group.y + group.h);
-                assert!(button.y + button.h <= p.detail(viewport).0.y);
+                assert!(button.x >= group.x && button.x + button.w <= group.x + group.w);
+                assert_eq!(button.y + button.h + GROUP_PAD, group.y + group.h);
+                assert!(group.y + group.h <= p.detail(viewport).0.y);
                 assert!(p.click(button.x + 5., button.y + 5., viewport) && p.modal_open());
                 p.cancel_picker();
                 let list = p.list(viewport);
                 let three_rows = 2. * CARD_PITCH + ROW_H;
                 assert!(list.h >= three_rows);
-                assert!(group.h >= three_rows + 2. * GROUP_PAD);
-                if count <= 3 { assert_eq!(group.h, three_rows + 2. * GROUP_PAD); }
+                let row_space = button.y - GROUP_PAD - list.y;
+                assert!(row_space >= three_rows);
+                if count <= 3 { assert_eq!(row_space, three_rows); }
                 for i in p.visible() {
                     let row = p.card(i, viewport);
                     assert!(row.y.max(list.y) >= group.y);
-                    assert!((row.y + row.h).min(list.y + list.h) <= group.y + group.h);
+                    assert!((row.y + row.h).min(list.y + list.h) <= button.y - GROUP_PAD);
                 }
             }
         }
@@ -1862,6 +1874,29 @@ mod tests {
     }
 
     #[test]
+    fn favorite_order_is_shared_across_pickers_and_reopens() {
+        let root = std::env::temp_dir().join(format!("abner-picker-favorites-{}", std::process::id()));
+        let mut panel = catalog();
+        panel.preset_dir = Some(root.clone());
+        panel.open_picker();
+        let vp = (1280., 800.);
+        let star = panel.picker_layout(vp).star();
+        panel.pick_candidate(2);
+        panel.picker_click(star.x + 5., star.y + 5., vp);
+        panel.cancel_picker();
+
+        let mut fresh = catalog();
+        fresh.preset_dir = Some(root.clone());
+        fresh.open_picker();
+        assert_eq!(fresh.catalog_visible(), [2, 0, 1]);
+        assert_eq!(fresh.selected, 2);
+        fresh.picker_click(star.x + 5., star.y + 5., vp);
+        panel.open_picker();
+        assert_eq!(panel.catalog_visible(), [0, 1, 2]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn checked_rows_survive_filtering_and_commit_in_checkbox_order() {
         let mut p = catalog();
         let vp = (1280., 800.);
@@ -1870,6 +1905,7 @@ mod tests {
         let layout = p.picker_layout(vp);
         let star = layout.star();
         p.picker_click(star.x + 5., star.y + 5., vp);
+        assert_eq!(p.catalog_visible(), [2, 0, 1]);
         p.cancel_picker();
         p.open_picker();
         p.set_filter(CatalogFilter::Starred);

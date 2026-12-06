@@ -59,6 +59,51 @@ fn list_path() -> Option<PathBuf> {
 /// Never empty.
 pub type Group = Vec<PathBuf>;
 
+/// Playback state is separate from the recent list so older entries still open normally.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Resume {
+    pub source: PathBuf,
+    pub position: f64,
+    pub page: crate::app::WorkspacePage,
+}
+
+// Independent files let separate Abner windows save different projects concurrently.
+fn resume_path(root: &Path, group: &Group) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let mut paths: Vec<_> = group.iter().collect();
+    paths.sort_unstable();
+    paths.dedup();
+    let mut hash = Sha256::new();
+    for path in paths {
+        let bytes = path.as_os_str().as_encoded_bytes();
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+    let key: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    root.join(format!("{key}.json"))
+}
+
+pub fn load_resume(group: &Group) -> Option<Resume> {
+    let root = list_path()?.with_file_name("resume");
+    serde_json::from_slice(&std::fs::read(resume_path(&root, group)).ok()?).ok()
+}
+
+pub fn save_resume(group: &Group, state: &Resume) {
+    let Some(file) = list_path() else { return };
+    let root = file.with_file_name("resume");
+    if let Err(error) = write_resume(&root, group, state) {
+        log::warn!("Could not save recent project position: {error}");
+    }
+}
+
+fn write_resume(root: &Path, group: &Group, state: &Resume) -> std::io::Result<()> {
+    let file = resume_path(root, group);
+    std::fs::create_dir_all(root)?;
+    let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_vec(state)?)?;
+    std::fs::rename(tmp, file)
+}
+
 /// The recent groups, most recent first, with every path that is no
 /// longer a file dropped (`prune`), so the launch window never shows a
 /// tile for a clip that has gone. A missing or unreadable list is an
@@ -274,6 +319,21 @@ pub fn fmt_duration(secs: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recent_resume_round_trips_by_project() {
+        let root = std::env::temp_dir().join(format!("abner-resume-test-{}", std::process::id()));
+        let a = PathBuf::from("/a.mp4");
+        let b = PathBuf::from("/b.mp4");
+        let group = vec![a.clone(), b.clone()];
+        let state = Resume { source: b.clone(), position: 1.234567, page: crate::app::WorkspacePage::Process };
+        write_resume(&root, &group, &state).unwrap();
+        let reversed = vec![b, a.clone()];
+        let stored: Resume = serde_json::from_slice(&std::fs::read(resume_path(&root, &reversed)).unwrap()).unwrap();
+        assert_eq!((stored.source, stored.position, stored.page), (state.source, state.position, state.page));
+        assert!(!resume_path(&root, &vec![a]).exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn changes_preserve_changed_pixels_and_white_out_small_differences() {
         let previous=[20,30,40,255,100,110,120,255];

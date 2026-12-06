@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-07 — Resume recent projects
+
+Selecting a recent project on the launch screen restores the focused source, its displayed frame and the workspace page. Playback opens paused.
+
 ## 2026-12-05 — Fullscreen pipeline sidebar
 
 On Process and when viewing an export render, moving within four points of the fullscreen video's left edge slides the pipeline or export sidebar over the picture. It retreats when the pointer moves more than 32 points past the panel. The right edge uses the same gesture for the Process settings inspector when a pipeline contains a processor, including during preview renders. Both panels preserve the fullscreen video framing and their workspace visibility settings.

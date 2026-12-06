@@ -109,6 +109,7 @@ pub enum Cmd {
     /// Open the launch window's nth recent tile (a click or ⌘1–4). The
     /// runner loads it through the drop path, so it is recorded again.
     OpenRecent(usize),
+    SaveResume(recent::Group, recent::Resume),
     OpenFiles,
     OpenCopiedSource(std::path::PathBuf),
     OpenExportAsSource(std::path::PathBuf),
@@ -1859,6 +1860,33 @@ impl App {
         Some(self.recent.tiles[i].live_paths())
     }
 
+    pub(crate) fn resume_snapshot(&self) -> Option<(recent::Group, recent::Resume)> {
+        let active = self.videos.get(self.active)?;
+        let group = self.videos.iter().map(|v| std::path::absolute(&v.info.path))
+            .collect::<std::io::Result<Vec<_>>>().ok()?;
+        let state = recent::Resume {
+            source: group[self.active].clone(),
+            position: if active.delivered { active.shown_pts } else { self.t },
+            page: self.workspace_mode(),
+        };
+        Some((group, state))
+    }
+
+    pub(crate) fn restore_resume(&mut self, state: recent::Resume) {
+        let Some(index) = self.videos.iter().position(|v|
+            std::path::absolute(&v.info.path).is_ok_and(|p| p == state.source)) else { return };
+        self.select(index);
+        self.select_workspace_mode(state.page);
+        self.playing = false;
+        let info = &self.videos[index].info;
+        let target = if info.duration > 0. && state.position >= info.duration {
+            (info.duration - 1. / info.fps.max(1.)).max(0.)
+        } else {
+            state.position.max(0.)
+        };
+        self.seek_all(target, true);
+    }
+
     fn open_recent(&mut self, n: usize) {
         if n < self.recent.shown().len() {
             self.cmds.push(Cmd::OpenRecent(n));
@@ -2059,6 +2087,9 @@ impl App {
     /// rather than showing its neighbour's last frame. Closing the last
     /// clip returns to the launch window.
     fn close_active(&mut self) {
+        if let Some((group, state)) = self.resume_snapshot() {
+            self.cmds.push(Cmd::SaveResume(group, state));
+        }
         self.finish_editor(false);
         if self.videos.is_empty() {
             return;
@@ -6011,7 +6042,7 @@ struct CutLanes {
 }
 
 /// Discriminants match the native View menu tags.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(usize)]
 pub(crate) enum WorkspacePage { Sources = 0, Mask = 1, Crop = 2, Timeline = 3, Process = 4, Export = 5 }
 
@@ -11873,6 +11904,40 @@ mod tests {
         let mut cfg = crate::config::Config::default();
         cfg.playback.start_paused = false;
         App::new((0..n).map(|_| mk_video(clip)).collect(), &cfg)
+    }
+
+    #[test]
+    fn recent_resume_restores_the_displayed_frame_source_and_page() {
+        let Some(clip) = test_clip() else { return };
+        let mut first = mk_app(&clip, 2);
+        // Distinguish the two source slots while using the same synthetic media.
+        first.videos[0].info.path = clip.with_file_name("other.mp4");
+        first.select(1);
+        first.select_workspace_mode(WorkspacePage::Timeline);
+        first.playing = false;
+        first.seek_all(46. / 30., true);
+        assert!(tick_until(&mut first, Duration::from_secs(5), |a| a.videos[1].delivered));
+        let shown = first.videos[1].shown_pts;
+        assert!((shown - 46. / 30.).abs() < 1e-6);
+        first.t += 0.012;
+        first.close_active();
+        let state = first.take_cmds().into_iter().find_map(|cmd| match cmd {
+            Cmd::SaveResume(_, state) => Some(state),
+            _ => None,
+        }).unwrap();
+        assert_eq!(state.position, shown);
+        assert_eq!(state.page, WorkspacePage::Timeline);
+
+        for page in WorkspacePage::ORDER {
+            let mut reopened = mk_app(&clip, 2);
+            reopened.videos[0].info.path = first.videos[0].info.path.clone();
+            reopened.restore_resume(recent::Resume { page, ..state.clone() });
+            assert_eq!(reopened.active, 1);
+            assert_eq!(reopened.workspace_mode(), page);
+            assert!(!reopened.playing);
+            assert!(tick_until(&mut reopened, Duration::from_secs(5), |a| a.videos[1].shown_pts == shown),
+                "failed to land on the saved frame on {page:?}");
+        }
     }
 
     /// Opening files never starts playback: the clip shows its first frame
