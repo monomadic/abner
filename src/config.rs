@@ -30,9 +30,17 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Window {
+    pub header_theme: HeaderTheme,
     pub reuse_window: bool,
     pub width: f64,
     pub height: f64,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum HeaderTheme {
+    Dark,
+    Light,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -243,6 +251,10 @@ mod tests {
         assert_eq!((c.window.width, c.window.height), (1280.0, 800.0));
         assert!(c.playback.start_paused);
         assert!(!c.window.reuse_window);
+        assert_eq!(c.window.header_theme, HeaderTheme::Dark);
+        let light = Config::from_overlay_str(r#"[window]
+header_theme = "light""#).unwrap();
+        assert_eq!(light.window.header_theme, HeaderTheme::Light);
         assert!(Config::from_overlay_str("[window]\nreuse_window = true\n").unwrap().window.reuse_window);
         assert_eq!((c.keys.next_source, c.keys.fullscreen_video), (Key::Tab, Key::Enter));
         assert_eq!(c.keys.quit, Key::Cmd('q'));
