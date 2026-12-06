@@ -5096,17 +5096,15 @@ impl App {
         self.select_workspace_mode(order[next]);
     }
 
-    /// The eight-point inset, native traffic lights and first ten-point gap.
+    /// The native traffic-light slot and its four-point gap disappear in fullscreen.
     fn header_left(&self) -> f32 {
-        if self.fullscreen { 8.0 } else { 80.0 }
+        if self.fullscreen { 8.0 } else { 74.0 }
     }
 
     fn sidebar_toggle(&self) -> RectPx {
-        RectPx { x: self.header_left(), y: 8., w: 28., h: 28. }
+        RectPx { x: self.header_left(), y: 5.5, w: 28., h: 28. }
     }
 
-    /// The right toggle (12:5 puts it 43px in from the edge); timeline only,
-    /// and only when the window is wide enough to carry the inspector.
     /// The pages with a right column to fold: the Timeline's inspector and
     /// the Process page's processor settings. One choice, kept across tabs.
     fn has_inspector_toggle(&self) -> bool {
@@ -5114,10 +5112,10 @@ impl App {
     }
     fn inspector_toggle(&self) -> RectPx {
         RectPx {
-            x: self.vp.0 - 36.,
-            y: 8.0,
-            w: 28.,
-            h: 28.0,
+            x: self.vp.0 - 34.,
+            y: 7.,
+            w: 26.,
+            h: 25.,
         }
     }
 
@@ -5127,12 +5125,14 @@ impl App {
         let count = active.visible_tabs().count() as f32;
         let toggle = self.sidebar_toggle();
         let left = toggle.x + toggle.w + 10.;
-        // Balance the native traffic-light inset on both sides of the navigation.
-        let available = (self.vp.0 - 2. * left).max(0.);
+        // The two flexible spaces share the remaining width. The inspector key
+        // and its gap shift the tab group 15 points left of the window center.
+        let center = self.vp.0 / 2. - 15.;
+        let available = (2. * (center - left)).max(0.);
         let width = (count * TAB_W + (count - 1.) * TAB_GAP).min(available);
         ModeSelector {
             rect: RectPx {
-                x: (self.vp.0 - width) / 2.,
+                x: center - width / 2.,
                 y: (HEADER_H - 1. - TAB_H) / 2.,
                 w: width,
                 h: TAB_H,
@@ -6106,29 +6106,30 @@ impl ModeSelector {
             let hovered = inside && contains(r, cursor.0, cursor.1);
             let bounds = Rect::new(r.x, r.y, r.w, r.h);
             let selected = control.selected;
-            let ink = hex_color(0xf4f3ed);
-            let button = Shape::rect(bounds).radius(6.);
+            let ink = hex_color(0x222422);
+            let inset = if selected { 2. } else if mode == WorkspacePage::Timeline { 1. } else { 0. };
+            let button = Shape::rect(Rect::new(r.x, r.y + inset, r.w, r.h - 2. * inset)).radius(6.);
             items.push(Item::Shape(if selected {
-                button.fill(hex_color(0x373736)).stroke(2., hex_color(0xff8800), StrokeAlign::Outside)
+                button.fill(hex_color(0xcdccc7)).stroke(2., hex_color(0xff8800), StrokeAlign::Outside)
                     .shadow(figleaf::Shadow::inner([0., 0., 0., 0.51], [3., 3.], 2.))
             } else {
-                button.fill(hex_color(if hovered { 0x181818 } else { HEADER_PANEL }))
-                    .stroke(1., hex_color(0x161414), StrokeAlign::Inside)
+                button.fill(hex_color(if hovered { 0xe8e7e1 } else { HEADER_PANEL }))
+                    .stroke(1., mix(HEADER_PANEL, 0x5f5957, 0.23), StrokeAlign::Inside)
             }));
-            // Figma's 13-point label widths, paired with the corresponding 20-point SVG slots.
+            // All four icons precede the same 51-point label slot.
             let content = match mode {
-                WorkspacePage::Sources => Some((&*SOURCES, 51.)),
-                WorkspacePage::Timeline => Some((&*EDIT, 24.)),
-                WorkspacePage::Process => Some((&*RENDER, 44.)),
-                WorkspacePage::Export => Some((&*EXPORT, 41.)),
+                WorkspacePage::Sources => Some(&*SOURCES),
+                WorkspacePage::Timeline => Some(&*EDIT),
+                WorkspacePage::Process => Some(&*RENDER),
+                WorkspacePage::Export => Some(&*EXPORT),
                 WorkspacePage::Crop | WorkspacePage::Mask => None,
             };
-            let (label, align) = if let Some((image, label_width)) = content {
-                let group_width = 20. + 1. + label_width;
+            let (label, align) = if let Some(image) = content {
+                let group_width = 20. + 3. + 51.;
                 let x = r.x + ((r.w - 4. - group_width) / 2.).max(0.);
                 let slot = Rect::new(x, r.y + (r.h - 20.) / 2., 20., 20.);
                 items.push(Item::Shape(Shape::rect(slot).paint(Paint::Image(ImagePaint::new(image.clone())))));
-                let left = x + 21.;
+                let left = x + 23.;
                 (Rect::new(left, r.y, (r.x + r.w - left).max(0.), r.h), Align::Start)
             } else {
                 (bounds, Align::Center)
@@ -7490,13 +7491,16 @@ impl App {
     fn build_header(&self, items: &mut Vec<Item>) {
         use figleaf::{Rect, Shape};
         items.push(Item::Shape(Shape::rect(Rect::new(0., 0., self.vp.0, HEADER_H)).fill(hex_color(HEADER_PANEL))));
+        items.push(Item::Shape(Shape::rect(Rect::new(0., HEADER_H - 1., self.vp.0, 1.)).fill(mix(HEADER_PANEL, 0, 0.2))));
         let can_hover = self.cursor_inside && !self.dropdown_open();
         self.mode_selector().draw(items, self.cursor, can_hover, self.processors.preview_progress());
         static SIDEBAR: std::sync::LazyLock<figleaf::Image> = std::sync::LazyLock::new(||
             crate::render::toolbar_icon_image(include_bytes!("../assets/header-icons/sidebar.svg")));
-        for r in [self.sidebar_toggle(), self.inspector_toggle()] {
+        static INSPECTOR: std::sync::LazyLock<figleaf::Image> = std::sync::LazyLock::new(||
+            crate::render::toolbar_icon_image(include_bytes!("../assets/header-icons/inspector.svg")));
+        for (r, image) in [(self.sidebar_toggle(), &*SIDEBAR), (self.inspector_toggle(), &*INSPECTOR)] {
             let button = Shape::rect(Rect::new(r.x, r.y, r.w, r.h));
-            items.push(Item::Shape(button.paint(figleaf::Paint::Image(figleaf::ImagePaint::new(SIDEBAR.clone())))));
+            items.push(Item::Shape(button.paint(figleaf::Paint::Image(figleaf::ImagePaint::new(image.clone())))));
         }
     }
 
@@ -8654,10 +8658,10 @@ const CUT_CUE: u32 = 0xc1a9ee;
 /// A chapter flag already passed; the snap lamp.
 const CUT_FLAG_PAST: u32 = 0x393a3a;
 const CUT_LAMP: u32 = 0x20c45f;
-/// Signal header and tool keys (Figma 93:7598).
-const HEADER_PANEL: u32 = 0x000000;
+/// Mode and session header (Figma 77:778).
+const HEADER_PANEL: u32 = 0xf4f3ed;
 const TAB_W: f32 = 113.;
-const TAB_H: f32 = 32.;
+const TAB_H: f32 = 30.;
 const TAB_GAP: f32 = 4.;
 
 #[derive(Clone, Copy)]
@@ -9107,8 +9111,8 @@ fn draw_sidebar_toggle(items: &mut Vec<Item>, r: RectPx, right: bool, shown: boo
         items.push(Item::Rect(RectItem::new(RectPx { x: dots, y: f.y + 4.0 + k as f32 * 3.0, w: 1.5, h: 1.5 }, ink)));
     }
 }
-/// Timeline Edit / Header (12:5): 44px shell with a blue selected tab.
-const CUT_HEADER_H: f32 = 45.0;
+/// Shared workspace header, including its one-point bottom border.
+const CUT_HEADER_H: f32 = 40.0;
 pub(crate) const CUT_HEADER_BLUE: u32 = 0x0074e1;
 pub(crate) const HEADER_H: f32 = CUT_HEADER_H;
 /// Sources sidebar (278:584): 157px cards on a 12px gap, a 100px preview.
@@ -10830,7 +10834,7 @@ mod tests {
         app.vp = (1280.0, 800.0);
         // Four permanent tabs; temporary editor tabs share the same header area.
         let tabs = app.header_tabs();
-        assert_eq!((tabs.x, tabs.w, tabs.h), (408., 464., TAB_H));
+        assert_eq!((tabs.x, tabs.w, tabs.h), (393., 464., TAB_H));
         assert!(app.titlebar_background(950.0, 20.0));
         assert!(!app.titlebar_background(50.0, 20.0));
         assert!(!app.titlebar_background(100.0, 20.0));
@@ -10843,7 +10847,7 @@ mod tests {
             assert_eq!(controls.len(), if matches!(mode, WorkspacePage::Crop | WorkspacePage::Mask){5}else{4});
             assert_eq!(controls.iter().filter(|c| c.selected).count(), 1);
             let during = app.header_tabs();
-            assert_eq!((during.x + during.w / 2., during.y, during.h), (app.vp.0 / 2., tabs.y, tabs.h));
+            assert_eq!((during.x + during.w / 2., during.y, during.h), (app.vp.0 / 2. - 15., tabs.y, tabs.h));
             assert_eq!(during.w, controls.len() as f32 * TAB_W + (controls.len() - 1) as f32 * TAB_GAP);
             for control in &controls {
                 assert!(!app.titlebar_background(control.r.x + control.r.w/2.,control.r.y + control.r.h/2.));
@@ -10960,7 +10964,7 @@ mod tests {
         assert_eq!(app.workspace().rail, SOURCES_DEFAULT_W);
         assert!(app.controls().iter().any(|c| matches!(c.action, Action::ToggleSources) && c.selected));
         let r = app.sidebar_toggle();
-        assert_eq!((r.x, r.y, r.w, r.h), (80., 8., 28., 28.));
+        assert_eq!((r.x, r.y, r.w, r.h), (74., 5.5, 28., 28.));
         assert!(tabs.x >= r.x + r.w + TAB_GAP);
         app.mouse_down(r.x + 16.0, r.y + 14.0);
         app.mouse_up();
