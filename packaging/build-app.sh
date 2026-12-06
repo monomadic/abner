@@ -96,6 +96,18 @@ BUILD="$(date -u +%Y%m%d.%H%M%S)"
 # one, never the short string.
 DISPLAY_VERSION="$VERSION-$GIT_HASH"
 
+# Local plugin build hooks can export native runtime paths during the build
+# phase and stage their libraries/resources before dependency rewriting.
+plugin_bundle_hooks() {
+  local phase="$1" hook
+  [ "$WITH_PLUGINS" = 1 ] || return 0
+  for hook in "$ROOT"/plugins/*/abner-bundle.sh; do
+    [ -f "$hook" ] || continue
+    source "$hook" "$phase" "${hook%/*}" "${CONTENTS:-}"
+  done
+}
+
+plugin_bundle_hooks build
 if [ "$WITH_PLUGINS" = 1 ]; then
   # The composed launcher (tools/build-with-plugins) registers whatever crates
   # sit in plugins/ and lands in the same target dir under its own name; the
@@ -231,6 +243,7 @@ bundle_deps_of() {
   done < <(otool -L "$target" | tail -n +2 | awk '{print $1}')
 }
 
+plugin_bundle_hooks stage
 bundle_deps_of "$MACOS/$BIN_NAME-bin"
 install_name_tool -add_rpath "@executable_path/../Frameworks" "$MACOS/$BIN_NAME-bin"
 
