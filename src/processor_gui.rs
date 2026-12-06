@@ -1676,12 +1676,6 @@ impl Panel {
         let registry = shared;
         let worker = (preview && !descriptors.is_empty()).then(|| Worker::new(registry.clone()));
         let mut s = Self::default();
-        if let Some(root) = &preset_dir {
-            s.starred = descriptors.iter()
-                .filter(|d| crate::processor_presets::is_starred(root, &d.id))
-                .map(|d| d.id.clone())
-                .collect();
-        }
         s.preset_dir = preset_dir;
         s.user_presets = user_presets;
         s.declarations = declarations;
@@ -5998,7 +5992,7 @@ mod tests {
         assert_eq!(p.selected, 2);
         let (all, ..)=p.picker_chips(vp)[0];
         p.click(all.x+5.0,all.y+5.0,viewport);
-        assert_eq!(p.catalog_visible(), [0,1,2]);
+        assert_eq!(p.catalog_visible(), [1,0,2]);
         p.cancel_picker();
         assert_eq!(p.selected,0);
     }
