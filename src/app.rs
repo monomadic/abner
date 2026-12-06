@@ -410,6 +410,7 @@ pub struct App {
     /// Loaded clips open paused on their first frame (config
     /// `playback.start_paused`) — at startup AND on every later drop/open.
     start_paused: bool,
+    header_theme: crate::config::HeaderTheme,
     show_ui: bool,
     /// The Sources sidebar (Figma Abner / Toolbar / Sidebar toggle): the
     /// Finder-style button in the header hides the rail in every mode that
@@ -876,6 +877,7 @@ impl App {
             preview_bytes: cfg.preview_cache_bytes(),
             keys: cfg.keys.clone(),
             start_paused: cfg.playback.start_paused,
+            header_theme: cfg.window.header_theme,
             show_ui: true,
             sidebar_visible: true,
             rail_slide: 1.0,
@@ -5887,6 +5889,43 @@ impl WorkspacePage {
     }
 }
 
+struct HeaderStyle {
+    panel: u32,
+    ink: u32,
+    selected: u32,
+    hover: u32,
+    sources: figleaf::Image,
+    edit: figleaf::Image,
+    render: figleaf::Image,
+    export: figleaf::Image,
+    sidebar: figleaf::Image,
+    inspector: figleaf::Image,
+}
+
+impl HeaderStyle {
+    fn get(theme: crate::config::HeaderTheme) -> &'static Self {
+        use crate::config::HeaderTheme;
+        use crate::render::toolbar_icon_image;
+        use std::sync::LazyLock;
+        macro_rules! artwork {
+            ($dir:literal, $panel:expr, $ink:expr, $selected:expr, $hover:expr) => {
+                HeaderStyle {
+                    panel: $panel, ink: $ink, selected: $selected, hover: $hover,
+                    sources: toolbar_icon_image(include_bytes!(concat!("../assets/header-icons/", $dir, "sources.svg"))),
+                    edit: toolbar_icon_image(include_bytes!(concat!("../assets/header-icons/", $dir, "edit.svg"))),
+                    render: toolbar_icon_image(include_bytes!(concat!("../assets/header-icons/", $dir, "render.svg"))),
+                    export: toolbar_icon_image(include_bytes!(concat!("../assets/header-icons/", $dir, "export.svg"))),
+                    sidebar: toolbar_icon_image(include_bytes!(concat!("../assets/header-icons/", $dir, "sidebar.svg"))),
+                    inspector: toolbar_icon_image(include_bytes!(concat!("../assets/header-icons/", $dir, "inspector.svg"))),
+                }
+            };
+        }
+        static DARK: LazyLock<HeaderStyle> = LazyLock::new(|| artwork!("dark/", 0x000000, 0xf4f3ed, 0x373736, 0x181818));
+        static LIGHT: LazyLock<HeaderStyle> = LazyLock::new(|| artwork!("", 0xf4f3ed, 0x222422, 0xcdccc7, 0xe8e7e1));
+        match theme { HeaderTheme::Dark => &DARK, HeaderTheme::Light => &LIGHT }
+    }
+}
+
 struct ModeSelector {
     rect: RectPx,
     active: WorkspacePage,
@@ -5913,14 +5952,8 @@ impl ModeSelector {
         .collect()
     }
 
-    fn draw(&self, items: &mut Vec<Item>, cursor: (f32, f32), inside: bool, preview: Option<(f32, f32)>) {
+    fn draw(&self, items: &mut Vec<Item>, cursor: (f32, f32), inside: bool, preview: Option<(f32, f32)>, style: &HeaderStyle) {
         use figleaf::{ImagePaint, Paint, Rect, Shape, StrokeAlign, Text, paint::Align};
-        use std::sync::LazyLock;
-        use crate::render::toolbar_icon_image;
-        static SOURCES: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/header-icons/sources.svg")));
-        static EDIT: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/header-icons/edit.svg")));
-        static RENDER: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/header-icons/render.svg")));
-        static EXPORT: LazyLock<figleaf::Image> = LazyLock::new(|| toolbar_icon_image(include_bytes!("../assets/header-icons/export.svg")));
 
         for control in self.controls() {
             let Action::Tool(mode) = control.action else { continue };
@@ -5928,22 +5961,22 @@ impl ModeSelector {
             let hovered = inside && contains(r, cursor.0, cursor.1);
             let bounds = Rect::new(r.x, r.y, r.w, r.h);
             let selected = control.selected;
-            let ink = hex_color(0x222422);
+            let ink = hex_color(style.ink);
             let inset = if selected { 2. } else if mode == WorkspacePage::Timeline { 1. } else { 0. };
             let button = Shape::rect(Rect::new(r.x, r.y + inset, r.w, r.h - 2. * inset)).radius(6.);
             items.push(Item::Shape(if selected {
-                button.fill(hex_color(0xcdccc7)).stroke(2., hex_color(0xff8800), StrokeAlign::Outside)
+                button.fill(hex_color(style.selected)).stroke(2., hex_color(0xff8800), StrokeAlign::Outside)
                     .shadow(figleaf::Shadow::inner([0., 0., 0., 0.51], [3., 3.], 2.))
             } else {
-                button.fill(hex_color(if hovered { 0xe8e7e1 } else { HEADER_PANEL }))
-                    .stroke(1., mix(HEADER_PANEL, 0x5f5957, 0.23), StrokeAlign::Inside)
+                button.fill(hex_color(if hovered { style.hover } else { style.panel }))
+                    .stroke(1., mix(style.panel, 0x5f5957, 0.23), StrokeAlign::Inside)
             }));
             // All four icons precede the same 51-point label slot.
             let content = match mode {
-                WorkspacePage::Sources => Some(&*SOURCES),
-                WorkspacePage::Timeline => Some(&*EDIT),
-                WorkspacePage::Process => Some(&*RENDER),
-                WorkspacePage::Export => Some(&*EXPORT),
+                WorkspacePage::Sources => Some(&style.sources),
+                WorkspacePage::Timeline => Some(&style.edit),
+                WorkspacePage::Process => Some(&style.render),
+                WorkspacePage::Export => Some(&style.export),
                 WorkspacePage::Crop | WorkspacePage::Mask => None,
             };
             let (label, align) = if let Some(image) = content {
@@ -7323,15 +7356,12 @@ impl App {
 
     fn build_header(&self, items: &mut Vec<Item>) {
         use figleaf::{Rect, Shape};
-        items.push(Item::Shape(Shape::rect(Rect::new(0., 0., self.vp.0, HEADER_H)).fill(hex_color(HEADER_PANEL))));
-        items.push(Item::Shape(Shape::rect(Rect::new(0., HEADER_H - 1., self.vp.0, 1.)).fill(mix(HEADER_PANEL, 0, 0.2))));
+        let style = HeaderStyle::get(self.header_theme);
+        items.push(Item::Shape(Shape::rect(Rect::new(0., 0., self.vp.0, HEADER_H)).fill(hex_color(style.panel))));
+        items.push(Item::Shape(Shape::rect(Rect::new(0., HEADER_H - 1., self.vp.0, 1.)).fill(mix(style.panel, 0, 0.2))));
         let can_hover = self.cursor_inside;
-        self.mode_selector().draw(items, self.cursor, can_hover, self.processors.preview_progress());
-        static SIDEBAR: std::sync::LazyLock<figleaf::Image> = std::sync::LazyLock::new(||
-            crate::render::toolbar_icon_image(include_bytes!("../assets/header-icons/sidebar.svg")));
-        static INSPECTOR: std::sync::LazyLock<figleaf::Image> = std::sync::LazyLock::new(||
-            crate::render::toolbar_icon_image(include_bytes!("../assets/header-icons/inspector.svg")));
-        for (r, image) in [(self.sidebar_toggle(), &*SIDEBAR), (self.inspector_toggle(), &*INSPECTOR)] {
+        self.mode_selector().draw(items, self.cursor, can_hover, self.processors.preview_progress(), style);
+        for (r, image) in [(self.sidebar_toggle(), &style.sidebar), (self.inspector_toggle(), &style.inspector)] {
             let button = Shape::rect(Rect::new(r.x, r.y, r.w, r.h));
             items.push(Item::Shape(button.paint(figleaf::Paint::Image(figleaf::ImagePaint::new(image.clone())))));
         }
@@ -8492,7 +8522,6 @@ const CUT_CUE: u32 = 0xc1a9ee;
 const CUT_FLAG_PAST: u32 = 0x393a3a;
 const CUT_LAMP: u32 = 0x20c45f;
 /// Mode and session header (Figma 77:778).
-const HEADER_PANEL: u32 = 0xf4f3ed;
 const TAB_W: f32 = 113.;
 const TAB_H: f32 = 30.;
 const TAB_GAP: f32 = 4.;
