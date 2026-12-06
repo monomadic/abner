@@ -672,7 +672,7 @@ impl Panel {
         let width = (viewport.panel_width - 44.).min(174.);
         let y = if self.added.iter().any(|v| *v) {
             let list = self.list(viewport);
-            list.y + pipeline_rows_height(self.visible().len()).min(list.h) + 2. * GROUP_PAD
+            list.y + pipeline_rows_height(self.visible().len()).min(list.h) + GROUP_PAD
         } else {
             self.group_top(vp) + (self.detail(viewport).0.y - 16. - self.group_top(vp)) * 0.328
         };
@@ -1473,19 +1473,21 @@ mod tests {
                     .unwrap();
                 assert!(items.iter().any(|item| matches!(item, Item::Text(t) if t.text == "Edit Pipeline")));
                 let button = p.pipeline_button(viewport);
-                assert!(button.y >= group.y + group.h);
-                assert!(button.y + button.h <= p.detail(viewport).0.y);
+                assert!(button.x >= group.x && button.x + button.w <= group.x + group.w);
+                assert_eq!(button.y + button.h + GROUP_PAD, group.y + group.h);
+                assert!(group.y + group.h <= p.detail(viewport).0.y);
                 assert!(p.click(button.x + 5., button.y + 5., viewport) && p.modal_open());
                 p.cancel_picker();
                 let list = p.list(viewport);
                 let three_rows = 2. * CARD_PITCH + ROW_H;
                 assert!(list.h >= three_rows);
-                assert!(group.h >= three_rows + 2. * GROUP_PAD);
-                if count <= 3 { assert_eq!(group.h, three_rows + 2. * GROUP_PAD); }
+                let row_space = button.y - GROUP_PAD - list.y;
+                assert!(row_space >= three_rows);
+                if count <= 3 { assert_eq!(row_space, three_rows); }
                 for i in p.visible() {
                     let row = p.card(i, viewport);
                     assert!(row.y.max(list.y) >= group.y);
-                    assert!((row.y + row.h).min(list.y + list.h) <= group.y + group.h);
+                    assert!((row.y + row.h).min(list.y + list.h) <= button.y - GROUP_PAD);
                 }
             }
         }

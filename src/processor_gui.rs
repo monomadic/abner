@@ -4290,13 +4290,11 @@ impl Panel {
         self.draw_chain_heading(items, viewport);
         let list = self.list(viewport);
         let visible = self.visible();
-        if !visible.is_empty() {
-            let top = self.group_top(vp);
-            let rows = pipeline_rows_height(visible.len());
-            let h = rows.min(list.h) + 2. * GROUP_PAD;
-            crate::app::draw_sidebar_panel(items, rail_section(viewport, top, h));
-        }
-        self.draw_pipeline_button(items, self.pipeline_button(viewport), "Edit Pipeline");
+        let button = self.pipeline_button(viewport);
+        let top = self.group_top(vp);
+        let height = button.y + button.h + GROUP_PAD - top;
+        crate::app::draw_sidebar_panel(items, rail_section(viewport, top, height));
+        self.draw_pipeline_button(items, button, "Edit Pipeline");
         items.push(Item::Clip(Some(list)));
         let now = Instant::now();
         for &i in &visible {
