@@ -5682,7 +5682,7 @@ impl App {
     }
 
     fn footer_fullscreen(&self) -> RectPx {
-        let previous = (self.cut_mode && !self.export_page.open).then(|| self.cut_footer_render());
+        let previous = (self.workspace_mode() == WorkspacePage::Timeline).then(|| self.cut_footer_render());
         footer_button(self.vp, previous, FOOTER_BUTTON_W)
     }
 
