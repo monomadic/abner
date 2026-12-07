@@ -24,20 +24,31 @@
 // Keep AppKit actions out of the Rust app's mutable event-loop borrow. The
 // callbacks queue a request; Rust applies it on the loop and then supplies
 // the actual state (checkmarks, enabled items) through ab_sync_menus.
-typedef void (*AbViewCallback)(int mode);
-typedef void (*AbMenuCallback)(int action);
+typedef void (*AbViewCallback)(uint64_t owner, int mode);
+typedef void (*AbMenuCallback)(uint64_t owner, int action);
 static AbViewCallback ab_view_cb = NULL;
 static AbMenuCallback ab_menu_cb = NULL;
+static char ab_owner_key;
+static uint64_t ab_menu_owner(void) {
+    return [objc_getAssociatedObject(NSApp.mainWindow, &ab_owner_key) unsignedLongLongValue];
+}
+
+void ab_register_document(void *raw_view, uint64_t owner) {
+    NSWindow *window = ((__bridge NSView *)raw_view).window;
+    objc_setAssociatedObject(window, &ab_owner_key, @(owner), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    window.excludedFromWindowsMenu = NO;
+    [NSApp addWindowsItem:window title:window.title filename:NO];
+}
 @interface AbMenuTarget : NSObject
 - (void)selectMode:(NSMenuItem *)sender;
 - (void)menuAction:(NSMenuItem *)sender;
 @end
 @implementation AbMenuTarget
 - (void)selectMode:(NSMenuItem *)sender {
-    if (ab_view_cb != NULL) ab_view_cb((int)sender.tag);
+    if (ab_view_cb != NULL) ab_view_cb(ab_menu_owner(), (int)sender.tag);
 }
 - (void)menuAction:(NSMenuItem *)sender {
-    if (ab_menu_cb != NULL) ab_menu_cb((int)sender.tag);
+    if (ab_menu_cb != NULL) ab_menu_cb(ab_menu_owner(), (int)sender.tag);
 }
 @end
 
@@ -122,6 +133,13 @@ void ab_sync_menus(int mode, bool has_clips, bool can_export, bool can_undo, boo
         [mask_menu addItem:[NSMenuItem separatorItem]];
         ab_item(mask_menu, @"Autodetect", @selector(menuAction:), @"", 0, AB_MENU_MASK_AUTODETECT, target);
         ab_add_menu(bar, mask_menu, 5);
+        if (NSApp.windowsMenu == nil) {
+            NSMenu *windows = [[NSMenu alloc] initWithTitle:@"Window"];
+            ab_item(windows, @"Minimize", @selector(performMiniaturize:), @"m", cmd, 0, nil);
+            ab_item(windows, @"Bring All to Front", @selector(arrangeInFront:), @"", 0, 0, NSApp);
+            ab_add_menu(bar, windows, 6);
+            NSApp.windowsMenu = windows;
+        }
         mask_heading = mask_menu.supermenu == bar ? [bar itemAtIndex:[bar indexOfItemWithSubmenu:mask_menu]] : nil;
     }
     for (NSMenuItem *item in file.itemArray) {
@@ -181,27 +199,25 @@ void ab_reveal_in_finder(const char *path) {
     [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
 }
 
-// `from_os`: 2 for the initial launch document, 1 for a later Finder open,
-// 0 for the in-app picker (adds sources).
-typedef void (*AbOpenCallback)(const char *path, int from_os);
-
+typedef void (*AbOpenCallback)(uint64_t owner, const char *const *paths, size_t count);
 static AbOpenCallback ab_open_cb = NULL;
-static BOOL ab_finished_launching = NO;
+
+static void ab_deliver_urls(uint64_t owner, NSArray<NSURL *> *urls) {
+    if (!ab_open_cb || !urls.count) return;
+    const char **paths = calloc(urls.count, sizeof(*paths));
+    if (!paths) return;
+    size_t count = 0;
+    for (NSURL *url in urls) {
+        if (url.isFileURL && url.fileSystemRepresentation) paths[count++] = url.fileSystemRepresentation;
+    }
+    ab_open_cb(owner, paths, count);
+    free(paths);
+}
 
 static void ab_application_open_urls(id self, SEL _cmd, NSApplication *application,
                                      NSArray<NSURL *> *urls) {
-    (void)self;
-    (void)_cmd;
-    (void)application;
-    for (NSURL *url in urls) {
-        if (![url isFileURL]) {
-            continue;
-        }
-        const char *path = url.fileSystemRepresentation;
-        if (path != NULL && ab_open_cb != NULL) {
-            ab_open_cb(path, ab_finished_launching ? 1 : 2);
-        }
-    }
+    (void)self; (void)_cmd; (void)application;
+    ab_deliver_urls(0, urls);
 }
 
 // Main thread only, after winit's EventLoop::new (which creates the app and
@@ -211,11 +227,6 @@ static void ab_application_open_urls(id self, SEL _cmd, NSApplication *applicati
 // own — our callback will never fire; the Rust side logs it).
 int ab_install_open_handler(AbOpenCallback cb) {
     ab_open_cb = cb;
-    [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidFinishLaunchingNotification
-        object:NSApp queue:nil usingBlock:^(NSNotification *note) {
-            (void)note;
-            ab_finished_launching = YES;
-        }];
     id delegate = [[NSApplication sharedApplication] delegate];
     if (delegate == nil) {
         return 0;
@@ -230,7 +241,7 @@ int ab_install_open_handler(AbOpenCallback cb) {
 
 // A non-modal picker feeds the same batch queue as Open With, tagged as an add. Playback and
 // redraws continue while it is open. Cancellation makes no model changes.
-void ab_choose_files(void) {
+void ab_choose_files(uint64_t owner) {
     static NSOpenPanel *panel = nil;
     if (panel != nil) { [panel makeKeyAndOrderFront:nil]; return; }
     panel = [NSOpenPanel openPanel];
@@ -240,9 +251,7 @@ void ab_choose_files(void) {
     panel.prompt = @"Add sources";
     [panel beginWithCompletionHandler:^(NSModalResponse response) {
         if (response == NSModalResponseOK) {
-            for (NSURL *url in panel.URLs) {
-                if (url.isFileURL && ab_open_cb != NULL) ab_open_cb(url.fileSystemRepresentation, 0);
-            }
+            ab_deliver_urls(owner, panel.URLs);
         }
         panel = nil;
     }];

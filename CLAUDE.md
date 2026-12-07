@@ -525,12 +525,12 @@ shadow, a gradient, round-capped lines, a text effect.
   compiled by `build.rs`): LaunchServices delivers opened files as an Apple Event, never
   argv, and winit 0.30 panics if its `NSApplicationDelegate` is replaced, so the shim
   grafts `application:openURLs:` onto winit's delegate class before the run loop starts.
-  Opened paths drain in `about_to_wait` (`open::Opened`): AppKit launch completion
-  separates the initial document from later Finder events. Later events spawn
-  the same executable with the same config on a worker thread by default.
-  `--reuse-window` or `[window] reuse_window = true` opts into appending to the
-  receiving window; `--new-window` overrides the config. The initial document
-  and in-app "Add sources" picker load locally; neither reads ⌘. A window
+  Each Finder selection drains as one `open::Request`. An empty window takes the
+  selection. If the active window already has sources, `Desktop` creates another
+  `Runner` on the same event loop. Each owns its app, GPU surface and decoder wakes.
+  The native Window menu lists each document by its clip names.
+  `--reuse-window` or `[window] reuse_window = true` appends to the active window.
+  `--new-window` restores the default. The picker adds to the window that opened it. A window
   drop onto the sources rail (`App::over_sources`, pointer read from AppKit by
   `Runner::drop_point` — winit gives no cursor during an inbound drag) adds;
   anywhere else it also retains existing sources. No modifier is read. **The native menus** (File · Edit · View · Frame, and Mask while a mask is being painted: `App::mask_menu` is `None` = hidden, its Import/Export panels run in the runner via `Cmd::ImportMask`/`ExportMask`) are the same
@@ -669,7 +669,7 @@ expected to understand video compression.
 
 ## Export queue and incoming sources (2026-11-15)
 
-Finder opens use the process policy described above. When reuse is enabled,
+Finder opens use the window policy described above. When reuse is enabled,
 Finder opens retain the existing source list and select the first arrival. File
 drops and the in-app picker always retain sources in their receiving window.
 Source thumbnails offer Figleaf Duplicate/Remove buttons on hover.

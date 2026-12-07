@@ -93,7 +93,7 @@ processor previews:
   --process                         open the Process workspace
   --add-processor                   open the Add Processor dialog
   --reuse-window                    receive subsequent Finder opens in this window
-  --new-window                      open subsequent Finder files in separate processes
+  --new-window                      open subsequent Finder selections in separate windows
   R                                 preview current frame in Process
   Tab                               flip the Process canvas between source and rendered
   Shift-Left / Shift-Right           previous / next rendered frame
@@ -280,10 +280,9 @@ pub fn run(registry: abner_processor_api::Registry) -> anyhow::Result<()> {
     }
     // Before anything else touches the disk or opens a window: a broken
     // config refuses to start, naming the file and the key.
-    let mut child_config = None;
     let mut config = match config::Config::load(config_path.as_deref()) {
         Ok((c, used)) => {
-            if let Some(p) = used { log::info!("config {}", p.display()); child_config = Some(std::path::absolute(p)?); }
+            if let Some(p) = used { log::info!("config {}", p.display()); }
             c
         }
         Err(e) => {
@@ -302,26 +301,18 @@ pub fn run(registry: abner_processor_api::Registry) -> anyhow::Result<()> {
         videos.push(load_video(p, cache_bytes)?);
     }
 
-    let event_loop = EventLoop::new()?;
+    let event_loop = EventLoop::<Option<WindowId>>::with_user_event().build()?;
     // NSApp exists once the event loop is built; give it our icon before
     // the window (and therefore the Dock tile) appears.
     set_app_icon();
     event_loop.set_control_flow(ControlFlow::Poll);
-    // Frame-arrival wakes (paused framesteps, seek completions) coalesce
-    // into single redraws via the event-loop proxy.
-    let waker = waker::Waker::new();
-    let worker_waker = waker.clone();
-    let notify: player::Notify = Arc::new(move || worker_waker.wake());
-    for v in &videos {
-        v.player.set_notify(notify.clone());
-    }
     // Open With / Finder double-click: LaunchServices delivers those as an
     // Apple Event to the application delegate, never argv. Grafted onto
     // winit's delegate now, before the run loop starts, because AppKit
     // checks for the handler at finishLaunching (see open.rs).
-    open::install(notify.clone());
-
-    let title = title_for(&videos);
+    let proxy = event_loop.create_proxy();
+    let open_proxy = proxy.clone();
+    open::install(Arc::new(move || { let _ = open_proxy.send_event(None); }));
 
     // Clips named on the command line count as opened, like a drop: the
     // set is one recent entry.
@@ -330,11 +321,9 @@ pub fn run(registry: abner_processor_api::Registry) -> anyhow::Result<()> {
     let mut app = App::new(videos, &config);
     if duplicate {
         app.duplicate_sources();
-        for v in &app.videos {
-            v.player.set_notify(notify.clone());
-        }
     }
-    app.set_processors(registry);
+    let registry = Arc::new(std::sync::Mutex::new(registry));
+    app.set_shared_processors(registry.clone());
     if process_workspace {
         app.select_workspace_mode(app::WorkspacePage::Process);
     }
@@ -362,26 +351,7 @@ pub fn run(registry: abner_processor_api::Registry) -> anyhow::Result<()> {
         }
     }
 
-    let mut runner = Runner {
-        finder: open::FinderLauncher::new(config.window.reuse_window, child_config)?,
-        app,
-        title,
-        window_size: (config.window.width, config.window.height),
-        notify,
-        waker,
-        proxy: event_loop.create_proxy(),
-        dropped: Vec::new(),
-        window: None,
-        gpu: None,
-        last_frame: Instant::now(),
-        cursor: (0.0, 0.0),
-        mods: ModifiersState::empty(),
-        animating: true,
-        redraw_at: None,
-        occluded: false,
-        focused: true,
-        header_click: HeaderClick::default(),
-    };
+    let mut runner = Runner::new(1, app, &config);
     // One file opens on the timeline; --mask / --crop below take it back to
     // their own tool, and two or more files stay in Sources.
     runner.app.set_cut_default(true);
@@ -394,7 +364,8 @@ pub fn run(registry: abner_processor_api::Registry) -> anyhow::Result<()> {
     if timeline_frames { runner.app.key(Key::Char('`')); }
     if let Some(changes) = frame_detail { runner.app.start_frame_detail(changes); }
     if let Some(rect) = crop { runner.app.start_crop(rect); }
-    event_loop.run_app(&mut runner)?;
+    let mut desktop = Desktop { windows: vec![runner], active: 1, next_owner: 2, config, registry, proxy };
+    event_loop.run_app(&mut desktop)?;
     Ok(())
 }
 
@@ -523,7 +494,8 @@ fn titlebar_click_interval() -> std::time::Duration {
 }
 
 struct Runner {
-    finder: open::FinderLauncher,
+    owner: u64,
+    closing: bool,
     header_click: HeaderClick,
     app: App,
     title: String,
@@ -533,7 +505,6 @@ struct Runner {
     /// frame arriving while the loop idles still wakes it.
     notify: player::Notify,
     waker: waker::Waker,
-    proxy: EventLoopProxy<()>,
     /// Files dropped this loop turn. winit reports one `DroppedFile` per
     /// file with NO end-of-batch event, so they collect here and flush as
     /// one gesture in `about_to_wait` — switchblade's `FilesDropped`
@@ -555,6 +526,34 @@ struct Runner {
 }
 
 impl Runner {
+    fn new(owner: u64, app: App, config: &config::Config) -> Self {
+        let waker = waker::Waker::new();
+        let worker_waker = waker.clone();
+        let notify: player::Notify = Arc::new(move || worker_waker.wake());
+        for video in &app.videos { video.player.set_notify(notify.clone()); }
+        let title = title_for(&app.videos);
+        Self {
+            owner,
+            closing: false,
+            app,
+            title,
+            window_size: (config.window.width, config.window.height),
+            notify,
+            waker,
+            dropped: Vec::new(),
+            window: None,
+            gpu: None,
+            last_frame: Instant::now(),
+            cursor: (0.0, 0.0),
+            mods: ModifiersState::empty(),
+            animating: true,
+            redraw_at: None,
+            occluded: false,
+            focused: true,
+            header_click: HeaderClick::default(),
+        }
+    }
+
     fn scale(&self) -> f64 {
         self.window.as_ref().map_or(1.0, |w| w.scale_factor())
     }
@@ -679,7 +678,7 @@ impl Runner {
     fn apply_cmds(&mut self, event_loop: &ActiveEventLoop) {
         for cmd in self.app.take_cmds() {
             match cmd {
-                Cmd::OpenFiles => open::choose_files(),
+                Cmd::OpenFiles => open::choose_files(self.owner),
                 // The panels are AppKit's and modal, so they run here.
                 Cmd::ImportMask(directory) => {
                     if let Some(path) = open::choose_mask_png(directory.as_deref()) { self.app.import_mask(&path); }
@@ -726,6 +725,7 @@ impl Runner {
                 Cmd::CopyPathname(path) => open::copy_pathname(&path),
                 Cmd::SaveResume(group, state) => recent::save_resume(&group, &state),
                 Cmd::Quit => event_loop.exit(),
+                Cmd::CloseWindow => self.closing = true,
                 Cmd::ToggleFullscreen => {
                     if let Some(w) = &self.window {
                         toggle_fast_fullscreen(w);
@@ -842,7 +842,7 @@ fn set_app_icon() {}
 /// The workspace toolbar starts after the traffic lights.
 /// (switchblade, `set_titlebar_glass`.)
 #[cfg(target_os = "macos")]
-fn set_titlebar_glass(w: &Window) {
+fn set_titlebar_glass(w: &Window, owner: u64) {
     use objc2_app_kit::{NSView, NSWindowStyleMask, NSWindowTitleVisibility};
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let Ok(handle) = w.window_handle() else { return };
@@ -856,10 +856,11 @@ fn set_titlebar_glass(w: &Window) {
         // bit comes back with it.
         window.setStyleMask(window.styleMask() | NSWindowStyleMask::FullSizeContentView);
         unsafe extern "C" {
+            fn ab_register_document(view: *mut std::ffi::c_void, owner: u64);
             fn ab_install_header_input(view: *mut std::ffi::c_void);
             fn ab_pin_content_view(view: *mut std::ffi::c_void) -> i32;
         }
-        unsafe { ab_install_header_input(h.ns_view.as_ptr()); }
+        unsafe { ab_register_document(h.ns_view.as_ptr(), owner); ab_install_header_input(h.ns_view.as_ptr()); }
         if unsafe { ab_pin_content_view(h.ns_view.as_ptr()) } != 1 {
             log::warn!("content view already answers mouseDownCanMoveWindow; header double-clicks may zoom the window");
         }
@@ -878,15 +879,8 @@ fn set_window_shadow(w: &Window, on: bool) {
     }
 }
 
-impl ApplicationHandler for Runner {
-    fn exiting(&mut self, _: &ActiveEventLoop) {
-        self.save_resume();
-    }
-
-    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
+impl Runner {
+    fn create_window(&mut self, event_loop: &ActiveEventLoop, proxy: EventLoopProxy<Option<WindowId>>) -> anyhow::Result<()> {
         let attrs = Window::default_attributes()
             .with_title(&self.title)
             // Opaque: the desktop showing faintly through the letterbox
@@ -894,11 +888,11 @@ impl ApplicationHandler for Runner {
             .with_transparent(false)
             .with_inner_size(LogicalSize::new(self.window_size.0, self.window_size.1))
             .with_min_inner_size(LogicalSize::new(config::MIN_WINDOW.0, config::MIN_WINDOW.1));
-        let window = Arc::new(_event_loop.create_window(attrs).expect("create window"));
+        let window = Arc::new(event_loop.create_window(attrs)?);
         // Text-free glass titlebar with the video running underneath it
         // (traffic lights kept) — switchblade's treatment.
         #[cfg(target_os = "macos")]
-        set_titlebar_glass(&window);
+        set_titlebar_glass(&window, self.owner);
         // Kill the macOS Tahoe (26) ~1px window contour for good, windowed
         // included: it's drawn with the window shadow, so `hasShadow(false)`
         // suppresses it, and it is never restored. (switchblade.)
@@ -906,25 +900,24 @@ impl ApplicationHandler for Runner {
         set_window_shadow(&window, false);
         let dims: Vec<(u32, u32)> =
             self.app.videos.iter().map(|v| (v.player.w, v.player.h)).collect();
-        let gpu = pollster::block_on(Gpu::new(window.clone(), &dims, TextCtx::load()))
-            .expect("init gpu");
+        let gpu = pollster::block_on(Gpu::new(window.clone(), &dims, TextCtx::load()))?;
         // The renderer decoded the wordmark, so it owns its proportions;
         // the launch window sizes its quad from them.
         self.app.set_logo_aspect(gpu.logo_aspect());
         // Same rule for the launch plate: the renderer decoded it, so it
         // measured where its horizon falls.
         self.app.set_plate(gpu.plate_size(), gpu.plate_horizon());
+        let id = window.id();
         self.window = Some(window);
         self.gpu = Some(gpu);
-        if let Err(e) = self.recover_encodes() { self.app.notify(format!("Could not read interrupted encodes: {e:#}")); }
         // Only arm once the window and GPU can service the event. A decoder
         // completion during initialization is retained and replayed by arm().
-        let proxy = self.proxy.clone();
-        self.waker.arm(move || { let _ = proxy.send_event(()); });
+        self.waker.arm(move || { let _ = proxy.send_event(Some(id)); });
         self.last_frame = Instant::now();
+        Ok(())
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
         // Any interaction wakes the loop optimistically; the next frame's
         // `animating` verdict decides whether it stays awake.
         if matches!(
@@ -940,7 +933,7 @@ impl ApplicationHandler for Runner {
             self.animating = true;
         }
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => self.closing = true,
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some(window) = &self.window {
                     window.request_redraw();
@@ -1265,19 +1258,7 @@ impl ApplicationHandler for Runner {
         }
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
-        // A decoder delivered a frame while the loop idled (paused
-        // framestep, seek completion): one redraw services it. Skipped
-        // while occluded — the idle tick keeps housekeeping alive.
-        if self.occluded {
-            return;
-        }
-        if let Some(w) = &self.window {
-            w.request_redraw();
-        }
-    }
-
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+    fn service(&mut self) -> schedule::NextFrame {
         // A drop gesture's per-file events have all been dispatched by the
         // time the loop is about to wait: flush them as one batch, so two
         // files dropped together land as an A/B pair. Slot order is the
@@ -1297,37 +1278,6 @@ impl ApplicationHandler for Runner {
                 w.request_redraw();
             }
         }
-        let opened = open::drain();
-        let any = !opened.initial.is_empty() || !opened.replace.is_empty() || !opened.add.is_empty();
-        // A cold launch receives its initial document before AppKit finishes
-        // launching. Later Finder events use the configured process policy.
-        if !opened.initial.is_empty() { self.files_dropped(opened.initial, false); }
-        if !opened.replace.is_empty() {
-            if self.finder.reuse_window {
-                self.files_dropped(opened.replace, false);
-            } else {
-                self.finder.launch(opened.replace, self.notify.clone());
-            }
-        }
-        if !opened.add.is_empty() { self.files_dropped(opened.add, false); }
-        for error in open::take_launch_errors() { self.app.notify(error); }
-        if any {
-            self.animating = true;
-            if let Some(w) = &self.window { w.request_redraw(); }
-        }
-        if let Some(mode) = open::take_view_request().and_then(app::WorkspacePage::from_menu_tag) {
-            self.app.select_workspace_mode(mode);
-            self.animating = true;
-            if let Some(w) = &self.window { w.request_redraw(); }
-        }
-        // Native File / Frame menu picks, then whatever they asked the runner for.
-        let picks = open::take_menu_requests();
-        if !picks.is_empty() {
-            for pick in picks { self.app.menu(pick); }
-            self.apply_cmds(event_loop);
-            self.animating = true;
-            if let Some(w) = &self.window { w.request_redraw(); }
-        }
         // A finished Copy Frame: the pasteboard is AppKit's, so it is set here.
         if let Some(result) = self.app.take_frame_png() {
             let message = match result {
@@ -1343,26 +1293,182 @@ impl ApplicationHandler for Runner {
             self.app.notify(message);
             if let Some(w) = &self.window { w.request_redraw(); }
         }
-        open::sync_menus(self.app.workspace_mode() as usize, self.app.ready(), self.app.can_export(), self.app.edit_history(), self.app.mask_menu());
-        // The cadence rules live in `schedule` (tested there), not here.
-        let Some(w) = &self.window else { return };
-        match schedule::next_frame(
+        schedule::next_frame(
             self.animating,
             self.occluded || !self.focused,
             self.redraw_at,
             self.last_frame,
             Instant::now(),
-        ) {
-            schedule::NextFrame::Now { poll } => {
-                if poll {
-                    event_loop.set_control_flow(ControlFlow::Poll);
-                }
-                w.request_redraw();
+        )
+    }
+
+    fn sync_menus(&self) {
+        open::sync_menus(self.app.workspace_mode() as usize, self.app.ready(), self.app.can_export(), self.app.edit_history(), self.app.mask_menu());
+    }
+
+    fn redraw(&mut self) {
+        self.animating = true;
+        if let Some(w) = &self.window { w.request_redraw(); }
+    }
+}
+
+struct Desktop {
+    windows: Vec<Runner>,
+    active: u64,
+    next_owner: u64,
+    config: config::Config,
+    registry: Arc<std::sync::Mutex<abner_processor_api::Registry>>,
+    proxy: EventLoopProxy<Option<WindowId>>,
+}
+
+impl Desktop {
+    fn open_finder(&mut self, event_loop: &ActiveEventLoop, paths: Vec<PathBuf>) {
+        let Some(current) = self.windows.iter_mut().find(|w| w.owner == self.active) else {
+            return;
+        };
+        if self.config.window.reuse_window || !current.app.ready() {
+            current.files_dropped(paths, false);
+            current.redraw();
+            return;
+        }
+        let mut app = App::new(Vec::new(), &self.config);
+        app.set_shared_processors(self.registry.clone());
+        app.set_cut_default(true);
+        let mut runner = Runner::new(self.next_owner, app, &self.config);
+        self.next_owner += 1;
+        runner.files_dropped(paths, false);
+        if !runner.app.ready() {
+            return;
+        }
+        match runner.create_window(event_loop, self.proxy.clone()) {
+            Ok(()) => {
+                self.active = runner.owner;
+                self.windows.push(runner);
             }
-            schedule::NextFrame::At(next) => {
-                event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+            Err(error) => current
+                .app
+                .notify(format!("Could not open a new window: {error:#}")),
+        }
+    }
+
+    fn close_windows(&mut self, event_loop: &ActiveEventLoop) {
+        self.windows.retain(|runner| {
+            if runner.closing {
+                runner.save_resume();
+            }
+            !runner.closing
+        });
+        if self.windows.is_empty() {
+            event_loop.exit();
+        } else if !self.windows.iter().any(|w| w.owner == self.active) {
+            self.active = self.windows.last().unwrap().owner;
+        }
+    }
+}
+
+impl ApplicationHandler<Option<WindowId>> for Desktop {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        let first = &mut self.windows[0];
+        if first.window.is_some() {
+            return;
+        }
+        first.sync_menus();
+        first
+            .create_window(event_loop, self.proxy.clone())
+            .expect("create first window");
+        if let Err(error) = first.recover_encodes() {
+            first
+                .app
+                .notify(format!("Could not read interrupted encodes: {error:#}"));
+        }
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        for runner in &self.windows {
+            runner.save_resume();
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Some(runner) = self
+            .windows
+            .iter_mut()
+            .find(|r| r.window.as_ref().is_some_and(|w| w.id() == id))
+        {
+            if matches!(event, WindowEvent::Focused(true)) {
+                self.active = runner.owner;
+            }
+            runner.window_event(event_loop, event);
+            if runner.closing {
+                self.close_windows(event_loop);
             }
         }
+    }
+
+    fn user_event(&mut self, _: &ActiveEventLoop, id: Option<WindowId>) {
+        if let Some(id) = id {
+            for runner in &self.windows {
+                if !runner.occluded
+                    && let Some(w) = &runner.window
+                    && w.id() == id
+                {
+                    w.request_redraw();
+                }
+            }
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        for request in open::drain() {
+            let (owner, action) = match request {
+                open::Request::Finder(paths) => {
+                    self.open_finder(event_loop, paths);
+                    continue;
+                }
+                open::Request::Window(owner, action) => (owner, action),
+            };
+            let Some(runner) = self.windows.iter_mut().find(|w| w.owner == owner) else {
+                continue;
+            };
+            match action {
+                open::WindowAction::Add(paths) => runner.files_dropped(paths, false),
+                open::WindowAction::View(mode) => {
+                    if let Some(page) = app::WorkspacePage::from_menu_tag(mode) {
+                        runner.app.select_workspace_mode(page);
+                    }
+                }
+                open::WindowAction::Menu(pick) => {
+                    runner.app.menu(pick);
+                    runner.apply_cmds(event_loop);
+                }
+            }
+            runner.redraw();
+            if runner.closing {
+                self.close_windows(event_loop);
+            }
+        }
+
+        let mut poll = false;
+        let mut deadline = Instant::now() + schedule::IDLE_TICK;
+        for runner in &mut self.windows {
+            if runner.owner == self.active {
+                runner.sync_menus();
+            }
+            match runner.service() {
+                schedule::NextFrame::Now { poll: hot } => {
+                    poll |= hot;
+                    if let Some(w) = &runner.window {
+                        w.request_redraw();
+                    }
+                }
+                schedule::NextFrame::At(next) => deadline = deadline.min(next),
+            }
+        }
+        event_loop.set_control_flow(if poll {
+            ControlFlow::Poll
+        } else {
+            ControlFlow::WaitUntil(deadline)
+        });
     }
 }
 

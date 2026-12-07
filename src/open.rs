@@ -2,10 +2,8 @@
 //!
 //! LaunchServices hands an opened document to the app as an Apple Event
 //! on the main thread — never as argv — so the paths arrive through the
-//! `open_shim.m` application delegate mid-run-loop. They buffer here and
-//! `Runner::about_to_wait` drains them (`Opened`), flushing each batch
-//! through the Finder process policy; the initial launch document and the
-//! in-app "Add sources" picker load into the current process. The notify hook covers the running-app case: an open
+//! `open_shim.m` application delegate mid-run-loop. They buffer here in delivery order and
+//! `Desktop::about_to_wait` drains them, keeping each Finder selection together. The notify hook covers the running-app case: an open
 //! landing while the loop sleeps on the idle tick still redraws promptly.
 //!
 //! The native File / Edit / View / Frame / Mask menus live here too (`open_shim.m` builds
@@ -22,7 +20,7 @@ pub enum MenuAction {
     Reveal,
     /// File > Export (⌘E): open Export, or start it when already on that page.
     Export,
-    /// File > Close (⌘W): the focused clip; the empty window quits.
+    /// File > Close (⌘W): the focused clip; an empty window closes.
     Close,
     /// Frame > Copy Frame as PNG (⇧⌘C): the focused clip's frame on screen.
     CopyFrame,
@@ -68,46 +66,33 @@ mod imp {
     use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
     use std::sync::{Mutex, OnceLock};
-    use std::sync::atomic::{AtomicI32, Ordering};
-
-    use super::{MenuAction, Opened};
+    use super::{MenuAction, Request, WindowAction};
     use crate::player::Notify;
 
-    static OPENED: Mutex<Opened> = Mutex::new(Opened { initial: Vec::new(), replace: Vec::new(), add: Vec::new() });
+    static REQUESTS: Mutex<Vec<Request>> = Mutex::new(Vec::new());
     static NOTIFY: OnceLock<Notify> = OnceLock::new();
-    static VIEW_REQUEST: AtomicI32 = AtomicI32::new(-1);
-    static MENU_REQUESTS: Mutex<Vec<MenuAction>> = Mutex::new(Vec::new());
+
+    fn enqueue(request: Request) {
+        REQUESTS.lock().unwrap().push(request);
+        if let Some(notify) = NOTIFY.get() { notify(); }
+    }
 
     unsafe extern "C" {
-        fn ab_choose_files();
-        fn ab_sync_menus(mode: i32, has_clips: bool, can_export: bool, can_undo: bool, can_redo: bool, mask: i32, view_cb: extern "C" fn(i32), menu_cb: extern "C" fn(i32));
+        fn ab_choose_files(owner: u64);
+        fn ab_sync_menus(mode: i32, has_clips: bool, can_export: bool, can_undo: bool, can_redo: bool, mask: i32, view_cb: extern "C" fn(u64, i32), menu_cb: extern "C" fn(u64, i32));
         fn ab_copy_file(path: *const c_char);
         fn ab_copy_text(text: *const c_char);
         fn ab_copy_png(bytes: *const u8, len: usize);
         fn ab_reveal_in_finder(path: *const c_char);
-        fn ab_install_open_handler(cb: extern "C" fn(*const c_char, std::ffi::c_int)) -> std::ffi::c_int;
+        fn ab_install_open_handler(cb: extern "C" fn(u64, *const *const c_char, usize)) -> std::ffi::c_int;
     }
 
-    extern "C" fn on_view(mode: i32) {
-        if !(0..4).contains(&mode) { return; }
-        VIEW_REQUEST.store(mode, Ordering::Relaxed);
-        if let Some(n) = NOTIFY.get() { n(); }
+    extern "C" fn on_view(owner: u64, mode: i32) {
+        if let Ok(mode) = usize::try_from(mode) { enqueue(Request::Window(owner, WindowAction::View(mode))); }
     }
 
-    pub fn take_view_request() -> Option<usize> {
-        let mode = VIEW_REQUEST.swap(-1, Ordering::Relaxed);
-        (mode >= 0).then_some(mode as usize)
-    }
-
-    extern "C" fn on_menu(tag: i32) {
-        let Some(action) = MenuAction::from_tag(tag) else { return };
-        MENU_REQUESTS.lock().unwrap().push(action);
-        if let Some(n) = NOTIFY.get() { n(); }
-    }
-
-    /// Every menu pick since the last drain, oldest first.
-    pub fn take_menu_requests() -> Vec<MenuAction> {
-        std::mem::take(&mut *MENU_REQUESTS.lock().unwrap())
+    extern "C" fn on_menu(owner: u64, tag: i32) {
+        if let Some(action) = MenuAction::from_tag(tag) { enqueue(Request::Window(owner, WindowAction::Menu(action))); }
     }
 
     /// Main-thread only. Derive checkmarks and enabled items from App,
@@ -149,18 +134,12 @@ mod imp {
         unsafe { ab_reveal_in_finder(c.as_ptr()); }
     }
 
-    extern "C" fn on_open(path: *const c_char, from_os: std::ffi::c_int) {
-        if path.is_null() {
-            return;
-        }
-        let bytes = unsafe { CStr::from_ptr(path) }.to_bytes();
-        let path = PathBuf::from(OsStr::from_bytes(bytes));
-        log::debug!("open-with: {} ({})", path.display(), if from_os != 0 { "finder" } else { "picker" });
-        let mut opened = OPENED.lock().unwrap();
-        match from_os { 2 => opened.initial.push(path), 1 => opened.replace.push(path), _ => opened.add.push(path) }
-        if let Some(n) = NOTIFY.get() {
-            n();
-        }
+    extern "C" fn on_open(owner: u64, paths: *const *const c_char, count: usize) {
+        if count == 0 { return; }
+        let paths = unsafe { std::slice::from_raw_parts(paths, count) }.iter().map(|&path| {
+            PathBuf::from(OsStr::from_bytes(unsafe { CStr::from_ptr(path) }.to_bytes()))
+        }).collect();
+        enqueue(if owner == 0 { Request::Finder(paths) } else { Request::Window(owner, WindowAction::Add(paths)) });
     }
 
     /// Graft the open-files handler onto winit's application delegate
@@ -184,11 +163,11 @@ mod imp {
         unsafe {let text=ab_paste_text();if text.is_null(){return None;}
             let value=CStr::from_ptr(text).to_string_lossy().into_owned();ab_free_text(text);Some(value)}
     }
-    pub fn choose_files() { unsafe { ab_choose_files(); } }
+    pub fn choose_files(owner: u64) { unsafe { ab_choose_files(owner); } }
 
     /// Take every path opened since the last drain.
-    pub fn drain() -> Opened {
-        std::mem::take(&mut *OPENED.lock().unwrap())
+    pub fn drain() -> Vec<Request> {
+        std::mem::take(&mut *REQUESTS.lock().unwrap())
     }
 }
 
@@ -197,9 +176,7 @@ mod imp {
     use std::path::PathBuf;
 
     pub fn paste_text()->Option<String>{None}
-    pub fn choose_files() {}
-    pub fn take_view_request() -> Option<usize> { None }
-    pub fn take_menu_requests() -> Vec<super::MenuAction> { Vec::new() }
+    pub fn choose_files(_: u64) {}
     pub fn sync_menus(_mode: usize, _has_clips: bool, _can_export: bool, _history: super::EditHistory, _mask: Option<super::MaskMenu>) {}
     pub fn copy_png(_bytes: &[u8]) {}
     pub fn copy_file(_path: &std::path::Path) {}
@@ -219,23 +196,24 @@ mod imp {
 
     pub fn install(_notify: crate::player::Notify) {}
 
-    pub fn drain() -> super::Opened {
-        super::Opened::default()
+    pub fn drain() -> Vec<super::Request> {
+        Vec::new()
     }
 }
 
-/// Paths opened since the last `drain`, by where they came from.
-#[derive(Default)]
-pub struct Opened {
-    /// Documents delivered during the initial application launch.
-    pub initial: Vec<std::path::PathBuf>,
-    /// Subsequent Finder opens, routed according to the process policy.
-    pub replace: Vec<std::path::PathBuf>,
-    /// The in-app "Add sources" picker: these add.
-    pub add: Vec<std::path::PathBuf>,
+/// The owner token captures the document at the time of the native action.
+pub enum Request {
+    Finder(Vec<std::path::PathBuf>),
+    Window(u64, WindowAction),
 }
 
-pub use imp::{paste_text, choose_files, copy_file, copy_pathname, copy_text, copy_png, drain, install, reveal, sync_menus, take_menu_requests, take_view_request};
+pub enum WindowAction {
+    Add(Vec<std::path::PathBuf>),
+    View(usize),
+    Menu(MenuAction),
+}
+
+pub use imp::{paste_text, choose_files, copy_file, copy_pathname, copy_text, copy_png, drain, install, reveal, sync_menus};
 
 pub(crate) fn export_destination(name: &str, directory: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     destination_panel(name, directory, false)
@@ -310,58 +288,6 @@ pub(crate) fn export_directory(current: Option<&std::path::Path>) -> Option<std:
     { let _ = current; None }
 }
 
-
-/// Finder routing uses the same executable and config as this process. Spawning
-/// and waiting happen off the UI thread; no shell and no inference are involved.
-pub(crate) struct FinderLauncher {
-    pub reuse_window: bool,
-    executable: std::path::PathBuf,
-    config: Option<std::path::PathBuf>,
-}
-static LAUNCH_ERRORS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-pub(crate) fn take_launch_errors() -> Vec<String> {
-    std::mem::take(&mut *LAUNCH_ERRORS.lock().unwrap())
-}
-impl FinderLauncher {
-    pub fn new(reuse_window: bool, config: Option<std::path::PathBuf>) -> std::io::Result<Self> {
-        Ok(Self { reuse_window, executable: std::env::current_exe()?, config })
-    }
-    fn command(&self, paths: &[std::path::PathBuf]) -> std::process::Command {
-        let mut cmd = std::process::Command::new(&self.executable);
-        cmd.arg(if self.reuse_window { "--reuse-window" } else { "--new-window" });
-        if let Some(config) = &self.config { cmd.arg("--config").arg(config); }
-        cmd.args(paths);
-        cmd
-    }
-    pub fn launch(&self, paths: Vec<std::path::PathBuf>, notify: crate::player::Notify) {
-        let mut cmd = self.command(&paths);
-        std::thread::spawn(move || {
-            match cmd.spawn() {
-                Ok(mut child) => { let _ = child.wait(); }
-                Err(error) => {
-                    let message = format!("Could not open a new Abner window: {error}");
-                    log::error!("{message}");
-                    LAUNCH_ERRORS.lock().unwrap().push(message);
-                    notify();
-                }
-            }
-        });
-    }
-}
-
-#[cfg(test)]
-mod finder_tests {
-    use super::*;
-    #[test]
-    fn child_arguments_preserve_paths_config_and_explicit_policy_without_a_shell() {
-        let paths = vec![std::path::PathBuf::from("/tmp/a clip $(literal).mov")];
-        let mut launcher = FinderLauncher::new(false, Some("/tmp/my config.toml".into())).unwrap();
-        let args: Vec<_> = launcher.command(&paths).get_args().map(|s| s.to_owned()).collect();
-        assert_eq!(args, ["--new-window", "--config", "/tmp/my config.toml", "/tmp/a clip $(literal).mov"]);
-        launcher.reuse_window = true;
-        assert_eq!(launcher.command(&paths).get_args().next().unwrap(), "--reuse-window");
-    }
-}
 
 pub(crate) enum RecoveryChoice { Restart, ChooseOutput, Later, Discard }
 

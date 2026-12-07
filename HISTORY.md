@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-07 — Multiple document windows on macOS
+
+Finder opens each selection in its own Abner window when the active window already has sources. Selecting several files together opens one comparison. The native Window menu lists the clip names and switches between windows. File > Open continues to add sources to the window that opened the picker.
+
 ## 2026-12-07 — Resume recent projects
 
 Selecting a recent project on the launch screen restores the focused source, its displayed frame and the workspace page. Playback opens paused.

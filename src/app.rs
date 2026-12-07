@@ -102,6 +102,7 @@ pub enum Key {
 #[derive(Debug, Clone)]
 pub enum Cmd {
     Quit,
+    CloseWindow,
     ToggleFullscreen,
     /// The clip list changed shape outside a drop (⌘W): the runner
     /// re-syncs the GPU's per-slot textures and the window title.
@@ -2760,8 +2761,13 @@ impl App {
         if let Some(d) = &mut self.segment_dialog { return d.panel.text_input(text); }
         if self.export_page.open { self.export_page.text_input(text) } else { self.processors.text_input(text) }
     }
+    #[cfg(test)]
     pub fn set_processors(&mut self, registry: abner_processor_api::Registry) {
-        self.processors = crate::processor_gui::Panel::new(registry);
+        self.set_shared_processors(std::sync::Arc::new(std::sync::Mutex::new(registry)));
+    }
+
+    pub fn set_shared_processors(&mut self, registry: std::sync::Arc<std::sync::Mutex<abner_processor_api::Registry>>) {
+        self.processors = crate::processor_gui::Panel::with_shared_registry(registry);
         self.processors.set_budget(self.preview_bytes);
     }
 
@@ -2870,7 +2876,7 @@ impl App {
             match k {
                 // Nothing left to close: ⌘W on the empty window closes
                 // it, which for a one-window app is quitting.
-                Key::Close => self.cmds.push(Cmd::Quit),
+                Key::Close => self.cmds.push(Cmd::CloseWindow),
                 Key::Escape => {
                     if self.fullscreen {
                         self.fullscreen = false;
@@ -13712,7 +13718,7 @@ mod tests {
         assert!(!app.ready(), "closing the last clip is the launch window");
         app.take_cmds();
         app.key(Key::Close);
-        assert!(app.take_cmds().iter().any(|c| matches!(c, Cmd::Quit)), "⌘W on empty quits");
+        assert!(app.take_cmds().iter().any(|c| matches!(c, Cmd::CloseWindow)), "⌘W on empty closes the window");
     }
 
     #[test]

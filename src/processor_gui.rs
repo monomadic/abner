@@ -1616,13 +1616,19 @@ impl Default for Panel {
     }
 }
 impl Panel {
+    #[cfg(test)]
     pub fn new(registry: Registry) -> Self {
-        let mut panel = Self::with_presets(registry, crate::processor_presets::directory());
+        Self::with_shared_registry(Arc::new(Mutex::new(registry)))
+    }
+
+    pub fn with_shared_registry(registry: Arc<Mutex<Registry>>) -> Self {
+        let mut panel = Self::from_registry(registry, crate::processor_presets::directory(), true);
         if !cfg!(test) {
             panel.disk.root = preview_disk::directory();
         }
         panel
     }
+    #[cfg(test)]
     fn with_presets(registry: Registry, preset_dir: Option<std::path::PathBuf>) -> Self {
         Self::from_registry(Arc::new(Mutex::new(registry)), preset_dir, true)
     }

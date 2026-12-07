@@ -17,7 +17,8 @@
 [window]
 # Workspace appearance (including the header): dark or light.
 header_theme = "dark"
-# Finder opens start a separate process. Opt in to add them to this window.
+# Finder opens use a new window in this instance when the active window has sources.
+# Opt in to add them to the active window instead.
 # --reuse-window / --new-window override this setting for the running process.
 reuse_window = false
 # Initial window size in logical points (minimum 720×480).
