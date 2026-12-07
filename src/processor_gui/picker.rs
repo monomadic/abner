@@ -877,7 +877,9 @@ impl Panel {
         let box_r = rail_section(viewport, top, (Self::actions_top(vp) - 16.0 - top).max(1.0));
         crate::app::draw_sidebar_panel(items, box_r);
         let b = self.pipeline_button(viewport);
-        self.draw_pipeline_button(items, b, "+ Add Processor");
+        // Nothing to preview yet, so this is the page's one blue action.
+        crate::canvas::ButtonBar::action(items, b, crate::canvas::BarAction::AddProcessor,
+            "+ Add Processor", self.hovered(b), false);
         if b.y + 100. <= box_r.y + box_r.h {
             for (i, line) in [
                 "Choose a processor",
@@ -1711,7 +1713,7 @@ mod tests {
         assert_eq!(p.viewer(PageViewport::new((1280.0, 800.0), true)).w, 810.0);
         let mut items = Vec::new();
         p.draw_rail(&mut items, PageViewport::new((1280., 800.), true));
-        assert!(items.iter().any(|item| matches!(item, Item::Text(t) if t.text == "+ Add Processor")));
+        assert!(items.iter().any(|item| matches!(item, Item::Label(t) if t.string == "+ Add Processor")));
         let b = p.pipeline_button(PageViewport::new((1280.0, 800.0), true));
         assert!(p.click(b.x + 10.0, b.y + 10.0, PageViewport::new((1280.0, 800.0), true)));
         assert!(p.modal_open());
