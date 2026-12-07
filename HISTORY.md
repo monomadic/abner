@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-08 — Timeline Backspace
+
+Backspace deletes the clip under the playhead in one undo step. At a split it deletes the clip starting there. In a removed range it leaves the timeline alone. The footer’s Delete button still operates on the selection.
+
 ## 2026-12-08 — Reopen files in their existing project
 
 Reopening a source from Finder, File > Open, a drop, or the recent-project list brings its project window forward. A selection containing new files adds them to the first matching project in selection order.

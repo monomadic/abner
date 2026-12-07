@@ -581,19 +581,7 @@ impl Cut {
         if self.selection_is_cut() {
             self.edit.cuts.retain(|c| !((c.0 - a).abs() < EPS && (c.1 - b).abs() < EPS));
         } else {
-            let (mut a, mut b) = (a, b);
-            // Absorb everything the new range touches.
-            self.edit.cuts.retain(|c| {
-                let touches = c.0 <= b + EPS && c.1 >= a - EPS;
-                if touches {
-                    a = a.min(c.0);
-                    b = b.max(c.1);
-                }
-                !touches
-            });
-            self.edit.cuts.push((a, b));
-            self.edit.cuts.sort_by(|x, y| x.0.total_cmp(&y.0));
-            self.edit.splits.retain(|s| *s <= a + EPS || *s >= b - EPS);
+            self.remove_range(a, b);
         }
         self.clear_selection();
         true
@@ -629,7 +617,11 @@ impl Cut {
         let (a, b) = if head { (seg.start, p) } else { (p, seg.end) };
         if b - a <= EPS { return None; }
         self.undo.push(self.edit.clone());
-        let (mut a, mut b) = (a, b);
+        self.remove_range(a, b);
+        Some(if head { (seg.start, p) } else { (p, seg.end) })
+    }
+
+    fn remove_range(&mut self, mut a: f64, mut b: f64) {
         self.edit.cuts.retain(|c| {
             let touches = c.0 <= b + EPS && c.1 >= a - EPS;
             if touches { a = a.min(c.0); b = b.max(c.1); }
@@ -638,7 +630,16 @@ impl Cut {
         self.edit.cuts.push((a, b));
         self.edit.cuts.sort_by(|x, y| x.0.total_cmp(&y.0));
         self.edit.splits.retain(|s| *s <= a + EPS || *s >= b - EPS);
-        Some(if head { (seg.start, p) } else { (p, seg.end) })
+    }
+
+    /// Delete exactly the existing clip boundaries, regardless of snap mode.
+    pub fn delete_clip_at(&mut self, t: f64) -> Option<Segment> {
+        if !(0.0..=self.duration).contains(&t) { return None; }
+        let clip = self.piece_at(t).filter(|s| !s.cut)?;
+        self.undo.push(self.edit.clone());
+        self.remove_range(clip.start, clip.end);
+        self.clear_selection();
+        Some(clip)
     }
 
     /// The piece, kept or removed, the playhead is in.

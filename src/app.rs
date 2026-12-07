@@ -6309,7 +6309,16 @@ impl App {
             // CutAction::In/Out and Cut::set_in/set_out stay for that.
             Key::Char('s' | 'S') => CutAction::Split,
             Key::Char('j' | 'J') => CutAction::Join,
-            Key::Backspace if !self.cut_picks.is_empty() => CutAction::DeletePicked,
+            Key::Backspace => {
+                if let Some(cut) = self.cut.as_mut()
+                    && let Some(clip) = cut.delete_clip_at(t)
+                {
+                    self.cut_picks.clear();
+                    self.cut_restore = None;
+                    cut.status = format!("Cut {:.2} s", clip.end - clip.start);
+                }
+                return true;
+            }
             Key::Char('x' | 'X') => CutAction::Apply,
             // B / E: the playhead becomes the clip's beginning / end. Export
             // is ⌘E (File > Export) and the footer's button.
@@ -6586,7 +6595,7 @@ impl App {
         push(self.cut_footer_split(), "Split", false, CutAction::Split, "S");
         push(self.cut_footer_join(), "Join", false, CutAction::Join, "J");
         push(self.cut_footer_save(), "Save", false, CutAction::SaveProject, "⌘S");
-        push(self.cut_footer_delete(), "Delete", false, CutAction::DeletePicked, "⌫");
+        push(self.cut_footer_delete(), "Delete", false, CutAction::DeletePicked, "");
         push(self.cut_footer_render(), "Repair GOPs", false, CutAction::EncodeAll, "");
         if bar.w >= 900.0 {
             let zoom = self.cut_zoom_bar();
@@ -6995,7 +7004,7 @@ impl App {
         items.push(Item::Rect(RectItem{radius:6.0,..RectItem::new(r,hex_color(0x1b1f22))}));
         let label=if selected.len()>1 {
             let total:f64=selected.iter().map(|(a,b,_)| b-a).sum();
-            format!("{} GOPs selected  ·  {:.2} s  ·  Backspace deletes them", selected.len(), total)
+            format!("{} GOPs selected  ·  {:.2} s  ·  Use Delete to remove them", selected.len(), total)
         } else if let Some((a,b,_))=selected.last().copied() {
             let n=cut.keys.partition_point(|t| *t<=a);
             let lo=cut.frame_info.partition_point(|f| f.pts<a);
@@ -12379,7 +12388,7 @@ mod tests {
             Item::Text(t) if t.y >= footer_y => Some(t.text.as_str()),
             Item::Label(t) if t.rect.y >= footer_y && !matches!(t.string.as_str(), "􀤂" | "􀆿") => Some(t.string.as_str()), _ => None,
         }).collect();
-        assert_eq!(footer_text[..7], ["Join", "J", "Save", "⌘S", "Delete", "⌫", "Repair GOPs"]);
+        assert_eq!(footer_text[..6], ["Join", "J", "Save", "⌘S", "Delete", "Repair GOPs"]);
         assert!(!footer_text.contains(&"Export"));
         assert!(footer_text.contains(&"Fullscreen"));
         app.mouse_down(join.x + join.w / 2.0, join.y + join.h / 2.0);
@@ -12467,7 +12476,7 @@ mod tests {
         app.key(Key::Escape);
         assert!(app.cut_picks.is_empty() && app.cut_mode, "Esc lets go of the pick before it leaves Cut mode");
 
-        // Backspace removes the picked piece, clears the pick, and is undoable.
+        // Backspace removes the clip under the playhead, clears the pick, and is undoable.
         app.mouse_down(v.x + v.w * 0.1, v.y + 10.0);
         app.mouse_up();
         app.key(Key::Backspace);
@@ -12477,7 +12486,7 @@ mod tests {
         assert_eq!(app.cut.as_ref().unwrap().cuts(), &[(0.0, 4.0)], "repeat must not restore a deleted piece");
         app.key(Key::Undo);
         assert!(app.cut.as_ref().unwrap().cuts().is_empty());
-        // The footer's Delete is the same, and does nothing with no pick.
+        // The footer's Delete acts on the picks.
         let delete = app.cut_footer_delete();
         app.mouse_down(delete.x + delete.w / 2.0, delete.y + delete.h / 2.0);
         app.mouse_up();
@@ -13239,7 +13248,7 @@ mod tests {
 
     /// ⌘-click adds a clip to the picks (and takes one out again) without
     /// moving the playhead; a drag from a vacant row sweeps a rubber band
-    /// over every clip it touches; Backspace cuts the whole set as one undo
+    /// over every clip it touches; the Delete button cuts the whole set as one undo
     /// step; a plain click on a vacant row lets go and seeks.
     #[test]
     fn cmd_click_and_rubber_band_pick_several_clips() {
@@ -13347,14 +13356,34 @@ mod tests {
         assert_eq!(app.cut.as_ref().unwrap().splits(), &[1.0, 2.0, 3.0]);
         app.cut_picks = vec![(0.0, 1.0, false), (2.0, 3.0, false), (3.0, 4.0, false), (2.0, 3.0, true), (3.0, 4.0, true)];
 
-        // Backspace cuts them all; one undo brings them all back.
+        // At a split, Backspace targets the clip starting there, even with other clips picked.
+        let picks = app.cut_picks.clone();
+        app.t = 1.0;
         app.key(Key::Backspace);
+        assert_eq!(app.cut.as_ref().unwrap().cuts(), &[(1.0, 2.0)]);
+        app.key(Key::Backspace);
+        app.key(Key::Undo);
+        assert!(app.cut.as_ref().unwrap().cuts().is_empty());
+
+        // With no picks, the playhead alone still identifies the clip.
+        app.t = 2.5;
+        assert!(app.cut_picks.is_empty());
+        app.key(Key::Backspace);
+        assert_eq!(app.cut.as_ref().unwrap().cuts(), &[(2.0, 3.0)]);
+        app.key(Key::Undo);
+
+        // The Delete button cuts the picked set as one undo step.
+        app.cut_picks = picks;
+        let delete = app.cut_footer_delete();
+        app.mouse_down(delete.x + delete.w / 2.0, delete.y + delete.h / 2.0);
+        app.mouse_up();
         assert_eq!(app.cut.as_ref().unwrap().cuts(), &[(0.0, 1.0), (2.0, 4.0)]);
         assert!(app.cut_picks.is_empty());
         app.key(Key::Undo);
         assert!(app.cut.as_ref().unwrap().cuts().is_empty(), "the set undoes as one step");
 
-        // A click (no drag) on a vacant row lets go and takes the playhead.
+        // Click a vacant row away from the playhead grip.
+        app.t = 0.5;
         app.cut_picks = vec![(0.0, 1.0, false)];
         app.mouse_down(x_of(&app, 2.5), lanes.subs.y + 2.0);
         app.mouse_up();

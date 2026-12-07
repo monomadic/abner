@@ -109,7 +109,7 @@ keys:
   < >  (, .)   frame-step back / forward
   ← →          seek ±1s
   [ ]          slow down / speed up playback
-  Backspace    Sources: close selected clips (or focused clip); Timeline: delete picked piece;
+  Backspace    Sources: close selected clips (or focused clip); Timeline: delete the clip under the playhead;
                otherwise reset playback speed
   Option-drag  duplicate a clip in the Sources pane
   1..9         show clip 1, 2, … directly
