@@ -421,6 +421,8 @@ pub struct TextItem {
     pub selection: Option<(usize, usize)>,
     /// Maximum logical width, ellipsized using the renderer's font metrics.
     pub max_width: Option<f32>,
+    /// Alternate label to use when the full text exceeds max_width.
+    pub compact_text: Option<String>,
     /// Word-wrap into lines no wider than this (logical px), measured by the
     /// renderer; `\n` forces a break. The block is aligned as one box, its
     /// lines left-aligned inside it, and `bg` covers the whole block.
@@ -445,6 +447,7 @@ impl TextItem {
             caret_visible: false,
             selection: None,
             max_width: None,
+            compact_text: None,
             wrap: None,
         }
     }
@@ -1739,7 +1742,7 @@ impl Gpu {
                         (None, Some(w)) => self.text.wrap(&t.text, t.px * scale, t.tracking * scale, w * scale),
                         (None, None) => vec![t.max_width.map_or_else(
                             || t.text.clone(),
-                            |w| self.text.fit(&t.text, t.px * scale, t.tracking * scale, w * scale),
+                            |w| self.text.fit_with_fallback(&t.text, t.compact_text.as_deref(), t.px * scale, t.tracking * scale, w * scale),
                         )],
                     };
                     let laid: Vec<_> = lines.iter().map(|l| self.text.layout(l, t.px * scale, t.tracking * scale)).collect();

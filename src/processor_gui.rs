@@ -4390,16 +4390,9 @@ impl Panel {
                     1 => "1 frame".into(),
                     n => format!("{n} frames"),
                 };
-                // The chain, then where and how much: "Name (0:03 1 frame)".
-                // On a narrow rail the name gives way, never the time and count
-                // (the row is in the mono face; `max_width` still has the last word).
-                let tail = format!(" ({} {amount})", clock_label(r.time));
-                let room = ((width / (11.0 * crate::app::MONO_ADV)) as usize).saturating_sub(tail.chars().count());
-                let name: String = if r.chain.chars().count() > room && room > 1 {
-                    r.chain.chars().take(room - 1).chain(['…']).collect()
-                } else { r.chain.clone() };
-                let title = format!("{name}{tail}");
+                let title = format!("{} ({} {amount})", r.chain, clock_label(r.time));
                 items.push(Item::Text(TextItem { regular: true, valign: VAlign::Middle, max_width: Some(width),
+                    compact_text: Some(r.chain.clone()),
                     ..TextItem::new(tx, row.y + 14.0, 11.0, hex_color(if current || hover { 0xe6e6e6 } else { 0xc0c0c0 }),
                         title) }));
                 let elapsed = if live {
@@ -4410,7 +4403,7 @@ impl Panel {
                     r.elapsed
                 };
                 // How long it took, and what the whole clip would take at
-                // that pace: "35.0s (5.6hr total)".
+                // that pace: "35.0s (~5.6hr total)".
                 let took = elapsed.map(|e| span_label(e.as_secs_f64()));
                 let whole = elapsed.filter(|_| !live && r.frames > 0).map(|e| {
                     let frames = (self.out_duration() * r.rate).round().max(1.0);
@@ -4419,7 +4412,7 @@ impl Panel {
                 let second = match (live, queued, took, whole) {
                     (true, _, Some(took), _) => format!("Rendering… {took}"),
                     (_, true, ..) => "Queued".into(),
-                    (_, _, Some(took), Some(whole)) => format!("{took} ({whole} total)"),
+                    (_, _, Some(took), Some(whole)) => format!("{took} (~{whole} total)"),
                     (_, _, Some(took), None) => took,
                     _ => String::new(),
                 };

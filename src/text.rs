@@ -230,12 +230,18 @@ impl TextCtx {
     /// Fit a label before rasterizing it. Count real font advances, including
     /// tracking, rather than guessing a character limit in the app.
     pub fn fit(&self, text: &str, px: f32, tracking: f32, limit: f32) -> String {
+        self.fit_with_fallback(text, None, px, tracking, limit)
+    }
+
+    pub fn fit_with_fallback(&self, text: &str, compact: Option<&str>, px: f32, tracking: f32, limit: f32) -> String {
         let px = self.raster_size(px);
         let Some(font) = self.face() else { return String::new() };
         let sf = font.as_scaled(px);
         let advance = |c| sf.h_advance(sf.glyph_id(c)) + tracking;
         let width = |s: &str| s.chars().map(advance).sum::<f32>() - if s.is_empty() { 0.0 } else { tracking };
         if width(text) <= limit { return text.to_string(); }
+        let text = compact.unwrap_or(text);
+        if compact.is_some() && width(text) <= limit { return text.to_owned(); }
         let ellipsis = "…";
         if width(ellipsis) > limit { return String::new(); }
         let mut result = String::new();
@@ -383,6 +389,20 @@ mod tests {
         let narrow = text.layout("iii", 24.0, 0.0).w;
         let wide = text.layout("WWW", 24.0, 0.0).w;
         assert!((narrow - wide).abs() < 0.01, "numeric text retains the mono face");
+    }
+
+    #[test]
+    fn render_title_drops_details_before_shortening_the_model_name() {
+        let mut text = TextCtx::load();
+        text.set_regular(true);
+        let name = "Topaz Proteus";
+        let title = "Topaz Proteus (0:00 1 frame)";
+        for scale in [1., 2.] {
+            let fit = |width| text.fit_with_fallback(title, Some(name), 11. * scale, 0., width * scale);
+            assert_eq!(fit(124.), name);
+            assert_eq!(fit(300.), title);
+            assert_eq!(fit(40.), text.fit(name, 11. * scale, 0., 40. * scale));
+        }
     }
 
     #[test]
