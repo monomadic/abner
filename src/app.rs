@@ -6310,12 +6310,22 @@ impl App {
             Key::Char('s' | 'S') => CutAction::Split,
             Key::Char('j' | 'J') => CutAction::Join,
             Key::Backspace => {
-                if let Some(cut) = self.cut.as_mut()
-                    && let Some(clip) = cut.delete_clip_at(t)
-                {
-                    self.cut_picks.clear();
+                let removed = if self.cut_picks.is_empty() {
+                    self.cut.as_mut().and_then(|cut| {
+                        let clip = cut.delete_clip_at(t)?;
+                        cut.status = format!("Cut {:.2} s", clip.end - clip.start);
+                        Some(clip.start)
+                    })
+                } else {
+                    self.delete_picked()
+                };
+                if let Some(last) = removed {
                     self.cut_restore = None;
-                    cut.status = format!("Cut {:.2} s", clip.end - clip.start);
+                    self.playing = false;
+                    if let Some(next) = self.cut.as_ref().and_then(|cut| cut.next_clip(last)) {
+                        self.seek_all(next, true);
+                        self.adopt_seek = false;
+                    }
                 }
                 return true;
             }
@@ -6363,6 +6373,37 @@ impl App {
         };
         self.cut_action(action);
         true
+    }
+
+    /// Delete the picked clips or GOPs in one undo step. Return the start of
+    /// the last removed range in timeline order, independent of click order.
+    fn delete_picked(&mut self) -> Option<f64> {
+        let cut = self.cut.as_mut()?;
+        let segments = cut.segments();
+        let mut ranges = Vec::new();
+        for (a, b, _) in std::mem::take(&mut self.cut_picks) {
+            let kept = segments.iter().any(|s| !s.cut && if self.cut_gop {
+                s.start < b && a < s.end
+            } else {
+                (s.start - a).abs() < 1e-6 && (s.end - b).abs() < 1e-6
+            });
+            if kept && !ranges.contains(&(a, b)) { ranges.push((a, b)); }
+        }
+        ranges.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let last = ranges.last()?.0;
+        let snap = cut.snap;
+        cut.snap = Snap::Frame;
+        let mut total = 0.0;
+        for (i, &(a, b)) in ranges.iter().enumerate() {
+            cut.in_req = Some(a);
+            cut.out_req = Some(b);
+            cut.cut_selection();
+            if i > 0 { cut.merge_last_undo(); }
+            total += b - a;
+        }
+        cut.snap = snap;
+        cut.status = if ranges.len() == 1 { format!("Cut {total:.2} s") } else { format!("Cut {} clips, {total:.2} s", ranges.len()) };
+        Some(last)
     }
 
     fn cut_action(&mut self, action: CutAction) {
@@ -6421,7 +6462,12 @@ impl App {
             if let Some(to) = to {
                 let end = if self.wrap.is_finite() { (self.wrap - 0.05).max(0.0) } else { f64::MAX };
                 self.playing = false;
-                self.seek_all(to.min(end), true);
+                if matches!(action, CutAction::ClipEdge(_) | CutAction::NextClip) {
+                    self.seek_all(to, true);
+                    self.adopt_seek = false;
+                } else {
+                    self.seek_all(to.min(end), true);
+                }
             }
             return;
         }
@@ -6470,33 +6516,7 @@ impl App {
             CutAction::Split => {
                 if !cut.split(split_at) { cut.status = "No split here: already a boundary, or inside a cut".into(); }
             }
-            CutAction::DeletePicked => {
-                let picks = std::mem::take(&mut self.cut_picks);
-                if !picks.is_empty() {
-                    // The same range picked on both rows is one cut.
-                    let mut ranges: Vec<(f64, f64)> = Vec::new();
-                    for (a, b, _) in picks {
-                        if (self.cut_gop || cut.segments().iter().any(|s| !s.cut && (s.start - a).abs() < 1e-6 && (s.end - b).abs() < 1e-6))
-                            && !ranges.iter().any(|r| (r.0 - a).abs() < 1e-6 && (r.1 - b).abs() < 1e-6) { ranges.push((a, b)); }
-                    }
-                    if ranges.is_empty() { return; }
-                    // A picked piece is already bounded by edits; don't expand it
-                    // if the snap mode has changed since those boundaries were made.
-                    // One undo step for the whole set.
-                    let snap = cut.snap;
-                    cut.snap = Snap::Frame;
-                    let mut total = 0.0;
-                    for (i, (a, b)) in ranges.iter().enumerate() {
-                        cut.in_req = Some(*a);
-                        cut.out_req = Some(*b);
-                        cut.cut_selection();
-                        if i > 0 { cut.merge_last_undo(); }
-                        total += b - a;
-                    }
-                    cut.snap = snap;
-                    cut.status = if ranges.len() == 1 { format!("Cut {total:.2} s") } else { format!("Cut {} clips, {total:.2} s", ranges.len()) };
-                }
-            }
+            CutAction::DeletePicked => { self.delete_picked(); }
             CutAction::Apply => {
                 if let Some((a, b)) = self.cut_restore.take() {
                     if cut.segments().iter().any(|s| s.cut && (s.start-a).abs() < 1e-6 && (s.end-b).abs() < 1e-6) {
@@ -13356,21 +13376,30 @@ mod tests {
         assert_eq!(app.cut.as_ref().unwrap().splits(), &[1.0, 2.0, 3.0]);
         app.cut_picks = vec![(0.0, 1.0, false), (2.0, 3.0, false), (3.0, 4.0, false), (2.0, 3.0, true), (3.0, 4.0, true)];
 
-        // At a split, Backspace targets the clip starting there, even with other clips picked.
+        // Delete selected clips in reverse click order, with the playhead elsewhere.
         let picks = app.cut_picks.clone();
-        app.t = 1.0;
+        app.cut_picks = vec![(2.0, 3.0, true), (0.0, 1.0, false), (2.0, 3.0, false)];
+        app.t = 1.5;
         app.key(Key::Backspace);
-        assert_eq!(app.cut.as_ref().unwrap().cuts(), &[(1.0, 2.0)]);
-        app.key(Key::Backspace);
+        assert_eq!(app.cut.as_ref().unwrap().cuts(), &[(0.0, 1.0), (2.0, 3.0)]);
+        assert_eq!(app.t, 3.0);
         app.key(Key::Undo);
         assert!(app.cut.as_ref().unwrap().cuts().is_empty());
 
-        // With no picks, the playhead alone still identifies the clip.
+        // With no picks, delete the current clip and land on the next kept clip.
         app.t = 2.5;
         assert!(app.cut_picks.is_empty());
         app.key(Key::Backspace);
         assert_eq!(app.cut.as_ref().unwrap().cuts(), &[(2.0, 3.0)]);
-        app.key(Key::Undo);
+        assert_eq!(app.t, 3.0);
+        app.t = 1.0;
+        app.key(Key::Backspace);
+        assert_eq!(app.cut.as_ref().unwrap().cuts(), &[(1.0, 3.0)]);
+        assert_eq!(app.t, 3.0);
+        app.key(Key::Backspace);
+        assert_eq!(app.cut.as_ref().unwrap().cuts(), &[(1.0, 4.0)]);
+        assert_eq!(app.t, 3.0, "no later clip");
+        for _ in 0..3 { app.key(Key::Undo); }
 
         // The Delete button cuts the picked set as one undo step.
         app.cut_picks = picks;

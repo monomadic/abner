@@ -109,7 +109,7 @@ keys:
   < >  (, .)   frame-step back / forward
   ← →          seek ±1s
   [ ]          slow down / speed up playback
-  Backspace    Sources: close selected clips (or focused clip); Timeline: delete the clip under the playhead;
+  Backspace    Sources: close selected clips (or focused clip); Timeline: delete selected clips or the clip under the playhead;
                otherwise reset playback speed
   Option-drag  duplicate a clip in the Sources pane
   1..9         show clip 1, 2, … directly
@@ -492,6 +492,23 @@ fn titlebar_click_interval() -> std::time::Duration {
     }
     #[cfg(not(target_os = "macos"))]
     { std::time::Duration::from_millis(500) }
+}
+
+fn timeline_chord(key: &WinitKey, mods: ModifiersState) -> Option<Key> {
+    let command = mods == ModifiersState::SUPER;
+    let control = mods == ModifiersState::CONTROL;
+    match key {
+        WinitKey::Named(NamedKey::ArrowLeft) if command => Some(Key::ClipStart),
+        WinitKey::Named(NamedKey::ArrowRight) if command => Some(Key::ClipEnd),
+        WinitKey::Character(s) if command && s.eq_ignore_ascii_case("a") => Some(Key::SelectAll),
+        WinitKey::Character(s) if control => match s.to_ascii_lowercase().as_str() {
+            "a" | "b" => Some(Key::ClipStart),
+            "e" => Some(Key::ClipEnd),
+            "w" => Some(Key::NextClip),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 struct Runner {
@@ -1040,24 +1057,13 @@ impl Runner {
                     if let Some(w)=&self.window {w.request_redraw();}
                     return;
                 }
-                // The timeline's own chords: ⌘← / ⌘→ and ⌃B / ⌃E the clip's
+                // The timeline's own chords: ⌘← / ⌘→ and ⌃A / ⌃E the clip's
                 // start / end, ⌃W the next clip, ⌘A every clip. Off the
                 // timeline they stay what they were.
                 let bare = event.key_without_modifiers();
-                let timeline = match &bare {
-                    _ if !self.app.timeline_keys() || self.mods.shift_key() || self.mods.alt_key() => None,
-                    WinitKey::Named(NamedKey::ArrowLeft) if command && !control => Some(Key::ClipStart),
-                    WinitKey::Named(NamedKey::ArrowRight) if command && !control => Some(Key::ClipEnd),
-                    WinitKey::Character(s) if command && !control && s.eq_ignore_ascii_case("a") => Some(Key::SelectAll),
-                    WinitKey::Character(s) if control && !command => match s.to_ascii_lowercase().as_str() {
-                        "b" => Some(Key::ClipStart),
-                        "e" => Some(Key::ClipEnd),
-                        "w" => Some(Key::NextClip),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                if let Some(key) = timeline {
+                if self.app.timeline_keys()
+                    && let Some(key) = timeline_chord(&bare, self.mods)
+                {
                     self.app.key(key);
                     self.apply_cmds(event_loop);
                     if let Some(w) = &self.window { w.request_redraw(); }
@@ -1133,6 +1139,7 @@ impl Runner {
                     WinitKey::Character(s) => s.chars().next().map(Key::Char),
                     _ => None,
                 };
+                if event.repeat && self.app.timeline_keys() && key == Some(Key::Backspace) { return; }
                 if event.repeat && matches!(key, Some(Key::Char('m' | 'M' | 's' | 'S') | Key::SaveProject | Key::DuplicateSources | Key::OpenFiles)) {
                     return;
                 }
@@ -1552,6 +1559,13 @@ impl ApplicationHandler<Option<WindowId>> for Desktop {
 mod titlebar_tests {
     use super::*;
     use std::time::Duration;
+    #[test]
+    fn timeline_clip_start_shortcuts() {
+        assert_eq!(timeline_chord(&WinitKey::Named(NamedKey::ArrowLeft), ModifiersState::SUPER), Some(Key::ClipStart));
+        assert_eq!(timeline_chord(&WinitKey::Character("a".into()), ModifiersState::CONTROL), Some(Key::ClipStart));
+        assert_eq!(timeline_chord(&WinitKey::Character("a".into()), ModifiersState::SUPER), Some(Key::SelectAll));
+    }
+
     #[test]
     fn double_click_requires_nearby_presses_without_a_drag() {
         let mut click = HeaderClick::default();

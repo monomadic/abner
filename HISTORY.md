@@ -2,7 +2,7 @@
 
 ## 2026-12-08 — Timeline Backspace
 
-Backspace deletes the clip under the playhead in one undo step. At a split it deletes the clip starting there. In a removed range it leaves the timeline alone. The footer’s Delete button still operates on the selection.
+Backspace deletes the selection in one undo step, or the clip under the playhead when nothing is selected. It pauses and moves to the start of the first kept clip after the last deletion. With no later clip, the playhead stays in place. Command–Left, Control–A and Control–B go to the current clip’s exact start.
 
 ## 2026-12-08 — Reopen files in their existing project
 

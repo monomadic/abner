@@ -129,7 +129,7 @@ frame's true pts is adopted back into the clock, so stepping can't accumulate dr
 | `S` | save the focused mask in mask mode |
 | `Z` | reset zoom |
 | `[` `]` | slow down / speed up playback (0.25×–4×) |
-| `Backspace` | Sources: close selected clips (or focused clip if none selected); Timeline: delete the clip under the playhead; otherwise reset playback speed |
+| `Backspace` | Sources: close selected clips (or focused clip if none selected); Timeline: delete selected clips (or the clip under the playhead) and jump to the next kept clip; otherwise reset playback speed |
 | `Option`-drag | Duplicate the dragged clip at the drop position in Sources; upper/lower card halves insert before/after, blank space below appends |
 | `F` | fullscreen (borderless, same Space, instant) |
 | `Enter` | the current video alone, fullscreen (again or `Esc` to return) |
@@ -204,7 +204,7 @@ chapters, the picture and sound as clips, subtitles and keyframes on one time ax
 | `⌘Z` | undo |
 | `←` `→` / `⇧←` `⇧→` | step a frame / a keyframe (`⌥←` `⌥→` step a keyframe on every page but Export) |
 | `B` / `E` | make the playhead the beginning / end of the clip it is in: a split there, with the part of the clip before / after it removed |
-| `⌘←` or `⌃B` / `⌘→` or `⌃E` | go to the start / last frame of the clip under the playhead |
+| `⌘←`, `⌃A`, or `⌃B` / `⌘→` or `⌃E` | go to the start / last frame of the clip under the playhead |
 | `⌃W` | go to the start of the next clip, if there is one |
 | `⌘A` | pick every clip |
 | `⌘E` | export `<name>.cut.<ext>` beside the source |
