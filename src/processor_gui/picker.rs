@@ -779,8 +779,11 @@ impl Panel {
             for (n, &i) in catalog.visible.iter().enumerate() {
                 let row = catalog.row(n, area);
                 if hit(row, x, y) {
+                    let was_focused = self.selected == i;
                     self.pick_candidate(i);
-                    if hit(PickerLayout::checkbox(row), x, y) {
+                    if was_focused || hit(PickerLayout::checkbox(row), x, y)
+                        || !self.picker.as_ref().unwrap().members.contains(&self.descriptors[i].id)
+                    {
                         self.toggle_candidate();
                     }
                     return true;
@@ -1986,6 +1989,30 @@ mod tests {
         panel.open_picker();
         assert_eq!(panel.catalog_visible(), [0, 1, 2]);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn row_clicks_check_on_focus_and_toggle_on_repeat() {
+        let mut p = catalog();
+        let vp = (1280., 800.);
+        p.open_picker();
+        let list = p.picker_layout(vp).list;
+        let row_click = |p: &mut Panel, i| {
+            let row = p.catalog_row(i, list);
+            p.picker_click(row.x + 35., row.y + 12., vp);
+            assert_eq!(p.selected, i);
+        };
+        row_click(&mut p, 0);
+        row_click(&mut p, 1);
+        row_click(&mut p, 0);
+        assert_eq!(p.picker.as_ref().unwrap().members, ["example.a", "example.b"]);
+        row_click(&mut p, 0);
+        assert_eq!(p.picker.as_ref().unwrap().members, ["example.b"]);
+        let check = PickerLayout::checkbox(p.catalog_row(1, list));
+        p.picker_click(check.x + 5., check.y + 5., vp);
+        assert!(p.picker.as_ref().unwrap().members.is_empty());
+        p.picker_click(check.x + 5., check.y + 5., vp);
+        assert_eq!(p.picker.as_ref().unwrap().members, ["example.b"]);
     }
 
     #[test]
