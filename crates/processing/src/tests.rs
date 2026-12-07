@@ -113,3 +113,27 @@ fn chain_is_terminal_after_finish_or_failure() {
     assert!(c.process(bad).is_err());
     assert!(c.process(frame(1)).is_err());
 }
+
+#[test]
+fn references_follow_the_original_timeline_and_expire_with_the_job() {
+    use abner_processor_api::SourceLookup;
+    struct Reader(Option<SourceLookup>);
+    impl Session for Reader {
+        fn set_source_lookup(&mut self, lookup: SourceLookup) -> bool { self.0 = Some(lookup); true }
+        fn output_dimensions(&self) -> [usize;2] { [2,2] }
+        fn cancellation(&self) -> Cancellation { Cancellation::default() }
+        fn progress(&self) -> Progress { Progress::default() }
+    }
+    let mut refs = source_reference::SourceReferences::default();
+    let mut reader = Reader(None);
+    refs.attach(&mut reader);
+    let lookup = reader.0.unwrap();
+    for n in 0..3 { let mut f = frame(n); f.pixels.fill(n as u16); refs.capture_rgb(&f,72).unwrap(); }
+    assert!(refs.capture_rgb(&frame(3),72).is_err());
+    assert_eq!(lookup(1,[1,48]).unwrap().pixels[0],0);
+    assert_eq!(lookup(2,[1,48]).unwrap().pixels[0],1);
+    refs.capture_rgb(&frame(3),72).unwrap();
+    assert!(lookup(5,[1,24]).is_err());
+    drop(refs);
+    assert!(lookup(3,[1,24]).is_err());
+}

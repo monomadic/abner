@@ -3300,6 +3300,7 @@ pub(crate) fn pipeline_export_with_inputs(
                 cancel.check().map_err(anyhow::Error::msg)?;
                 active.lock().unwrap().clear();
                 pool.settle(true);
+                let mut references = abner_processing::source_reference::SourceReferences::default();
                 let (mut sessions, dims, mut source) = registry.with(|registry| -> Result<_> {
                 let mut dims = [cw as usize, ch as usize];
                 let mut stage_rate = processor_gui::rational(info.fps);
@@ -3318,6 +3319,7 @@ pub(crate) fn pipeline_export_with_inputs(
                     let key = format!("{id}|{settings}|{width}x{height}");
                     let mut made = pool.take(key, || f.create(width, height, &settings)).map_err(anyhow::Error::msg)?;
                     made.configure_input_rate(stage_rate).map_err(anyhow::Error::msg)?;
+                    references.attach(made.as_mut());
                     stage_rate = f.output_rate(&settings, stage_rate).map_err(anyhow::Error::msg)?;
                     let mut session = abner_processor_api::bind(f, made, inputs.bindings.get(id).cloned().unwrap_or_default())
                         .map_err(anyhow::Error::msg)?;
@@ -3424,6 +3426,7 @@ pub(crate) fn pipeline_export_with_inputs(
                     Ok(())
                 };
                 while let Some(f) = feed.next(cancel)? {
+                    references.capture_video(&f, PROCESSOR_BATCH_BYTES).map_err(anyhow::Error::msg)?;
                     // Planned from the format the frame arrives in: the reader
                     // already converted to the plan it predicted, so the first
                     // stage normally takes it as is (and converts if not).

@@ -14,6 +14,7 @@ type Kept = Rc<RefCell<Box<dyn Session>>>;
 /// [`Pool`] keeps the session for the next job.
 struct Lent(Kept);
 impl Session for Lent {
+    fn set_source_lookup(&mut self, lookup: abner_processor_api::SourceLookup) -> bool { self.0.borrow_mut().set_source_lookup(lookup) }
     fn configure_input_rate(&mut self, rate: abner_processor_api::Rate) -> Result<()> {
         self.0.borrow_mut().configure_input_rate(rate)
     }

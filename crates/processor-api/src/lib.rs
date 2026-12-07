@@ -57,8 +57,12 @@ pub struct Descriptor {
     /// Each one's `description` is its hover tooltip.
     pub presets: Vec<Preset>,
 }
+/// Look up the source sample covering an output timestamp on this job's timeline.
+pub type SourceLookup = std::rc::Rc<dyn Fn(i64, [u32; 2]) -> Result<Arc<Frame>>>;
+
 /// Legacy packed full-range RGB16, SDR Rec.709; no alpha. Use `VideoFrame`
 /// through negotiated session methods for other layouts. The host converts.
+#[derive(Clone)]
 pub struct Frame {
     pub width: usize,
     pub height: usize,
@@ -234,6 +238,10 @@ pub struct Capabilities {
 /// through format_pairs/configure_format/process_video/finish_video. Conversion
 /// belongs to the host; plugins only implement their declared native layouts.
 pub trait Session {
+    /// Opt in to the timestamp-aligned original RGB16 frame at chain entry.
+    /// The lookup belongs to this job and is replaced when a session is reused.
+    fn set_source_lookup(&mut self, _lookup: SourceLookup) -> bool { false }
+
     /// Nominal source rate used by the host's Factory::output_rate declaration.
     /// Called before processing each segment, including after reset. Retiming
     /// implementations must use this rate rather than infer it from frame durations.

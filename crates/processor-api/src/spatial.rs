@@ -148,6 +148,7 @@ struct BoundSession {
     bindings: SpatialBindings,
 }
 impl Session for BoundSession {
+    fn set_source_lookup(&mut self, lookup: crate::SourceLookup) -> bool { self.inner.set_source_lookup(lookup) }
     fn configure_input_rate(&mut self, rate: crate::Rate) -> Result<()> { self.inner.configure_input_rate(rate) }
     fn configure_format(&mut self, pair: crate::FormatPair) -> Result<()> {
         if pair != crate::FormatPair::RGB16 || !self.inner.format_pairs().contains(&pair) {

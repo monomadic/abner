@@ -990,6 +990,7 @@ fn render_inner(
     let [w, h] = [r.info.width, r.info.height];
     r.inputs.validate_geometry(w,h)?;
     let downsized = r.chain.iter().any(|(_, s)| split_downsize(s).1 > 1);
+    let mut references = abner_processing::source_reference::SourceReferences::default();
     let (mut sessions, dims) = registry.with(|registry| -> Result<_, String> {
     let mut sessions: Vec<Box<dyn Session>> = Vec::new();
     let mut dims = [w as usize, h as usize];
@@ -1038,6 +1039,7 @@ fn render_inner(
         let key = format!("{id}|{settings}|{}x{}", stage_dims[0], stage_dims[1]);
         let mut made = kept.sessions.take(key, || factory.create(stage_dims[0], stage_dims[1], settings))?;
         made.configure_input_rate(stage_rate)?;
+        references.attach(made.as_mut());
         stage_rate = factory.output_rate(settings, stage_rate)?;
         let mut session = abner_processor_api::bind(factory, made, r.inputs.bindings.get(id).cloned().unwrap_or_default())?;
         if let Some(target) = r.target {
@@ -1207,6 +1209,7 @@ fn render_inner(
             let Some((input, before, source_pts)) = next_item()? else {
                 break;
             };
+            references.capture_video(&input, r.budget)?;
             let pts = (source_pts * 1e6).round() as i64;
             if originals.len() >= count { return Err("Processor buffered too many frames for preview".into()); }
             originals.insert(pts, (before, source_pts));

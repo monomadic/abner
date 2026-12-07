@@ -8,6 +8,7 @@ pub mod movie_output;
 pub mod negotiation;
 pub mod progress;
 pub mod reuse;
+pub mod source_reference;
 use abner_processor_api::{Cancellation, Frame, InputRequirement, Registry, Result, Role, Session};
 use serde::{Deserialize, Serialize};
 
@@ -97,6 +98,7 @@ pub fn finish_stage(
 /// An owned chain for complete streaming jobs. Drop/recreate at cuts or seeks.
 /// Keeps terminal state so failed/finished sessions cannot accidentally be reused.
 pub struct Chain {
+    references: source_reference::SourceReferences,
     sessions: Vec<Box<dyn Session>>,
     cancellation: Cancellation,
     budget: usize,
@@ -146,17 +148,19 @@ impl Chain {
                 ));
             }
         }
+        let mut references = source_reference::SourceReferences::default();
         let mut dimensions = [width, height];
         let mut sessions = Vec::new();
         for stage in stages {
             cancellation.check()?;
-            let session = abner_processor_api::create_bound(
+            let mut session = abner_processor_api::create_bound(
                 registry.get(&stage.processor)?,
                 dimensions[0],
                 dimensions[1],
                 &stage.settings,
                 std::mem::take(&mut inputs),
             )?;
+            references.attach(session.as_mut());
             dimensions = session.output_dimensions();
             if dimensions.contains(&0)
                 || dimensions.iter().any(|&v| v > 8192)
@@ -167,6 +171,7 @@ impl Chain {
             sessions.push(session);
         }
         Ok(Self {
+            references,
             sessions,
             cancellation,
             budget,
@@ -220,13 +225,13 @@ impl Chain {
             .as_ref()
             .ok_or("negotiate formats before processing")?;
         self.started = true;
-        let result = plan.process(
+        let result = self.references.capture_video(&frame, self.budget).and_then(|()| plan.process(
             &mut self.sessions,
             0,
             vec![frame],
             &self.cancellation,
             self.budget,
-        );
+        ));
         if result.is_err() {
             self.closed = true;
         }
@@ -275,13 +280,13 @@ impl Chain {
             return Err("processing chain is closed or uses negotiated frames".into());
         }
         self.started = true;
-        let result = process_chain(
+        let result = self.references.capture_rgb(&frame, self.budget).and_then(|()| process_chain(
             &mut self.sessions,
             0,
             vec![frame],
             &self.cancellation,
             self.budget,
-        );
+        ));
         if result.is_err() {
             self.closed = true;
         }
