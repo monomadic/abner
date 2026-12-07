@@ -35,6 +35,7 @@ mod media_packets;
 mod media_io;
 mod animated_webp;
 mod recent;
+mod workspace_theme;
 mod render;
 mod render_log;
 mod schedule;

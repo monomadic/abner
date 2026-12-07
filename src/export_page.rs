@@ -1698,13 +1698,12 @@ impl Page {
                 Action::Play|Action::Step(_)|Action::Keyframe(_)=>{
                     let index=match a {Action::Keyframe(false)=>7,Action::Step(false)=>8,Action::Play=>9,Action::Step(true)=>10,_=>11};
                     if hovered&&!disabled {surface(items,r,0x303030,6.);}
-                    items.push(Item::FrameIcon{x:r.x,y:r.y+if a==Action::Play{0.}else{5.},index});
+                    items.push(Item::PaintedFrameIcon { x: r.x, y: r.y + if a == Action::Play { 0. } else { 5. },
+                        index, tint: None, opacity: if disabled { 0.35 } else { 1. } });
                     if self.playing() && a==Action::Play {
                         surface(items,r,0x168be0,17.);
                         for x in [r.x+12.,r.x+20.] {surface(items,RectPx{x,y:r.y+10.,w:3.,h:14.},0xffffff,0.);}
                     }
-                    // A veil of the attachment's own black dims a dead control.
-                    if disabled {surface_alpha(items,r,[0.,0.,0.,0.65],if a==Action::Play{17.}else{0.});}
                 }
                 Action::EditFilename=>{
                     let value=self.filename_edit.clone().unwrap_or_else(||self.destination_name());

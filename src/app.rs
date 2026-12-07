@@ -3768,6 +3768,12 @@ impl App {
             }
             let lifting = self.recent.animate(dt);
             let mut desc = self.launch_frame(vp);
+            if self.header_theme == crate::config::HeaderTheme::Light
+                && !desc.items.iter().any(|item| matches!(item, Item::Plate { .. }))
+            {
+                desc.clear = hex_color(crate::workspace_theme::PAPER);
+                crate::workspace_theme::light(&mut desc.items);
+            }
             desc.thumbs = self.recent.uploads();
             // The floor moves at the clip's own rate: wake for its next
             // frame instead of running the loop hot at the display's.
@@ -3965,6 +3971,7 @@ impl App {
         self.tick_cut_hot(dt);
 
         // ---- draw list ----
+        let light = self.show_ui && self.header_theme == crate::config::HeaderTheme::Light;
         let mut items = Vec::new();
         if self.cut_mode {
             let width = self.cut_lanes().video.w;
@@ -3975,9 +3982,9 @@ impl App {
             }
             self.cut_last_t = self.t;
         }
-        if !self.processors.open && !self.export_page.open {
-            self.draw_source_workspace(&mut items, vp);
-        }
+        let timeline = if !self.processors.open && !self.export_page.open {
+            self.draw_source_workspace(&mut items, vp)
+        } else { 0..0 };
 
         let segment = self
             .cut
@@ -4151,7 +4158,12 @@ impl App {
                         self.cursor_inside && !self.dropdown_open() && contains(button, self.cursor.0, self.cursor.1));
                 }
             }
+            if light {
+                crate::workspace_theme::light(&mut items[..timeline.start]);
+                crate::workspace_theme::light(&mut items[timeline.end..]);
+            }
             self.build_header(&mut items);
+            let after_header = items.len();
             if !self.export_page.open {
                 if !self.processors.open { self.build_status_line(&mut items, vp); }
                 self.draw_footer_end(&mut items);
@@ -4176,8 +4188,10 @@ impl App {
                     &format!("{} – {} · Applied when you render this segment on Timeline.", fmt_hms(d.start), fmt_hms(d.end)));
             }
             if self.processors.open { self.processors.draw_picker(&mut items, self.page_viewport()); }
+            if light { crate::workspace_theme::light(&mut items[after_header..]); }
         }
         if self.fullscreen_rail_available() {
+            let overlay_start = items.len();
             let viewport = self.page_viewport();
             if viewport.panel_visible() {
                 items.push(Item::Clip(None));
@@ -4194,6 +4208,9 @@ impl App {
                 }
                 self.processors.draw_picker(&mut items, viewport);
             }
+            if self.header_theme == crate::config::HeaderTheme::Light {
+                crate::workspace_theme::light(&mut items[overlay_start..]);
+            }
         }
         let animating = self.source_copy.is_some() || self.export_page.has_jobs() || self.export_page.playing() || self.processors.animating()
             || (self.export_page.open && self.export_page.queue_fold.animating())
@@ -4204,7 +4221,7 @@ impl App {
             || self.rail_sliding();
         FrameDesc {
             // Timeline's page is black, so the canvas's rounded corners cut into black.
-            clear: if self.cut_mode && self.show_ui { [0.0, 0.0, 0.0, 1.0] } else { FRAME_BG },
+            clear: if light { hex_color(crate::workspace_theme::PAPER) } else if self.cut_mode && self.show_ui { [0.0, 0.0, 0.0, 1.0] } else { FRAME_BG },
             uploads,
             plate: None,
             thumbs: {
@@ -4764,7 +4781,7 @@ impl App {
     fn header_controls(&self) -> Vec<Control> {
         let mut controls = self.mode_selector().controls();
         controls.push(Control::new(self.sidebar_toggle(), "", self.sidebar_visible, Action::ToggleSources));
-        controls.push(Control::new(self.theme_toggle(), "Switch header theme", false, Action::ToggleTheme));
+        controls.push(Control::new(self.theme_toggle(), "Switch workspace theme", false, Action::ToggleTheme));
         if self.has_inspector_toggle() {
             controls.push(Control::new(self.inspector_toggle(), "", self.show_inspector, Action::ToggleInspector));
         }
@@ -5207,13 +5224,14 @@ impl App {
         }
     }
 
-    fn draw_source_workspace(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
+    fn draw_source_workspace(&self, items: &mut Vec<Item>, vp: (f32, f32)) -> std::ops::Range<usize> {
         let board = self.workspace().surface;
         board.draw(items, self.show_ui, |items| self.draw_workspace_video(items, board));
         if self.show_ui {
-            if self.cut_mode { self.build_cut_hud(items, vp); }
+            if self.cut_mode { return self.build_cut_hud(items, vp); }
             else { self.build_hud(items, vp); }
         }
+        0..0
     }
 
     fn draw_workspace_video(&self, items: &mut Vec<Item>, board: Canvas) {
@@ -5899,17 +5917,24 @@ impl App {
         let x0 = (w - row_w) / 2.0;
         let y0 = top + ((bottom - top) - row_h) / 2.0;
 
+        let light = self.header_theme == crate::config::HeaderTheme::Light;
+        let caption = if light { hex_color(0x50534e) } else { INK_MUTED };
+        if light {
+            items.push(Item::Rect(RectItem { radius: 10., ..RectItem::new(
+                RectPx { x: x0 - 10., y: y0 - 6., w: row_w + 20., h: row_h + 12. },
+                hex_color(crate::workspace_theme::PAPER)) }));
+        }
         let head = TextItem {
             valign: VAlign::Middle,
             tracking: 10.0 * 0.09,
-            ..TextItem::new(x0, y0 + RECENT_HEAD / 2.0, 10.0, INK_MUTED, "RECENT")
+            ..TextItem::new(x0, y0 + RECENT_HEAD / 2.0, 10.0, caption, "RECENT")
         };
         items.push(Item::Text(head));
         let keys = if n == 1 { "⌘1".to_string() } else { format!("⌘1–{n}") };
         items.push(Item::Text(TextItem {
             align: Align::Right,
             valign: VAlign::Middle,
-            ..TextItem::new(x0 + row_w, y0 + RECENT_HEAD / 2.0, 10.0, INK_FAINT, keys)
+            ..TextItem::new(x0 + row_w, y0 + RECENT_HEAD / 2.0, 10.0, if light { caption } else { INK_FAINT }, keys)
         }));
 
         let ty = y0 + RECENT_HEAD + RECENT_STEP + STACK_RISE;
@@ -6029,13 +6054,13 @@ impl App {
                 items.push(Item::Text(TextItem {
                     valign: VAlign::Middle,
                     max_width: Some(TILE_W / 2.0),
-                    ..TextItem::new(r.x, my, 11.0, INK_MUTED, size)
+                    ..TextItem::new(r.x, my, 11.0, caption, size)
                 }));
                 items.push(Item::Text(TextItem {
                     align: Align::Right,
                     valign: VAlign::Middle,
                     max_width: Some(TILE_W / 2.0),
-                    ..TextItem::new(r.x + r.w, my, 11.0, INK_MUTED, fps)
+                    ..TextItem::new(r.x + r.w, my, 11.0, caption, fps)
                 }));
             }
             self.recent.hits.push(rest);
@@ -7548,7 +7573,7 @@ impl App {
         }
     }
 
-    fn build_cut_hud(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
+    fn build_cut_hud(&self, items: &mut Vec<Item>, vp: (f32, f32)) -> std::ops::Range<usize> {
         let l = self.workspace();
         let cut = self.cut.as_ref().unwrap();
         let rule = mix(0x050506, 0xffffff, 0.06);
@@ -7563,8 +7588,6 @@ impl App {
         // The transport and the lanes are opaque grounds painted AFTER
         // the rail, so nothing the rail overran shows through them.
         items.push(Item::Rect(RectItem::new(l.transport, hex_color(CUT_BAR))));
-        items.push(Item::Rect(RectItem::new(l.timeline, hex_color(CUT_TL))));
-        items.push(Item::Rect(RectItem::new(RectPx { h: 1.0, ..l.timeline }, rule)));
 
         // ---- Figma timeline header ----
         let controls = self.controls();
@@ -7605,7 +7628,12 @@ impl App {
         }
 
         self.build_cut_inspector(items);
+        let start = items.len();
+        let ground = if self.header_theme == crate::config::HeaderTheme::Light { 0x3c3a3a } else { CUT_TL };
+        items.push(Item::Rect(RectItem::new(l.timeline, hex_color(ground))));
+        items.push(Item::Rect(RectItem::new(RectPx { h: 1.0, ..l.timeline }, rule)));
         self.build_cut_timeline(items);
+        let timeline = start..items.len();
         for control in &controls {
             if control.r.y < vp.1 - CUT_STATUS_H {
                 self.draw_cut_control(items, control);
@@ -7620,6 +7648,7 @@ impl App {
                 bg: Some(TextBg { radius: 5.0, pad_x: 8.0, pad_y: 5.0, ..TextBg::new(hex_color(0x26282b)) }),
                 ..TextItem::new(if right { c.r.x + c.r.w - 8.0 } else { c.r.x + 8.0 }, c.r.y - 16.0, 10.5, hex_color(CUT_INK), text) }));
         }
+        timeline
     }
 
     /// One header tab, header button or toolbar icon.
@@ -7993,6 +8022,9 @@ impl App {
         let (a, b) = (t0, t0 + cut.span(v.w));
         let x_of = |t: f64| v.x + ((t - t0) * pps) as f32;
         let faint = mix(CUT_TL, 0xffffff, 0.25);
+        let ruler_ink = if self.header_theme == crate::config::HeaderTheme::Light {
+            hex_color(0xdeddd7)
+        } else { mix(CUT_TL, 0xffffff, 0.4) };
         let line = |items: &mut Vec<Item>, x: f32, y: f32, h: f32, w: f32, color: [f32; 4]| {
             items.push(Item::Rect(RectItem::new(RectPx { x, y, w, h }, color)));
         };
@@ -8021,7 +8053,7 @@ impl App {
             line(items, x, lanes.ruler.y, 14.0, 1.0, mix(CUT_TL, 0xffffff, 0.2));
             let s = t.round() as u64;
             let label = if cut.duration >= 3600.0 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{:02}:{:02}", s / 60, s % 60) };
-            ui_label(items, x + 5.0, lanes.ruler.y + 7.0, 9.5, mix(CUT_TL, 0xffffff, 0.4), label, Align::Left, 80.0);
+            ui_label(items, x + 5.0, lanes.ruler.y + 7.0, 9.5, ruler_ink, label, Align::Left, 80.0);
             t += step;
         }
 
@@ -10885,6 +10917,8 @@ mod tests {
             app.mouse_down(x, y);
             app.mouse_up();
             assert_eq!(app.header_theme, theme);
+            let frame = app.tick(0., app.vp, 1.);
+            assert_eq!(frame.clear, if theme == HeaderTheme::Light { hex_color(crate::workspace_theme::PAPER) } else { FRAME_BG });
             assert!(app.sidebar_visible);
         }
     }

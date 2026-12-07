@@ -509,6 +509,7 @@ pub enum Item {
     /// A recent file's thumbnail from atlas cell `slot`, clipped to a
     /// rounded rect of `radius` — the launch window's recent row.
     FrameIcon { x: f32, y: f32, index: usize },
+    PaintedFrameIcon { x: f32, y: f32, index: usize, tint: Option<[f32; 4]>, opacity: f32 },
     Thumb { r: RectPx, slot: usize, radius: f32, alpha: f32, cover: bool, clip_poster: bool },
     /// `style`: 0 the red / blue wash, 1 painted pixels only, 2 white on black,
     /// 3 a detection under review (proposed pixels at value 100, in orange).
@@ -1599,7 +1600,15 @@ impl Gpu {
                     p1: 0.0,
                     pad: 0.0,
                 }),
-                Item::FrameIcon { x, y, index } => {
+                Item::FrameIcon { x, y, index } | Item::PaintedFrameIcon { x, y, index, .. } => {
+                    let (mode, color) = match item {
+                        Item::PaintedFrameIcon { tint, opacity, .. } => {
+                            let mut color = tint.unwrap_or([1.; 4]);
+                            color[3] *= opacity;
+                            (if tint.is_some() { 17. } else { 14. }, color)
+                        }
+                        _ => (14., [1.; 4]),
+                    };
                     let (w, h) = self.frame_icon_sizes[*index];
                     let slot = recent::ATLAS + *index;
                     let tw = (THUMB_W * recent::ATLAS_COLS as u32) as f32;
@@ -1609,7 +1618,7 @@ impl Gpu {
                     push(&mut data, &mut batches, clip, None, Instance {
                         pos: [*x, *y], size: [w, h],
                         uv: [u/tw, v/th, (u+w*ICON_SCALE)/tw, (v+h*ICON_SCALE)/th],
-                        color: [0.0,0.0,0.0,1.0], mode:14.0,p0:0.0,p1:0.0,pad:0.0,
+                        color, mode, p0:0.0,p1:0.0,pad:0.0,
                     });
                 }
                 Item::Thumb { r, slot, radius, alpha, cover, clip_poster } => {

@@ -15,7 +15,7 @@
 # refuses to start and says which file and key.
 
 [window]
-# Workspace header appearance: dark or light.
+# Workspace appearance (including the header): dark or light.
 header_theme = "dark"
 # Finder opens start a separate process. Opt in to add them to this window.
 # --reuse-window / --new-window override this setting for the running process.
