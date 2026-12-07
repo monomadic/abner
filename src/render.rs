@@ -467,7 +467,7 @@ pub enum Item {
     /// bundled header face. Everything else stays `Item::Text`.
     Label(figleaf::Text),
     FooterSplit(RectPx),
-    /// A filled role badge followed by outlined format badges.
+    /// Filled role and transfer badges followed by outlined format badges.
     SourceFormatTags { bounds: figleaf::Rect, lead: (String, u32), labels: [String; 5] },
     TagRow { x: f32, y: f32, width: f32, labels: Vec<String>, compact: bool },
     /// Soft rectangular shadow. Inner shades the canvas edge; outer sits
@@ -1670,7 +1670,14 @@ impl Gpu {
                     let mut x = bounds.x;
                     let mut y = bounds.y;
                     let tags = std::iter::once((&lead.0, Some(lead.1)))
-                        .chain(labels.iter().map(|label| (label, None)));
+                        .chain(labels.iter().map(|label| {
+                            let fill = match label.as_str() {
+                                "COPY" => Some(0x20c45f),
+                                "ENCODE" => Some(0xff8800),
+                                _ => None,
+                            };
+                            (label, fill)
+                        }));
                     for (label, fill) in tags.filter(|(label, _)| !label.is_empty()) {
                         let Ok(metrics) = self.labels.measure(label, style) else { continue };
                         let width = metrics.advance.ceil() as f32 + 6.;
