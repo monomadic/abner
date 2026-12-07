@@ -866,7 +866,6 @@ impl Cut {
         &self.edit.cuts
     }
 
-    #[cfg(test)]
     pub fn splits(&self) -> &[f64] {
         &self.edit.splits
     }

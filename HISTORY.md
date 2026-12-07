@@ -2,7 +2,7 @@
 
 ## 2026-12-08 — File format badges
 
-The upper-left file card and fullscreen viewer show a colored source badge with resolution, frame rate, codec and container. Processor previews show their output resolution and rate.
+The upper-left file card and fullscreen viewer show a colored source badge followed by COPY or ENCODE, resolution, frame rate, codec and container. COPY means the current edits permit lossless packet transfer. Processor previews show their output resolution and rate.
 
 ## 2026-12-08 — Timeline Backspace
 

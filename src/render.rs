@@ -468,7 +468,7 @@ pub enum Item {
     Label(figleaf::Text),
     FooterSplit(RectPx),
     /// A filled role badge followed by outlined format badges.
-    SourceFormatTags { bounds: figleaf::Rect, lead: (String, u32), labels: [String; 4] },
+    SourceFormatTags { bounds: figleaf::Rect, lead: (String, u32), labels: [String; 5] },
     TagRow { x: f32, y: f32, width: f32, labels: Vec<String>, compact: bool },
     /// Soft rectangular shadow. Inner shades the canvas edge; outer sits
     /// behind a fitted video rectangle. Both use logical pixel widths.

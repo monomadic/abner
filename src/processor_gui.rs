@@ -492,14 +492,14 @@ fn resolution_tags(dims: [u32; 2], fps: f64) -> [String; 2] {
 }
 /// The last two badges describe an encoded file. In-memory previews have only
 /// output dimensions and cadence until an encoder writes them to a container.
-pub(crate) fn format_badges(bounds: figleaf::Rect, role: String, dims: [u32; 2], fps: f64,
+pub(crate) fn format_badges(bounds: figleaf::Rect, role: String, copyable: bool, dims: [u32; 2], fps: f64,
     file: Option<(&std::path::Path, &str)>) -> Item {
     let [resolution, cadence] = resolution_tags(dims, fps);
     let (codec, container) = file.map_or_else(Default::default, |(path, codec)| (
         codec.to_uppercase(), path.extension().unwrap_or_default().to_string_lossy().to_uppercase(),
     ));
     let color = if role == "SOURCE" { 0x36ffe1 } else { 0xff49ed };
-    Item::SourceFormatTags { bounds, lead: (role, color), labels: [resolution, cadence, codec, container] }
+    Item::SourceFormatTags { bounds, lead: (role, color), labels: [if copyable { "COPY" } else { "ENCODE" }.into(), resolution, cadence, codec, container] }
 }
 
 pub(crate) fn fullscreen_badge_bounds(cell: RectPx, picture: RectPx, row: usize) -> figleaf::Rect {
@@ -1451,6 +1451,7 @@ pub struct Panel {
     fps: f64,
     source: usize,
     source_dims: [u32; 2],
+    pub(crate) source_copyable: bool,
     list_scroll: f32,
     /// The active catalog chip.
     filter: picker::CatalogFilter,
@@ -1586,6 +1587,7 @@ impl Default for Panel {
             fps: 24.0,
             source: 0,
             source_dims: [16, 9],
+            source_copyable: true,
             list_scroll: 0.0,
             filter: picker::CatalogFilter::All,
             starred: Default::default(),
@@ -4275,7 +4277,7 @@ impl Panel {
     fn draw_chain_heading(&self, items: &mut Vec<Item>, viewport: PageViewport) {
         let header = Self::pipeline_header(viewport);
         draw_source_summary(items, RectPx { x: viewport.panel_x, y: HEADER_H, w: viewport.panel_width, h: SOURCE_SUMMARY_H },
-            self.source, self.source_dims, &self.filename, self.fps, &self.source_codec);
+            self.source, self.source_dims, &self.filename, self.fps, &self.source_codec, self.source_copyable);
         let (count, clear) = self.pipeline_heading(viewport);
         crate::app::sidebar_heading_reserving(items, header.x, header.y + header.h / 2.,
             header.w, "Pipeline", Some(count),
@@ -4552,7 +4554,7 @@ impl Panel {
                     let y = bottom.min(image_area.y + image_area.h) + 3. + row as f32 * 14.;
                     figleaf::Rect::new(x, y, (cell.x + cell.w - x).max(0.), 11.)
                 } else { fullscreen_badge_bounds(cell, picture, row) };
-                items.push(format_badges(bounds, role, dims, fps, file));
+                items.push(format_badges(bounds, role, preview.is_none() && self.source_copyable, dims, fps, file));
             }
         }
     }
@@ -5384,8 +5386,8 @@ mod tests {
                     let picture = items.iter().find_map(|item| match item {
                         Item::Video { r, p0: 0.0, .. } => Some(r), _ => None,
                     }).unwrap();
-                    let expected = if rendered { ["4K", "59.9FPS", "", ""] }
-                        else { ["1080P", "29.9FPS", "H264", "MKV"] };
+                    let expected = if rendered { ["ENCODE", "4K", "59.9FPS", "", ""] }
+                        else { ["COPY", "1080P", "29.9FPS", "H264", "MKV"] };
                     assert!(items.iter().any(|item| matches!(item, Item::SourceFormatTags { bounds, labels, .. }
                         if (!show_ui || bounds.x >= viewport.sidebar_width) && labels == &expected)));
                     let expected = if rendered { 3840.0 } else { 1920.0 };

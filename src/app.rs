@@ -2243,18 +2243,25 @@ impl App {
         else { self.select_workspace_mode(WorkspacePage::Export); }
     }
 
-    fn update_export_copy_availability(&mut self) {
-        let (_, chain) = self.processors.export_setup();
-        let reason = if self.videos.get(self.active).is_some_and(|v| v.info.codec == "webp") {
+    /// Whether the edited source can still be exported by copying packets,
+    /// independent of the user's choice to encode an otherwise copyable file.
+    fn source_copy_blocker(&self, slot: usize) -> Option<&'static str> {
+        let video = &self.videos[slot];
+        let cut = self.cut.as_ref().filter(|_| self.cut_video == slot);
+        if video.info.codec == "webp" {
             Some("WebP requires encoding")
-        } else if !chain.is_empty() {
+        } else if self.processors.modifies_video() || cut.is_some_and(Cut::has_segment_pipelines) {
             Some("Enabled processors require rendering")
-        } else if self.export_page.crop.is_some() || !self.crop_schedule().is_empty() {
+        } else if (slot == self.active && self.export_page.crop.is_some())
+            || cut.map_or(video.input_crop.is_some(), |c| !c.crops().is_empty()) {
             Some("Crop edits require rendering")
-        } else if self.cut.as_ref().filter(|_| self.active == self.cut_video)
-            .is_some_and(|c| !c.copy_ready()) {
+        } else if cut.is_some_and(|c| (!c.cuts().is_empty() || !c.splits().is_empty()) && !c.copy_ready()) {
             Some("Cut boundaries must be keyframes")
-        } else { None };
+        } else { None }
+    }
+
+    fn update_export_copy_availability(&mut self) {
+        let reason = self.source_copy_blocker(self.active);
         self.export_page.set_copy_unavailable(reason);
     }
 
@@ -4039,6 +4046,9 @@ impl App {
             let painted = m.pixels.iter().filter(|&&p| p != 0).count();
             self.mask_coverage = (m.id, m.revision, painted as f32 / m.pixels.len().max(1) as f32);
         }
+        if self.processors.open {
+            self.processors.source_copyable = self.source_copy_blocker(self.active).is_none();
+        }
         self.processors.source(
             self.active,
             [
@@ -5282,7 +5292,7 @@ impl App {
             let mut source_tags = |slot: usize, cell, picture, row| {
                 let info = &self.videos[slot].info;
                 let bounds = crate::processor_gui::fullscreen_badge_bounds(cell, picture, row);
-                items.push(crate::processor_gui::format_badges(bounds, "SOURCE".into(),
+                items.push(crate::processor_gui::format_badges(bounds, "SOURCE".into(), self.source_copy_blocker(slot).is_none(),
                     [info.width, info.height], info.fps, Some((&info.path, &info.codec))));
             };
             if mode == Mode::SideBySide {
@@ -5460,7 +5470,7 @@ impl App {
             let info = &self.videos[self.active].info;
             let name = info.path.file_name().unwrap_or_default().to_string_lossy();
             crate::processor_gui::draw_source_summary(items, RectPx { x: l.list.x, y: HEADER_H, w: l.panel,
-                h: crate::processor_gui::SOURCE_SUMMARY_H }, self.active, [info.width, info.height], &name, info.fps, &info.codec);
+                h: crate::processor_gui::SOURCE_SUMMARY_H }, self.active, [info.width, info.height], &name, info.fps, &info.codec, self.source_copy_blocker(self.active).is_none());
         }
         if l.panel >= SOURCE_COMPACT_W {
             sidebar_heading(items, l.list.x + 12., heading_y + RAIL_HEAD_H / 2., l.panel - 24., "Sources", Some(self.videos.len()));
@@ -12912,6 +12922,8 @@ mod tests {
         app.cut = Some(cut);
         app.cut_video = app.active;
         assert_eq!(app.encode_status().0, "PARTIAL RE-ENCODE");
+        assert!(app.source_copy_blocker(0).is_some());
+        assert!(app.source_copy_blocker(1).is_none());
         app.crop = Some(Crop { x: 0.0, y: 0.0, w: 160.0, h: 90.0 });
         assert_eq!(app.encode_status().0, "FULL RE-ENCODE");
         app.crop = None;
@@ -12924,9 +12936,11 @@ mod tests {
         assert_eq!(app.encode_status().0, "STREAM COPY", "another source has no timeline edits");
         app.videos[1].input_crop = Some(Crop { x: 0., y: 0., w: 160., h: 90. });
         assert_eq!(app.encode_status().0, "FULL RE-ENCODE", "saved source crop survives leaving its editor");
+        assert!(app.source_copy_blocker(1).is_some());
         app.videos[1].input_crop = None;
         app.export_page.prores = true;
         assert_eq!(app.encode_status().0, "FULL RE-ENCODE", "explicit codec conversion encodes pixels");
+        assert!(app.source_copy_blocker(1).is_none(), "choosing an encoder does not change source eligibility");
         app.export_page.prores = false;
         app.export_page.open = true;
         assert_eq!(app.encode_status().0, "FULL RE-ENCODE");

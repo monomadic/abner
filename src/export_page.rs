@@ -1476,7 +1476,7 @@ impl Page {
         // The clip card and its rule, as the Process sidebar leads with them.
         let name = info.path.file_name().unwrap_or_default().to_string_lossy();
         crate::processor_gui::draw_source_summary(items, RectPx { x: l.sidebar.x - SIDEBAR_PAD,
-            w: l.sidebar.w + 2. * SIDEBAR_PAD, ..l.sidebar }, source, [info.width, info.height], &name, info.fps, &info.codec);
+            w: l.sidebar.w + 2. * SIDEBAR_PAD, ..l.sidebar }, source, [info.width, info.height], &name, info.fps, &info.codec, self.copy_unavailable.is_none());
         let panel = settings.panel;
         crate::app::sidebar_heading(items, panel.x, panel.y - 18., panel.w, "Export Settings", None);
         crate::app::draw_sidebar_panel(items, panel);
@@ -1610,16 +1610,16 @@ impl Page {
                     p0: 0.,
                     p1: 0.,
                 });
-                let (role, fps, file) = if let Some(frame) = f.filter(|_| !self.original) {
+                let (role, copyable, fps, file) = if let Some(frame) = f.filter(|_| !self.original) {
                     if self.review.is_some() {
-                        ("EXPORT", self.review_fps, self.path.as_deref().map(|path| (path, self.review_codec.as_str())))
+                        ("EXPORT", self.export_lossless, self.review_fps, self.path.as_deref().map(|path| (path, self.review_codec.as_str())))
                     } else {
-                        ("PREVIEW", 1. / frame.frame_duration, None)
+                        ("PREVIEW", self.export_lossless, 1. / frame.frame_duration, None)
                     }
-                } else { ("SOURCE", info.fps, Some((info.path.as_path(), info.codec.as_str()))) };
+                } else { ("SOURCE", self.copy_unavailable.is_none(), info.fps, Some((info.path.as_path(), info.codec.as_str()))) };
                 items.push(crate::processor_gui::format_badges(
                     crate::processor_gui::fullscreen_badge_bounds(r, picture, 0),
-                    role.into(), [dims.0, dims.1], fps, file));
+                    role.into(), copyable, [dims.0, dims.1], fps, file));
             }
             if split.is_some() { items.push(Item::Clip(None)); }
             return;
