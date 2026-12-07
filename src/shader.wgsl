@@ -427,6 +427,10 @@ fn shade(in: Out) -> vec4<f32> {
             let col = ui_color(mix(in.color, in.border, k));
             return vec4<f32>(col.rgb, col.a * cov(d));
         }
+        case 17u: { // Single-color interface glyph, sampled from the icon atlas.
+            let color = ui_color(in.color);
+            return vec4<f32>(color.rgb, th.a * color.a);
+        }
         case 14u: {
             let half = in.size * 0.5;
             // Timeline posters meet the rest of the clip at a square edge.
