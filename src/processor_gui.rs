@@ -470,13 +470,45 @@ fn chain_rate(registry: &Registry, chain: &[(String, Value)], fps: f64) -> Resul
     }
     Ok(rate)
 }
-/// A frame rate as the UI writes it: 60, 29.97, 23.976.
-fn fps_label(fps: f64) -> String {
-    format!("{fps:.3}").trim_end_matches('0').trim_end_matches('.').to_owned()
+/// The frame size as people say it: the K classes go by the long side, so a
+/// scope crop or a portrait clip of a 4K frame is still 4K; below them, the
+/// short side as lines.
+fn resolution_label(dims: [u32; 2]) -> String {
+    let (long, short) = (dims[0].max(dims[1]), dims[0].min(dims[1]));
+    match long {
+        7680..=8192 => "8K".into(),
+        5760..=6144 => "6K".into(),
+        5120 => "5K".into(),
+        3840..=4096 => "4K".into(),
+        _ => format!("{short}P"),
+    }
 }
 fn resolution_tags(dims: [u32; 2], fps: f64) -> [String; 2] {
-    [format!("{}P", dims[1]), format!("{}FPS", fps_label(fps))]
+    // A fractional rate is cut to one decimal, never rounded up: 23.976 reads
+    // 23.9, so it cannot be taken for a true 24.
+    let cadence = if (fps - fps.round()).abs() < 1e-6 { format!("{fps:.0}") }
+        else { format!("{:.1}", (fps * 10.).floor() / 10.) };
+    [resolution_label(dims), format!("{cadence}FPS")]
 }
+/// The last two badges describe an encoded file. In-memory previews have only
+/// output dimensions and cadence until an encoder writes them to a container.
+pub(crate) fn format_badges(bounds: figleaf::Rect, role: String, dims: [u32; 2], fps: f64,
+    file: Option<(&std::path::Path, &str)>) -> Item {
+    let [resolution, cadence] = resolution_tags(dims, fps);
+    let (codec, container) = file.map_or_else(Default::default, |(path, codec)| (
+        codec.to_uppercase(), path.extension().unwrap_or_default().to_string_lossy().to_uppercase(),
+    ));
+    let color = if role == "SOURCE" { 0x36ffe1 } else { 0xff49ed };
+    Item::SourceFormatTags { bounds, lead: (role, color), labels: [resolution, cadence, codec, container] }
+}
+
+pub(crate) fn fullscreen_badge_bounds(cell: RectPx, picture: RectPx, row: usize) -> figleaf::Rect {
+    let x = picture.x.max(cell.x) + 8.;
+    // Use the top letterbox when possible, otherwise overlay the picture.
+    let y = (picture.y - 32.).max(cell.y + 8.) + 14. * row as f32;
+    figleaf::Rect::new(x, y, (cell.x + cell.w - 8. - x).max(0.), 11.)
+}
+
 fn numeric(min: f64, max: f64, integer: bool, fraction: f64) -> Value {
     let v = min + fraction.clamp(0.0, 1.0) * (max - min);
     if integer {
@@ -4485,11 +4517,12 @@ impl Panel {
         for second in [false, true] {
             if second && mode != Mode::SideBySide { break; }
             let cell = self.preview_cell(area, second);
-            let (dims, base) = self.preview_fit(cell, rendered_first != second, show_ui);
+            let (_, base) = self.preview_fit(cell, rendered_first != second, show_ui);
             let picture = crate::canvas::zoomed(base, view.0, view.1);
             let mut video = CanvasVideo::source(if second { b } else { a }, picture);
             let show_format = show_ui && !self.editor_bar && self.active_editor.is_none();
-            let image_area = RectPx { h: (cell.h - 18.).max(0.), ..cell };
+            let tag_space = if matches!(mode, Mode::Overlay | Mode::SideBySide) { 18. } else { 32. };
+            let image_area = RectPx { h: (cell.h - tag_space).max(0.), ..cell };
             if show_format {
                 items.push(Item::Clip(Some(image_area)));
             } else if mode == Mode::SideBySide {
@@ -4499,52 +4532,27 @@ impl Panel {
                 video = CanvasVideo::comparison(a, b, picture, mode, self.cursor.0, settings);
             }
             draw(items, video);
-            if !show_ui || (!self.editor_bar && self.active_editor.is_none()) {
-                let canvas = Canvas::new(cell);
-                let rendered = rendered_first != second;
-                let composite = !matches!(mode, Mode::Overlay | Mode::SideBySide);
-                let mut ribbon = |row, is_preview| {
-                    let (label, fill, dims, fps) = if let Some(frame) = shown.filter(|_| is_preview) {
-                        let chain = snapshot.map(|r| r.chain.as_str()).filter(|name| !name.is_empty());
-                        (chain.map_or_else(|| "PREVIEW".into(), |name| format!("PREVIEW ({name})")),
-                            0xff49ed, frame.output, snapshot.map_or(self.rate, |r| r.rate))
-                    } else {
-                        ("SOURCE".into(), 0x36ffe1, self.source_dims, self.fps)
-                    };
-                    let ink = hex_color(0x101018);
-                    if show_ui {
-                        canvas.ribbon(items, picture, row, label, hex_color(fill), ink);
-                    } else {
-                        let label = format!("{label}  ·  {} × {}  ·  {} FPS", dims[0], dims[1], fps_label(fps));
-                        // Keep both rows together when a composite reaches the bottom of the screen.
-                        let pitch = 26.;
-                        let bottom = cell.y + cell.h - 16. - if composite { pitch } else { 0. };
-                        let y = (picture.y + picture.h + 16.).min(bottom) + row as f32 * pitch;
-                        let left = picture.x.max(cell.x);
-                        let right = (picture.x + picture.w).min(cell.x + cell.w);
-                        items.push(Item::Text(TextItem {
-                            align: Align::Center, valign: VAlign::Middle, max_width: Some((cell.w - 32.).max(0.)),
-                            bg: Some(TextBg { radius: 4., pad_x: 11., pad_y: 3., ..TextBg::new(hex_color(fill)) }),
-                            ..TextItem::new((left + right) / 2., y, 12., ink, label)
-                        }));
-                    }
+            if show_ui && !show_format { continue; }
+            if show_format { items.push(Item::Clip(Some(cell))); }
+            let rendered = rendered_first != second;
+            let composite = !matches!(mode, Mode::Overlay | Mode::SideBySide);
+            for row in 0..if composite { 2 } else { 1 } {
+                let preview = shown.filter(|_| rendered != (row == 1));
+                let (role, dims, fps, file) = if let Some(frame) = preview {
+                    let chain = snapshot.map(|r| r.chain.as_str()).filter(|name| !name.is_empty());
+                    (chain.map_or_else(|| "PREVIEW".into(), |name| format!("PREVIEW ({name})")),
+                        frame.output, snapshot.map_or(self.rate, |r| r.rate), None)
+                } else {
+                    ("SOURCE".into(), self.source_dims, self.fps,
+                        Some((std::path::Path::new(&self.filename), self.source_codec.as_str())))
                 };
-                ribbon(0, rendered);
-                if composite {
-                    ribbon(1, !rendered);
-                }
-            }
-            if show_format {
-                items.push(Item::Clip(Some(cell)));
-                let [resolution, cadence] = resolution_tags(dims, if rendered_first != second {
-                    snapshot.map_or(self.rate, |r| r.rate)
-                } else { self.fps });
-                let x = picture.x.max(cell.x + 5.);
-                let y = (picture.y + picture.h).min(image_area.y + image_area.h) + 3.;
-                items.push(Item::SourceFormatTags {
-                    bounds: figleaf::Rect::new(x, y, (cell.x + cell.w - x).max(0.), 11.),
-                    labels: [resolution, cadence, String::new(), String::new()],
-                });
+                let bounds = if show_ui {
+                    let x = picture.x.max(cell.x + 5.);
+                    let bottom = picture.y + picture.h;
+                    let y = bottom.min(image_area.y + image_area.h) + 3. + row as f32 * 14.;
+                    figleaf::Rect::new(x, y, (cell.x + cell.w - x).max(0.), 11.)
+                } else { fullscreen_badge_bounds(cell, picture, row) };
+                items.push(format_badges(bounds, role, dims, fps, file));
             }
         }
     }
@@ -5358,6 +5366,8 @@ mod tests {
         panel.open = true;
         panel.source_dims = [1920, 1080];
         panel.fps = 29.97;
+        panel.filename = "sample.mkv".into();
+        panel.source_codec = "h264".into();
         panel.rate = 59.94;
         let mut preview = mark(0.0);
         preview.output = [3840, 2160];
@@ -5374,11 +5384,10 @@ mod tests {
                     let picture = items.iter().find_map(|item| match item {
                         Item::Video { r, p0: 0.0, .. } => Some(r), _ => None,
                     }).unwrap();
-                    if show_ui {
-                        let expected = if rendered { ["2160P", "59.94FPS"] } else { ["1080P", "29.97FPS"] };
-                        assert!(items.iter().any(|item| matches!(item, Item::SourceFormatTags { bounds, labels }
-                            if bounds.x >= viewport.sidebar_width && labels[..2] == expected)));
-                    }
+                    let expected = if rendered { ["4K", "59.9FPS", "", ""] }
+                        else { ["1080P", "29.9FPS", "H264", "MKV"] };
+                    assert!(items.iter().any(|item| matches!(item, Item::SourceFormatTags { bounds, labels, .. }
+                        if (!show_ui || bounds.x >= viewport.sidebar_width) && labels == &expected)));
                     let expected = if rendered { 3840.0 } else { 1920.0 };
                     assert!((picture.w * scale - expected).abs() < 0.01);
                 }
@@ -7182,12 +7191,14 @@ mod tests {
             let area = RectPx { x: 0., y: 0., w: 800., h: 480. };
             panel.draw_preview(&mut items, area, 1, (1., (0.5, 0.5)), show_ui,
                 &crate::config::Config::default().compare, |items, video| video.draw(items, false));
-            items.into_iter().filter_map(|item| match item {
-                Item::Text(t) => Some(t.text), _ => None,
+            items.into_iter().flat_map(|item| match item {
+                Item::Text(t) => vec![t.text],
+                Item::SourceFormatTags { lead, .. } => vec![lead.0],
+                _ => Vec::new(),
             }).collect::<Vec<_>>()
         };
         assert_eq!(ribbons(&panel, true), ["PREVIEW (Proteus)"]);
-        assert_eq!(ribbons(&panel, false), ["PREVIEW (Proteus)  ·  2 × 2  ·  59.94 FPS"]);
+        assert_eq!(ribbons(&panel, false), ["PREVIEW (Proteus)"]);
         panel.comparison = Mode::SideBySide;
         assert_eq!(ribbons(&panel, true), ["PREVIEW (Proteus)", "SOURCE"]);
         panel.show_rendered = false;
@@ -7197,7 +7208,7 @@ mod tests {
         panel.time = 2.;
         panel.show_rendered = true;
         assert_eq!(ribbons(&panel, true), ["SOURCE"]);
-        assert_eq!(ribbons(&panel, false), ["SOURCE  ·  320 × 180  ·  24 FPS"]);
+        assert_eq!(ribbons(&panel, false), ["SOURCE"]);
     }
 
     #[test]

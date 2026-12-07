@@ -5278,6 +5278,21 @@ impl App {
         }
 
         board.clip(items);
+        if !self.show_ui {
+            let mut source_tags = |slot: usize, cell, picture, row| {
+                let info = &self.videos[slot].info;
+                let bounds = crate::processor_gui::fullscreen_badge_bounds(cell, picture, row);
+                items.push(crate::processor_gui::format_badges(bounds, "SOURCE".into(),
+                    [info.width, info.height], info.fps, Some((&info.path, &info.codec))));
+            };
+            if mode == Mode::SideBySide {
+                for slot in 0..n { source_tags(slot, self.video_cell(slot), self.content_rect(slot), 0); }
+            } else {
+                let picture = self.content_rect(a);
+                source_tags(a, board.r, picture, 0);
+                if mode != Mode::Overlay { source_tags(b, board.r, picture, 1); }
+            }
+        }
         if self.mask_mode {
             self.build_mask_layer(items);
         }

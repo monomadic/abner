@@ -30,7 +30,9 @@ static TRIM_RIGHT: LazyLock<Image> = LazyLock::new(|| {
 /// Active clip summary shared by Timeline, Process and Export.
 pub(crate) fn draw_source_summary(items: &mut Vec<Item>, sidebar: RectPx, slot: usize, dims: [u32; 2],
     filename: &str, fps: f64, codec: &str) {
-    let card = RectPx { x: sidebar.x + RAIL_PAD_X, y: sidebar.y + 10., w: sidebar.w - 2. * RAIL_PAD_X, h: 42. };
+    let width = sidebar.w - 2. * RAIL_PAD_X;
+    let height = if width < 220. { 60. } else { 49. };
+    let card = RectPx { x: sidebar.x + RAIL_PAD_X, y: sidebar.y + (SOURCE_SUMMARY_H - height) / 2., w: width, h: height };
     items.push(Item::Rect(RectItem::new(RectPx { y: sidebar.y + SOURCE_SUMMARY_H - 1., h: 1., ..sidebar },
         hex_color(0x373737))));
     {
@@ -62,7 +64,7 @@ pub(crate) fn draw_source_summary(items: &mut Vec<Item>, sidebar: RectPx, slot: 
 
         let thumb = RectPx {
             x: card.x + 13.,
-            y: card.y + 8.,
+            y: card.y + 4.,
             w: 47.,
             h: 27.,
         };
@@ -94,19 +96,8 @@ pub(crate) fn draw_source_summary(items: &mut Vec<Item>, sidebar: RectPx, slot: 
                 .clip(name)
                 .color([1.; 4]),
         ));
-        let extension = std::path::Path::new(filename)
-            .extension()
-            .unwrap_or_default()
-            .to_string_lossy();
-        let [resolution, cadence] = resolution_tags(dims, fps);
-        items.push(Item::SourceFormatTags {
-            bounds: Rect::new(name.x, card.y + 24., width, 11.),
-            labels: [
-                resolution,
-                cadence,
-                codec.to_uppercase(),
-                extension.to_uppercase(),
-            ],
-        });
+        let bounds = Rect::new(card.x + 8., card.y + 33., (card.w - 16.).max(0.), card.h - 35.);
+        items.push(format_badges(bounds, "SOURCE".into(), dims, fps,
+            Some((std::path::Path::new(filename), codec))));
     }
 }

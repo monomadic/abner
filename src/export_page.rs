@@ -244,6 +244,7 @@ pub(crate) struct Page {
     review: Option<crate::player::Player>,
     review_pending: bool,
     review_fps: f64,
+    review_codec: String,
     /// The Render Log pane for this job: what rendering and encoding
     /// reported. Hidden until an export starts; closing it keeps the lines.
     log: RenderLog,
@@ -295,6 +296,7 @@ impl Default for Page {
             review: None,
             review_pending: false,
             review_fps: 30.,
+            review_codec: String::new(),
             log: RenderLog::default(),
             logged: Default::default(),
             failed: false,
@@ -471,6 +473,7 @@ impl Page {
         std::mem::swap(&mut self.export_lossless, &mut other.export_lossless);
         std::mem::swap(&mut self.review, &mut other.review);
         std::mem::swap(&mut self.review_pending, &mut other.review_pending);
+        std::mem::swap(&mut self.review_codec, &mut other.review_codec);
         std::mem::swap(&mut self.review_fps, &mut other.review_fps);
         std::mem::swap(&mut self.job, &mut other.job);
         std::mem::swap(&mut self.frames, &mut other.frames);
@@ -973,6 +976,7 @@ impl Page {
                 self.review = crate::player::Player::spawn(path, info.width, info.height,
                     crate::probe::vt_accel(&info.codec), info.rotation, 128 * 1024 * 1024);
                 self.review_pending = self.review.is_some();
+                self.review_codec = info.codec;
                 self.review_fps = info.fps.max(1.);
                 self.duration = info.duration;
                 self.frames.clear(); self.held = None; self.selected = 0;
@@ -1596,15 +1600,26 @@ impl Page {
             if !self.original
                 || f.is_none_or(|f| (f.source_pts - shown_pts).abs() <= 0.51 / info.fps.max(1.))
             {
+                let picture = crate::canvas::zoomed(crate::canvas::fit_rect(dims, r), view.0, view.1);
                 items.push(Item::Video {
                     a: idx,
                     b: idx,
-                    r: crate::canvas::zoomed(crate::canvas::fit_rect(dims, r),view.0,view.1),
+                    r: picture,
                     uv: [0., 0., 1., 1.],
                     mode: VideoMode::Tex,
                     p0: 0.,
                     p1: 0.,
                 });
+                let (role, fps, file) = if let Some(frame) = f.filter(|_| !self.original) {
+                    if self.review.is_some() {
+                        ("EXPORT", self.review_fps, self.path.as_deref().map(|path| (path, self.review_codec.as_str())))
+                    } else {
+                        ("PREVIEW", 1. / frame.frame_duration, None)
+                    }
+                } else { ("SOURCE", info.fps, Some((info.path.as_path(), info.codec.as_str()))) };
+                items.push(crate::processor_gui::format_badges(
+                    crate::processor_gui::fullscreen_badge_bounds(r, picture, 0),
+                    role.into(), [dims.0, dims.1], fps, file));
             }
             if split.is_some() { items.push(Item::Clip(None)); }
             return;

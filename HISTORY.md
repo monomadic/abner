@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-08 — File format badges
+
+The upper-left file card and fullscreen viewer show a colored source badge with resolution, frame rate, codec and container. Processor previews show their output resolution and rate.
+
 ## 2026-12-08 — Timeline Backspace
 
 Backspace deletes the selection in one undo step, or the clip under the playhead when nothing is selected. It pauses and moves to the start of the first kept clip after the last deletion. With no later clip, the playhead stays in place. Command–Left, Control–A and Control–B go to the current clip’s exact start.

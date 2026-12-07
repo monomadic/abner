@@ -467,7 +467,8 @@ pub enum Item {
     /// bundled header face. Everything else stays `Item::Text`.
     Label(figleaf::Text),
     FooterSplit(RectPx),
-    SourceFormatTags { bounds: figleaf::Rect, labels: [String; 4] },
+    /// A filled role badge followed by outlined format badges.
+    SourceFormatTags { bounds: figleaf::Rect, lead: (String, u32), labels: [String; 4] },
     TagRow { x: f32, y: f32, width: f32, labels: Vec<String>, compact: bool },
     /// Soft rectangular shadow. Inner shades the canvas edge; outer sits
     /// behind a fitted video rectangle. Both use logical pixel widths.
@@ -1663,23 +1664,34 @@ impl Gpu {
                         push_figleaf_batch(&mut batches, clip, index);
                     }
                 }
-                Item::SourceFormatTags { bounds, labels } => {
+                Item::SourceFormatTags { bounds, lead, labels } => {
                     use figleaf::text::{Backend, Style};
                     let style = Style { font: SOURCE_TAG_FONT, size: 10., line_height: 11., letter_spacing: 0.6 };
                     let mut x = bounds.x;
-                    for label in labels.iter().filter(|label| !label.is_empty()) {
+                    let mut y = bounds.y;
+                    let tags = std::iter::once((&lead.0, Some(lead.1)))
+                        .chain(labels.iter().map(|label| (label, None)));
+                    for (label, fill) in tags.filter(|(label, _)| !label.is_empty()) {
                         let Ok(metrics) = self.labels.measure(label, style) else { continue };
                         let width = metrics.advance.ceil() as f32 + 6.;
-                        if x + width > bounds.x + bounds.w { break; }
-                        let badge = figleaf::Rect::new(x, bounds.y, width, 11.);
+                        if x + width > bounds.x + bounds.w {
+                            if width > bounds.w || y + 25. > bounds.y + bounds.h { break; }
+                            x = bounds.x;
+                            y += 14.;
+                        }
+                        let badge = figleaf::Rect::new(x, y, width, 11.);
                         push_figleaf_batch(&mut batches, clip, shapes.items().len());
-                        shapes.shape(figleaf::Shape::rect(badge).radius(3.).fill([0., 0., 0., 0.31])
-                            .stroke(1., [1., 1., 1., 0.46], figleaf::StrokeAlign::Inside));
+                        let shape = figleaf::Shape::rect(badge).radius(3.);
+                        shapes.shape(match fill {
+                            Some(fill) => shape.fill(crate::app::hex_color(fill)),
+                            None => shape.fill([0., 0., 0., 0.31])
+                                .stroke(1., [1., 1., 1., 0.46], figleaf::StrokeAlign::Inside),
+                        });
                         push_figleaf_batch(&mut batches, clip, shapes.items().len());
                         shapes.text(figleaf::Text::new(label, badge).font(style.font)
                             .size(style.size, style.line_height).letter_spacing(style.letter_spacing)
                             .align(figleaf::paint::Align::Center, figleaf::paint::Align::Center)
-                            .color([1.; 4]));
+                            .color(if fill.is_some() { crate::app::hex_color(0x101018) } else { [1.; 4] }));
                         x += width + 3.;
                     }
                 }
