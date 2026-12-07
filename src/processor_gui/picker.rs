@@ -615,7 +615,7 @@ impl Panel {
             x: self.side_rect(vp).x,
             y,
             w: self.right(vp),
-            h: (self.inspector_actions(vp)[0].y - 34. - y - 18.).max(1.),
+            h: (self.detail(vp).0.y - y - 18.).max(1.),
         }
     }
     pub(super) fn finish_field_edit(&mut self) -> bool {
@@ -835,7 +835,7 @@ impl Panel {
             let list = self.list(viewport);
             list.y + pipeline_rows_height(self.visible().len()).min(list.h) + GROUP_PAD
         } else {
-            self.group_top(vp) + (self.detail(viewport).0.y - 16. - self.group_top(vp)) * 0.328
+            self.group_top(vp) + (Self::actions_top(vp) - 16. - self.group_top(vp)) * 0.328
         };
         RectPx {
             x: viewport.panel_x + (viewport.panel_width - width) / 2.,
@@ -874,7 +874,7 @@ impl Panel {
         )));
         self.draw_chain_heading(items, viewport);
         let top = self.group_top(vp);
-        let box_r = rail_section(viewport, top, (self.detail(viewport).0.y - 16.0 - top).max(1.0));
+        let box_r = rail_section(viewport, top, (Self::actions_top(vp) - 16.0 - top).max(1.0));
         crate::app::draw_sidebar_panel(items, box_r);
         let b = self.pipeline_button(viewport);
         self.draw_pipeline_button(items, b, "+ Add Processor");
@@ -900,7 +900,6 @@ impl Panel {
                 );
             }
         }
-        self.draw_renders(items, viewport);
     }
     pub(crate) fn draw_picker(&self, items: &mut Vec<Item>, viewport: PageViewport) {
         self.draw_picker_with_caption(items, viewport, "Choose a processor, configure it, then add it to your chain.");
@@ -1685,7 +1684,7 @@ mod tests {
                 let button = p.pipeline_button(viewport);
                 assert!(button.x >= group.x && button.x + button.w <= group.x + group.w);
                 assert_eq!(button.y + button.h + GROUP_PAD, group.y + group.h);
-                assert!(group.y + group.h <= p.detail(viewport).0.y);
+                assert!(group.y + group.h <= Panel::actions_top(vp));
                 assert!(p.click(button.x + 5., button.y + 5., viewport) && p.modal_open());
                 p.cancel_picker();
                 let list = p.list(viewport);
@@ -1709,7 +1708,7 @@ mod tests {
         assert!(p.visible().is_empty());
         assert!(p.chain().is_empty());
         assert!(!p.modifies_video());
-        assert_eq!(p.viewer(PageViewport::new((1280.0, 800.0), true)).w, 1090.0);
+        assert_eq!(p.viewer(PageViewport::new((1280.0, 800.0), true)).w, 810.0);
         let mut items = Vec::new();
         p.draw_rail(&mut items, PageViewport::new((1280., 800.), true));
         assert!(items.iter().any(|item| matches!(item, Item::Text(t) if t.text == "+ Add Processor")));

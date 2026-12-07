@@ -94,7 +94,8 @@ processor previews:
   --add-processor                   open the Add Processor dialog
   --reuse-window                    receive subsequent Finder opens in this window
   --new-window                      open subsequent Finder selections in separate windows
-  R                                 preview current frame in Process
+  P                                 preview the selected length in Render
+  ⌘R                                render in the current workspace
   Tab                               flip the Process canvas between source and rendered
   Shift-Left / Shift-Right           previous / next rendered frame
 

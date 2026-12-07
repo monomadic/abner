@@ -1,7 +1,7 @@
 //! Minimal export workspace. Workers publish a bounded latest-frame mailbox; no GUI waits for rendering.
 use crate::app::PageViewport;
 use crate::encode_recovery::{Recipe, Record, Export, Operation};
-use crate::canvas::{BarAction, BarPosition, CanvasVideo, Canvas, ButtonBar, PreviewButton, PreviewTransport, TimelineAttachment};
+use crate::canvas::{BarAction, BarPosition, CanvasVideo, Canvas, ButtonBar, TimelineAttachment};
 use crate::{
     app::{Key, hex_color},
     player::Rgba,
@@ -346,15 +346,17 @@ impl Layout {
             x: edge, y: sidebar.y,
             w: Canvas::column_width(vp.0, edge, 0.), h: sidebar.h,
         };
-        let transport_h = if job { (vp.1 * 0.325).clamp(176., 263.) } else { 86. };
+        let transport_h = if job { (vp.1 * 0.325).clamp(176., 263.) } else { 60. };
         let attachment_h = transport_h + if log { log_h + 10. } else { 0. };
         let canvas = Canvas::layout(bounds, Some(BarPosition::Below), Some(TimelineAttachment {
             x: bounds.x, width: bounds.w, transport_height: attachment_h, lanes_height: 0.,
         }));
         let transport = canvas.timeline.unwrap().transport;
+        let follow_width = if transport.w < 570. { 46. } else { 170. };
+        let readout_width = if transport.w < 570. { 134. } else { 164. };
         let seek = RectPx {
-            x: transport.x + 22., y: transport.y + 66.,
-            w: transport.w - 44., h: 4.,
+            x: transport.x + 138., y: transport.y + 28.,
+            w: (transport.w - 138. - readout_width - follow_width - 24.).max(1.), h: 4.,
         };
         let log = RectPx { x: transport.x, y: transport.y + transport.h - log_h - if log { 10. } else { 0. },
             w: transport.w, h: log_h };
@@ -363,8 +365,8 @@ impl Layout {
 
     fn job_card(&self) -> RectPx {
         RectPx {
-            x: self.transport.x, y: self.transport.y + 95.,
-            w: self.transport.w, h: self.transport.h - 105. - if self.log.h > 0. { self.log.h + 10. } else { 0. },
+            x: self.transport.x, y: self.transport.y + 60.,
+            w: self.transport.w, h: self.transport.h - 70. - if self.log.h > 0. { self.log.h + 10. } else { 0. },
         }
     }
 
@@ -374,9 +376,11 @@ impl Layout {
         RectPx { x: card.x + 22., y: card.y + card.h - bottom, w: card.w - 44., h: height }
     }
 
-    fn footer_export(&self) -> RectPx {
-        crate::app::footer_button((self.footer.w, self.footer.y + self.footer.h), None, crate::app::FOOTER_BUTTON_W)
+    fn follow(&self) -> RectPx {
+        let w = if self.transport.w < 570. { 46. } else { 170. };
+        RectPx { x: self.transport.x + self.transport.w - w - 12., y: self.transport.y + 13., w, h: 34. }
     }
+
 }
 
 struct SettingsLayout {
@@ -438,10 +442,6 @@ fn export_label(items:&mut Vec<Item>,r:RectPx,value:&str,size:f32,color:[f32;4],
         .align(match align {Align::Left=>Place::Start,Align::Center=>Place::Center,Align::Right=>Place::End},Place::Center).clip(bounds)));
 }
 fn duration_label(time:f64)->String { let s=time.max(0.) as u64;format!("{:02}:{:02}",s/60,s%60) }
-fn timecode(time:f64,fps:f64)->String {
-    let s=time.max(0.) as u64;format!("{:02}:{:02}:{:02}:{:02}",s/3600,s/60%60,s%60,(time.fract()*fps.max(1.)).floor() as u64)
-}
-
 fn hit(r: RectPx, x: f32, y: f32) -> bool {
     x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
 }
@@ -1250,6 +1250,7 @@ impl Page {
                 true
             }
             Key::Space => { self.toggle_playback(); true }
+            Key::PreviousKeyframe | Key::NextKeyframe => { self.apply(Action::Keyframe(k == Key::NextKeyframe)); true }
             Key::Left | Key::Right => { self.step_preview(k == Key::Right); true }
             _ => false,
         }
@@ -1305,21 +1306,12 @@ impl Page {
         let mut actions = if !viewport.panel_visible() { Vec::new() } else { self.sidebar_actions(l) };
         let bar = l.canvas.button_bar.unwrap();
         actions.push(self.control(bar.trailing_shortcut(148.), "Export", false, Action::Export));
-        actions.push(self.control(l.footer_export(), "Run Export", false, Action::Export));
-        let cy = l.seek.y - 48.;
-        let center = l.transport.x + (l.transport.w / 2.).min(l.transport.w - 270.);
-        let transport = PreviewTransport { x: center - PreviewTransport::WIDTH / 2., y: cy, width: PreviewTransport::WIDTH };
-        for (button, rect) in transport.buttons() {
-            let (label, action) = match button {
-                PreviewButton::Previous => ("Previous keyframe", Action::Keyframe(false)),
-                PreviewButton::StepBack => ("Previous frame", Action::Step(false)),
-                PreviewButton::PlayPause => ("Play / pause", Action::Play),
-                PreviewButton::StepForward => ("Next frame", Action::Step(true)),
-                PreviewButton::Next => ("Next keyframe", Action::Keyframe(true)),
-            };
+        for (i, (label, action)) in [("Previous frame", Action::Step(false)),
+            ("Play / pause", Action::Play), ("Next frame", Action::Step(true))].into_iter().enumerate() {
+            let rect = RectPx { x: l.transport.x + 14. + i as f32 * 38., y: l.transport.y + 13., w: 34., h: 34. };
             actions.push(self.control(rect, label, false, action));
         }
-        actions.push(self.control(RectPx{x:l.transport.x+l.transport.w-176.,y:cy,w:154.,h:34.},"Follow latest frame",self.following,Action::Follow));
+        actions.push(self.control(l.follow(), "Follow latest frame", self.following, Action::Follow));
         if l.log.h > 0. {
             actions.push(self.control(RenderLog::close_rect(l.log), "Close log", false, Action::CloseLog));
         }
@@ -1639,12 +1631,17 @@ impl Page {
         }
         if l.log.h > 0. { self.log.draw(items, l.log, cursor, &self.log_head(true), None); }
         let time = current.map_or_else(|| crate::cut::output_time(&self.keeps, shown_pts), Self::frame_time);
-        let (time_width, time_size) = if l.transport.w < 560. { (90., 12.) } else { (132., 16.) };
-        let time_rect = RectPx { x: l.seek.x, y: l.seek.y - 48., w: time_width, h: 34. };
-        let fps = current.map_or(info.fps, |frame| 1. / frame.frame_duration);
-        export_label(items, time_rect, &timecode(time, fps), time_size, ink, true, Align::Left);
-        surface(items, l.seek, 0x303132, 0.);
-        surface(items,RectPx{w:l.seek.w * (time / if self.record.is_some() { self.duration.max(0.001) } else { crate::cut::output_duration(&self.keeps, info.duration).max(0.001) }).clamp(0., 1.) as f32,..l.seek},0x0059ff,0.);
+        let duration = if self.record.is_some() { self.duration } else { crate::cut::output_duration(&self.keeps, info.duration) };
+        let x = l.seek.x + l.seek.w + 14.;
+        let readout = RectPx { x, y: l.transport.y + 14., w: l.follow().x - x, h: 16. };
+        let clock = format!("{} / {}", crate::app::fmt_time(time), crate::app::fmt_time(duration));
+        export_label(items, readout, &clock, 11.5, ink, false, Align::Left);
+        let frame = (time * current.map_or(info.fps, |f| 1. / f.frame_duration)).round() as u64;
+        export_label(items, RectPx { y: readout.y + 14., ..readout }, &format!("frame {frame} · 1.00×"), 10., dim, false, Align::Left);
+        let fraction = (time / duration.max(0.001)).clamp(0., 1.) as f32;
+        surface(items, l.seek, 0x646464, 2.);
+        surface(items, RectPx { w: l.seek.w * fraction, ..l.seek }, 0x1580de, 2.);
+        surface(items, RectPx { x: l.seek.x + l.seek.w * fraction - 6., y: l.seek.y - 4., w: 12., h: 12. }, 0x1580de, 6.);
         crate::app::footer_bar(items, vp);
         self.draw_controls(items, viewport, cursor, self.actions(viewport));
     }
@@ -1674,9 +1671,6 @@ impl Page {
                     items.push(Item::FrameIcon{x:r.x+(r.w-20.)/2.,y:r.y+(r.h-20.)/2.,index:6});
                 }
                 Action::RevealDirectory=>{},
-                Action::Export if r.y >= l.footer.y => {
-                    crate::app::draw_cut_footer_button(items, r, t, "⌘E", false, hovered, false);
-                }
                 Action::Export if r.x < l.video.x => {
                     items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(r.x, r.y, r.w, r.h))
                         .radius(7.).fill(hex_color(if hovered { 0x242424 } else { 0x050505 }))
@@ -1690,7 +1684,7 @@ impl Page {
                 // Drawn with its pane.
                 Action::CloseLog=>{},
                 Action::Follow=>{
-                    export_label(items,RectPx{w:r.w-42.,..r},t,12.,ink,false,Align::Right);
+                    if r.w > 46. { export_label(items,RectPx{w:r.w-48.,..r},t,12.,ink,false,Align::Right); }
                     let switch=RectPx{x:r.x+r.w-32.,y:r.y+9.,w:32.,h:16.};
                     items.push(Item::Shape(figleaf::Shape::rect(figleaf::Rect::new(switch.x,switch.y,switch.w,switch.h)).radius(8.).fill(hex_color(if selected{0xff9d00}else{0x414141})).stroke(1.,ink,figleaf::StrokeAlign::Inside)));
                     surface(items,RectPx{x:switch.x+if selected{18.}else{2.},y:switch.y+2.,w:12.,h:12.},0xf4f3ed,6.);
@@ -2164,7 +2158,7 @@ mod tests {
         page.prores = true;
         page.lossless = false;
         page.copy_unavailable = Some("Source requires re-encoding".into());
-        for action in [Action::Play, Action::Step(true), Action::Keyframe(false)] {
+        for action in [Action::Play, Action::Step(true), Action::Step(false)] {
             let control = page.actions(viewport).into_iter().find(|c| c.action == action).unwrap();
             assert!(!control.enabled);
             let r = control.rect;
@@ -2296,12 +2290,12 @@ mod tests {
             let bar = l.canvas.button_bar.unwrap();
             assert_eq!(bar.r.y, l.video.y + l.video.h);
             assert_eq!(bar.r.y + bar.r.h, l.transport.y);
-            assert_eq!(p.actions(viewport).iter().filter(|c| c.action ==Action::Export).count(),3);
+            assert_eq!(p.actions(viewport).iter().filter(|c| c.action ==Action::Export).count(),2);
             let actions=p.actions(viewport);
             assert!(actions.iter().any(|c| c.action == Action::OpenExport(0)));
             let play=actions.iter().find(|c| c.action ==Action::Play).unwrap().rect;
             let card=l.job_card();
-            assert!(play.y+play.h <= l.seek.y && l.seek.y+l.seek.h+12. <= card.y, "transport, track, then card");
+            assert!(play.x + play.w < l.seek.x && play.y + play.h / 2. == l.seek.y + l.seek.h / 2. && play.y + play.h <= card.y, "transport, track, then card");
             assert!(card.y+card.h <= l.footer.y, "card inside the attachment at {vp:?}");
             for (i, control) in actions.iter().enumerate() {
                 let (r, a) = (control.rect, control.action);
@@ -2338,7 +2332,7 @@ mod tests {
             assert!(hit(card, open.x, open.y));
             assert!(open.x + open.w <= reveal.rect.x);
             assert_eq!(p.click(viewport, open.x + 1., open.y + 1.), Some(Action::OpenAsSource));
-            assert_eq!(actions.iter().filter(|c| c.action ==Action::Export).count(),3);
+            assert_eq!(actions.iter().filter(|c| c.action ==Action::Export).count(),2);
         }
         assert_eq!(p.apply(Action::Reveal),p.destination);
         assert_eq!(p.apply(Action::OpenAsSource),p.destination);

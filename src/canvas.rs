@@ -10,7 +10,7 @@ pub(crate) struct ButtonBar {
     pub r: RectPx,
 }
 
-pub(crate) enum BarAction { Crop, Mask, Pipeline, RenderCopy, Preview, Export }
+pub(crate) enum BarAction { Crop, Mask, Pipeline, Preview, Render, Export }
 
 pub(crate) enum CapStyle { Canvas, Footer, Join, Delete }
 
@@ -398,14 +398,14 @@ impl ButtonBar {
         use crate::render::toolbar_icon_image;
 
         let (key, cap_width, has_icon) = match action {
+            BarAction::Render => ("⌘R", 28., false),
             BarAction::Preview => ("P", 22., false),
-            BarAction::RenderCopy => ("", 0., false),
             BarAction::Crop => ("C", 22., true),
             BarAction::Mask => ("M", 22., true),
             BarAction::Pipeline => ("⌘P", 28., true),
             BarAction::Export => ("⌘E", 28., false),
         };
-        let primary = matches!(action, BarAction::Export) && !disabled;
+        let primary = matches!(action, BarAction::Export | BarAction::Preview) && !disabled;
         let ink = hex_color(if disabled { 0x888482 } else { 0xf4f3ed });
         let fill = if primary {
             if hovered { 0x2874ff } else { 0x0059ff }
@@ -414,9 +414,9 @@ impl ButtonBar {
             .stroke(1., hex_color(if primary { fill } else { 0x6e6c69 }), StrokeAlign::Inside)
             .shadow(Shadow::drop([0., 0., 0., 0.39], [0., 1.], 1.5));
         items.push(Item::Shape(button));
-        let compact = has_icon && r.w < if matches!(action, BarAction::Pipeline) { 112. } else { 88. };
+        let compact = !has_icon && r.w < 84. || has_icon && r.w < if matches!(action, BarAction::Pipeline) { 112. } else { 88. };
         let inset = if compact { 0. } else if has_icon { 29. } else { 6. };
-        let bounds = if matches!(action, BarAction::RenderCopy) { rect(r) } else { Rect::new(r.x + inset, r.y, if compact { r.w } else { r.w - inset - 4. - cap_width }, r.h) };
+        let bounds = Rect::new(r.x + inset, r.y, if compact { r.w } else { r.w - inset - 4. - cap_width }, r.h);
         items.push(Item::Label(Text::new(label, bounds).font(1).size(11.5, 14.)
             .color(ink).align(if compact || !has_icon { Align::Center } else { Align::Start }, Align::Center).clip(bounds)));
         if compact || key.is_empty() { return; }

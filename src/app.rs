@@ -68,7 +68,7 @@ pub enum Key {
     /// ⌘Z: cut mode's undo.
     Undo,
     Redo,
-    /// ⌘R: render pending split GOPs in the timeline.
+    /// ⌘R invokes the current workspace’s Render action.
     Render,
     /// ⌘S: save timeline edits beside the source clip.
     SaveProject,
@@ -2838,7 +2838,14 @@ impl App {
             return;
         }
         if self.export_page.open && self.ready() && self.export_page.key(k) { return; }
-        if self.export_page.open && k == Key::Render { self.start_pipeline_export(); return; }
+        if k == Key::Render && self.ready() && self.editor.is_none() {
+            match self.workspace_mode() {
+                WorkspacePage::Process => { self.processors.key(k); self.apply_processor_transport(); }
+                WorkspacePage::Export => self.start_pipeline_export(),
+                _ => self.copy_source(),
+            }
+            return;
+        }
         if !self.mask_mode && self.processors.key(k) {
             self.apply_processor_transport();
             return;
@@ -3210,13 +3217,8 @@ impl App {
             if self.processors.dropdown_open() {
                 self.processors.click(x, y, viewport);
             } else if contains(self.processors.side_rect(self.vp), x, y) {
-                if contains(self.processors.inspector_actions(self.vp)[1], x, y) {
-                    self.toggle_video_fullscreen();
-                    self.export();
-                } else {
-                    self.processors.click(x, y, viewport);
-                    self.apply_processor_transport();
-                }
+                self.processors.click(x, y, viewport);
+                self.apply_processor_transport();
             }
             return;
         }
@@ -3276,8 +3278,8 @@ impl App {
             }
             return;
         }
-        if self.show_ui && self.ready() && self.processors.open && (contains(self.footer_export(), x, y)
-            || (!self.mask_mode && contains(self.processors.inspector_actions(self.vp)[1], x, y))) {
+        if self.show_ui && self.ready() && self.processors.open && !self.mask_mode
+            && !self.processors.dropdown_open() && contains(self.processors.export_button(viewport), x, y) {
             self.export();
             return;
         }
@@ -4170,10 +4172,7 @@ impl App {
             }
             self.build_header(&mut items);
             let after_header = items.len();
-            if !self.export_page.open {
-                if !self.processors.open { self.build_status_line(&mut items, vp); }
-                self.draw_footer_end(&mut items);
-            }
+            if !self.export_page.open && !self.processors.open { self.build_status_line(&mut items, vp); }
             if self.ready() {
                 let chip = self.status_chip();
                 if chip.x + chip.w <= vp.0 - 16. - status_build_width() {
@@ -4800,8 +4799,16 @@ impl App {
         let bar = l.surface.button_bar.unwrap_or(ButtonBar::at(l.canvas.x, HEADER_H, l.canvas.w));
         let mut out = self.header_controls();
         out.push(Control::new(self.footer_fullscreen(), "Fullscreen", false, Action::Fullscreen));
-        out.push(Control { hint: "⌘E", ..Control::new(self.footer_export(), "Export", false, Action::Export) });
         if self.processors.open || self.export_page.open { return out; }
+        if self.cut_mode || !self.mask_mode {
+            let content = bar.content();
+            let compact = content.w < 450.;
+            let export = bar.trailing_shortcut(if compact { 58. } else { 94. });
+            let width = if self.cut_mode { 88. } else if compact { 72. } else { 114. };
+            let render = bar.shortcut(export.x - ButtonBar::GAP - width, width);
+            out.push(Control::new(render, if self.cut_mode { "Render" } else { "Render Copy" }, false, Action::CopySource));
+            out.push(Control::new(export, "Export", false, Action::Export));
+        }
         if l.grip.h > 0.0 {
             out.push(Control::new(
                 l.grip,
@@ -4811,8 +4818,7 @@ impl App {
             ));
         }
         if self.cut_mode {
-            out.push(Control::new(bar.trailing_shortcut(88.), "Render", false, Action::CopySource));
-            let (crop, pipeline) = if bar.content().w >= 312. { (92., 120.) } else { (42., 58.) };
+            let (crop, pipeline) = if bar.content().w >= 412. { (92., 120.) } else { (42., 58.) };
             let x = bar.content().x;
             out.push(Control::new(bar.shortcut(x, crop), "Crop", false, Action::LaunchEditor(true)));
             out.push(Control::new(bar.shortcut(x + crop + ButtonBar::GAP, pipeline), "Pipeline", false, Action::OpenPipeline));
@@ -4822,7 +4828,7 @@ impl App {
         if !self.mask_mode {
             let content = bar.content();
             let params = matches!(self.mode, Mode::Delta | Mode::Checker | Mode::Blend);
-            let compact = content.w < 420. + if params { 56. } else { 0. };
+            let compact = content.w < 528. + if params { 56. } else { 0. };
             let mut x = content.x;
             for (label, width, compact_width, action) in [
                 ("Mask", 92., 42., Action::LaunchEditor(false)),
@@ -4839,7 +4845,6 @@ impl App {
                     x += 24. + ButtonBar::GAP;
                 }
             }
-            out.push(Control::new(bar.trailing_shortcut(92.), "Render Copy", false, Action::CopySource));
             out.extend(self.view_buttons(l.surface));
             return out;
         }
@@ -5307,7 +5312,8 @@ impl App {
                 let action = match control.action {
                     Action::LaunchEditor(true) => Some(BarAction::Crop),
                     Action::LaunchEditor(false) => Some(BarAction::Mask),
-                    Action::CopySource => Some(BarAction::RenderCopy),
+                    Action::CopySource => Some(BarAction::Render),
+                    Action::Export => Some(BarAction::Export),
                     Action::OpenPipeline => Some(BarAction::Pipeline),
                     _ => None,
                 };
@@ -5675,32 +5681,9 @@ impl App {
         }
     }
 
-    fn footer_export(&self) -> RectPx {
-        let previous = if self.processors.open { Some(crate::processor_gui::Panel::segment_button(self.vp)) }
-            else if self.cut_mode && !self.export_page.open { Some(self.cut_footer_render()) } else { None };
-        footer_button(self.vp, previous, self.footer_export_width())
-    }
-
     fn footer_fullscreen(&self) -> RectPx {
-        footer_button(self.vp, Some(self.footer_export()), FOOTER_BUTTON_W)
-    }
-
-    fn footer_export_width(&self) -> f32 {
-        if self.cut_mode && self.vp.0 < 800. { 88. } else { FOOTER_BUTTON_W }
-    }
-
-    fn export_busy(&self) -> bool {
-        self.crop_export.is_some()
-            || self.cut.as_ref().is_some_and(|cut| self.cut_mode && (cut.exporting() || cut.encoding() || cut.scanning()))
-    }
-
-    /// Append Export to the current page’s footer actions.
-    fn draw_footer_end(&self, items: &mut Vec<Item>) {
-        let r = self.footer_export();
-        let hovered = self.cursor_inside && !self.dropdown_open() && contains(r, self.cursor.0, self.cursor.1);
-        let disabled = !self.can_export() || self.export_busy();
-        draw_cut_footer_button(items, r, "Export", "⌘E", false, hovered && !disabled, disabled);
-
+        let previous = (self.cut_mode && !self.export_page.open).then(|| self.cut_footer_render());
+        footer_button(self.vp, previous, FOOTER_BUTTON_W)
     }
 
     /// The launch window: the brand's grid-floor plate, the mark
@@ -6336,7 +6319,6 @@ impl App {
             Key::ClipEnd => CutAction::ClipEdge(1),
             Key::NextClip => CutAction::NextClip,
             Key::SelectAll => CutAction::SelectAll,
-            Key::Render => CutAction::EncodeAll,
             Key::SaveProject => CutAction::SaveProject,
             Key::Undo | Key::Char('u' | 'U') => CutAction::Undo,
             Key::Char('k' | 'K') => {
@@ -6605,7 +6587,7 @@ impl App {
         push(self.cut_footer_join(), "Join", false, CutAction::Join, "J");
         push(self.cut_footer_save(), "Save", false, CutAction::SaveProject, "⌘S");
         push(self.cut_footer_delete(), "Delete", false, CutAction::DeletePicked, "⌫");
-        push(self.cut_footer_render(), "Repair GOPs", false, CutAction::EncodeAll, "⌘R");
+        push(self.cut_footer_render(), "Repair GOPs", false, CutAction::EncodeAll, "");
         if bar.w >= 900.0 {
             let zoom = self.cut_zoom_bar();
             push(RectPx { x: zoom.x - 28.0, y: cy - 12.0, w: 24.0, h: 24.0 }, "Zoom out", false, CutAction::Zoom(false), "");
@@ -6628,10 +6610,10 @@ impl App {
     }
 
     // The four Figma action widths, then the app's additional repair action.
-    // At minimum width they share the space left by Export and Fullscreen.
+    // At minimum width they share the space left by Fullscreen.
     fn cut_footer_at(&self, index: usize) -> RectPx {
         let mut widths = [90., 80.5, 100., 100., 124.];
-        let available = self.vp.0 - 32. - 6. * FOOTER_GAP - FOOTER_BUTTON_W - self.footer_export_width() - 8.;
+        let available = self.vp.0 - 32. - 5. * FOOTER_GAP - FOOTER_BUTTON_W - 8.;
         let scale = ((available - widths[0]) / widths[1..].iter().sum::<f32>()).clamp(0., 1.);
         for width in &mut widths[1..] { *width *= scale; }
         let mut r = footer_button(self.vp, None, widths[index]);
@@ -7597,8 +7579,8 @@ impl App {
 
         // ---- Figma timeline header ----
         let controls = self.controls();
-        for control in controls.iter().filter(|c|matches!(c.action,Action::LaunchEditor(_) | Action::OpenPipeline | Action::CopySource)) {
-            let style = match control.action { Action::CopySource => BarAction::RenderCopy, Action::OpenPipeline => BarAction::Pipeline, _ => BarAction::Crop };
+        for control in controls.iter().filter(|c|matches!(c.action,Action::LaunchEditor(_) | Action::OpenPipeline | Action::CopySource | Action::Export)) {
+            let style = match control.action { Action::Export => BarAction::Export, Action::CopySource => BarAction::Render, Action::OpenPipeline => BarAction::Pipeline, _ => BarAction::Crop };
             ButtonBar::action(items, control.r, style, &control.label,
                 self.cursor_inside && contains(control.r,self.cursor.0,self.cursor.1), self.control_dead(&control.action));
         }
@@ -10574,9 +10556,9 @@ mod tests {
             assert!(all.r.x >= 0.0 && all.r.x + all.r.w <= width);
             let footer = app.cut_footer_render();
             assert!((all.r.x, all.r.y, all.r.w, all.r.h) == (footer.x, footer.y, footer.w, footer.h), "Render is a footer button");
-            let export = app.footer_export();
+            let export = controls.iter().find(|c| matches!(c.action, Action::Export)).unwrap().r;
             assert!(app.footer_fullscreen().x + app.footer_fullscreen().w <= width);
-            assert!(export.x == all.r.x + all.r.w + FOOTER_GAP && export.x + export.w <= width - 16.0, "Export follows Render");
+            assert!(export.y < all.r.y && export.x + export.w <= width);
             assert!(!app.cut_encode_regions().is_empty());
         }
     }
@@ -11289,7 +11271,6 @@ mod tests {
                 (sources.canvas, sources.surface.button_bar.unwrap()),
                 (timeline.canvas, timeline.surface.button_bar.unwrap()),
                 (export.video, export.canvas.button_bar.unwrap()),
-                (process.viewer(viewport), process.tool_bar(viewport)),
             ] {
                 assert_eq!(picture.y, HEADER_H);
                 assert_eq!((bar.r.x, bar.r.y, bar.r.w, bar.r.h),
@@ -11297,6 +11278,10 @@ mod tests {
                 let button = bar.trailing(60.);
                 assert_eq!((button.y, button.h), (bar.r.y + 8., 24.));
             }
+            let picture = process.viewer(viewport);
+            let bar = process.tool_bar(viewport);
+            assert_eq!(bar.r.y, picture.y + picture.h);
+            assert_eq!(bar.r.h, if picture.w < 440. { 70. } else { 40. });
         }
     }
 
@@ -11604,17 +11589,20 @@ mod tests {
                 let content = bar.content();
                 assert_eq!(copy.label, if cut_mode { "Render" } else { "Render Copy" });
                 assert!(copy.r.x >= content.x && copy.r.x + copy.r.w <= content.x + content.w);
-                let expected = bar.trailing_shortcut(if cut_mode { 88. } else { 92. });
-                assert_eq!((copy.r.x, copy.r.y, copy.r.w, copy.r.h), (expected.x, expected.y, expected.w, expected.h));
+                let export = controls.iter().find(|c| matches!(c.action, Action::Export)).unwrap();
+                assert_eq!(copy.r.x + copy.r.w + ButtonBar::GAP, export.r.x);
+                assert_eq!(export.r.x + export.r.w, content.x + content.w);
                 assert!(controls.iter().filter(|c| c.r.y >= bar.r.y && c.r.y < bar.r.y + bar.r.h).all(|c|
-                    matches!(c.action, Action::CopySource) || c.r.x + c.r.w <= copy.r.x));
+                    matches!(c.action, Action::CopySource | Action::Export) || c.r.x + c.r.w <= copy.r.x));
                 let mut items = Vec::new();
                 if cut_mode { app.build_cut_hud(&mut items, vp); }
                 else { app.build_hud(&mut items, vp); }
                 assert!(items.iter().any(|i| matches!(i, Item::Label(t) if t.string == copy.label)));
                 if !cut_mode {
                     for label in ["Mask", "M", "Crop", "C", "Pipeline", "⌘P"] {
-                        assert!(items.iter().any(|i| matches!(i, Item::Label(t) if t.string == label)));
+                        if !["M", "C", "⌘P"].contains(&label) || bar.content().w >= 528. {
+                            assert!(items.iter().any(|i| matches!(i, Item::Label(t) if t.string == label)));
+                        }
                     }
                 }
             }
@@ -11660,7 +11648,7 @@ mod tests {
         let controls = app.controls();
         let mut buttons: Vec<_> = controls.iter().filter(|c| c.r.y >= bar.r.y && c.r.y < bar.r.y + bar.r.h).collect();
         buttons.sort_by(|a, b| a.r.x.total_cmp(&b.r.x));
-        assert_eq!(buttons.len(), 6);
+        assert_eq!(buttons.len(), 7);
         assert!(buttons.windows(2).all(|pair| pair[0].r.x + pair[0].r.w <= pair[1].r.x));
         app.key(Key::OpenPipeline);
         assert_eq!(app.workspace_mode(), WorkspacePage::Process);
@@ -11679,9 +11667,9 @@ mod tests {
         cut.set_out(1.);
         assert!(cut.cut_selection());
         let button = app.controls().into_iter().find(|c| matches!(c.action, Action::CopySource)).unwrap();
-        app.mouse_down(button.r.x + button.r.w / 2., button.r.y + button.r.h / 2.);
+        app.key(Key::Render);
         assert!(app.control_dead(&Action::CopySource));
-        app.copy_source(); // A second click cannot start another job.
+        app.mouse_down(button.r.x + button.r.w / 2., button.r.y + button.r.h / 2.);
         assert!(tick_until(&mut app, Duration::from_secs(15), |a| a.source_copy.is_none()));
         let cmds = app.take_cmds();
         let [Cmd::OpenExportAsSource(dest)] = cmds.as_slice() else { panic!("expected one copy"); };
@@ -12391,7 +12379,8 @@ mod tests {
             Item::Text(t) if t.y >= footer_y => Some(t.text.as_str()),
             Item::Label(t) if t.rect.y >= footer_y && !matches!(t.string.as_str(), "􀤂" | "􀆿") => Some(t.string.as_str()), _ => None,
         }).collect();
-        assert_eq!(footer_text[..10], ["Join", "J", "Save", "⌘S", "Delete", "⌫", "Repair GOPs", "⌘R", "Export", "⌘E"]);
+        assert_eq!(footer_text[..7], ["Join", "J", "Save", "⌘S", "Delete", "⌫", "Repair GOPs"]);
+        assert!(!footer_text.contains(&"Export"));
         assert!(footer_text.contains(&"Fullscreen"));
         app.mouse_down(join.x + join.w / 2.0, join.y + join.h / 2.0);
         app.mouse_up();
@@ -13223,10 +13212,10 @@ mod tests {
         let controls = app.controls();
         let all = controls.iter().find(|c| matches!(c.action, Action::Cut(CutAction::EncodeAll))).unwrap();
         assert_eq!(all.label, "Repair GOPs");
-        assert_eq!(all.hint, "⌘R");
+        assert!(all.hint.is_empty());
         assert!(all.r.y >= app.vp.1 - CUT_STATUS_H, "Render lives in the footer");
         // Empty batch is a no-op, not another generation of the source.
-        app.key(Key::Render);
+        app.cut_action(CutAction::EncodeAll);
         assert!(!app.cut.as_ref().unwrap().encoding());
         drop(app); std::fs::remove_file(working).unwrap();
     }
