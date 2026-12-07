@@ -30,6 +30,8 @@ pub fn handle(registry: &Registry) -> anyhow::Result<bool> {
                 .create(64, 64, &settings)
                 .map_err(anyhow::Error::msg)?;
             session.configure_input_rate([24,1]).map_err(anyhow::Error::msg)?;
+            let mut references = abner_processing::source_reference::SourceReferences::default();
+            references.attach(session.as_mut());
             let mut outputs = Vec::new();
             for i in 0..4 {
                 let input = Frame {
@@ -42,6 +44,7 @@ pub fn handle(registry: &Registry) -> anyhow::Result<bool> {
                     duration: 1,
                     time_base: [1, 24],
                 };
+                references.capture_rgb(&input, 4 * 64 * 64 * 6).map_err(anyhow::Error::msg)?;
                 outputs.extend(session.process(input).map_err(anyhow::Error::msg)?);
             }
             outputs.extend(session.finish().map_err(anyhow::Error::msg)?);
