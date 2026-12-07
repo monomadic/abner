@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-08 — Reopen files in their existing project
+
+Reopening a source from Finder, File > Open, a drop, or the recent-project list brings its project window forward. A selection containing new files adds them to the first matching project in selection order.
+
 ## 2026-12-07 — Multiple document windows on macOS
 
 Finder opens each selection in its own Abner window when the active window already has sources. Selecting several files together opens one comparison. The native Window menu lists the clip names and switches between windows. File > Open continues to add sources to the window that opened the picker.

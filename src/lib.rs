@@ -298,7 +298,7 @@ pub fn run(registry: abner_processor_api::Registry) -> anyhow::Result<()> {
     // single dropped file produces.
     let mut videos = Vec::new();
     let cache_bytes = config.frame_cache_bytes();
-    for p in &paths {
+    for p in &unique_paths(paths) {
         videos.push(load_video(p, cache_bytes)?);
     }
 
@@ -512,6 +512,7 @@ struct Runner {
     /// path. Without the batch, dropping two clips at once would land as
     /// two separate one-file loads.
     dropped: Vec<PathBuf>,
+    pending_recent: Option<Vec<PathBuf>>,
     window: Option<Arc<Window>>,
     gpu: Option<Gpu>,
     last_frame: Instant,
@@ -542,6 +543,7 @@ impl Runner {
             notify,
             waker,
             dropped: Vec::new(),
+            pending_recent: None,
             window: None,
             gpu: None,
             last_frame: Instant::now(),
@@ -734,13 +736,7 @@ impl Runner {
                 }
                 Cmd::OpenRecent(n) => {
                     if let Some(paths) = self.app.recent_group(n) {
-                        let resume = recent::load_resume(&paths);
-                        self.files_dropped(paths, false);
-                        if let Some(state) = resume { self.app.restore_resume(state); }
-                        self.animating = true;
-                        if let Some(w) = &self.window {
-                            w.request_redraw();
-                        }
+                        self.pending_recent = Some(paths);
                     }
                 }
                 Cmd::VideosChanged => {
@@ -1260,25 +1256,6 @@ impl Runner {
     }
 
     fn service(&mut self) -> schedule::NextFrame {
-        // A drop gesture's per-file events have all been dispatched by the
-        // time the loop is about to wait: flush them as one batch, so two
-        // files dropped together land as an A/B pair. Slot order is the
-        // order the platform delivers (for a Finder multi-select, the
-        // order they appear in that window) — drop them one at a time to
-        // choose. (switchblade, `FilesDropped`.)
-        if !self.dropped.is_empty() {
-            let paths = std::mem::take(&mut self.dropped);
-            // Both rail and canvas drops retain sources and select the arrival.
-            // Keep the route flag for the existing open-event plumbing.
-            let onto_sources = self
-                .drop_point()
-                .is_some_and(|(x, y)| self.app.over_sources(x, y));
-            self.files_dropped(paths, !onto_sources);
-            self.animating = true;
-            if let Some(w) = &self.window {
-                w.request_redraw();
-            }
-        }
         // A finished Copy Frame: the pasteboard is AppKit's, so it is set here.
         if let Some(result) = self.app.take_frame_png() {
             let message = match result {
@@ -1322,7 +1299,86 @@ struct Desktop {
     proxy: EventLoopProxy<Option<WindowId>>,
 }
 
+fn same_source(a: &Path, b: &Path) -> bool {
+    a == b || same_file::is_same_file(a, b).unwrap_or(false)
+}
+
+fn unique_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut unique: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        if !unique.iter().any(|p| same_source(p, &path)) {
+            unique.push(path);
+        }
+    }
+    unique
+}
+
+#[derive(Clone, Copy)]
+enum OpenFrom {
+    Finder,
+    Window(u64),
+    Canvas(u64),
+    Recent(u64),
+}
+
+/// An open batch can contain sources from several live projects and new files.
+fn partition_open_paths(
+    paths: Vec<PathBuf>,
+    mut owner_of: impl FnMut(&Path) -> Option<u64>,
+) -> (Option<u64>, Vec<PathBuf>) {
+    let mut first_owner = None;
+    let mut fresh = Vec::new();
+    for path in paths {
+        if let Some(owner) = owner_of(&path) {
+            first_owner.get_or_insert(owner);
+        } else {
+            fresh.push(path);
+        }
+    }
+    (first_owner, fresh)
+}
+
 impl Desktop {
+    /// Prefer the requesting project when an intentional duplicate exists.
+    fn existing_owner(&self, preferred: u64, path: &Path) -> Option<u64> {
+        self.windows.iter()
+            .filter(|r| !r.closing && r.app.videos.iter().any(|v| same_source(&v.info.path, path)))
+            .min_by_key(|r| r.owner != preferred)
+            .map(|r| r.owner)
+    }
+
+    fn open_paths(&mut self, event_loop: &ActiveEventLoop, from: OpenFrom, paths: Vec<PathBuf>) {
+        let owner = match from {
+            OpenFrom::Finder => None,
+            OpenFrom::Window(owner) | OpenFrom::Canvas(owner) | OpenFrom::Recent(owner) => Some(owner),
+        };
+        let preferred = owner.unwrap_or(self.active);
+        let (existing, mut fresh) = partition_open_paths(paths, |path| self.existing_owner(preferred, path));
+        let recent = matches!(from, OpenFrom::Recent(_));
+        // Saved comparisons may include intentionally duplicated sources.
+        if !recent {
+            fresh = unique_paths(fresh);
+        }
+        if let Some(target) = existing.or(owner) {
+            let Some(runner) = self.windows.iter_mut().find(|r| r.owner == target) else { return };
+            if !fresh.is_empty() {
+                let resume = (recent && existing.is_none()).then(|| recent::load_resume(&fresh)).flatten();
+                runner.files_dropped(fresh, matches!(from, OpenFrom::Canvas(_)));
+                if let Some(state) = resume { runner.app.restore_resume(state); }
+            }
+            if existing.is_some() {
+                self.active = target;
+                if let Some(window) = &runner.window {
+                    window.set_minimized(false);
+                    window.focus_window();
+                }
+            }
+            runner.redraw();
+        } else if !fresh.is_empty() {
+            self.open_finder(event_loop, fresh);
+        }
+    }
+
     fn open_finder(&mut self, event_loop: &ActiveEventLoop, paths: Vec<PathBuf>) {
         let Some(current) = self.windows.iter_mut().find(|w| w.owner == self.active) else {
             return;
@@ -1423,7 +1479,7 @@ impl ApplicationHandler<Option<WindowId>> for Desktop {
         for request in open::drain() {
             let (owner, action) = match request {
                 open::Request::Finder(paths) => {
-                    self.open_finder(event_loop, paths);
+                    self.open_paths(event_loop, OpenFrom::Finder, paths);
                     continue;
                 }
                 open::Request::Window(owner, action) => (owner, action),
@@ -1432,7 +1488,10 @@ impl ApplicationHandler<Option<WindowId>> for Desktop {
                 continue;
             };
             match action {
-                open::WindowAction::Add(paths) => runner.files_dropped(paths, false),
+                open::WindowAction::Add(paths) => {
+                    self.open_paths(event_loop, OpenFrom::Window(owner), paths);
+                    continue;
+                }
                 open::WindowAction::View(mode) => {
                     if let Some(page) = app::WorkspacePage::from_menu_tag(mode) {
                         runner.app.select_workspace_mode(page);
@@ -1446,6 +1505,22 @@ impl ApplicationHandler<Option<WindowId>> for Desktop {
             runner.redraw();
             if runner.closing {
                 self.close_windows(event_loop);
+            }
+        }
+
+        for index in 0..self.windows.len() {
+            let runner = &mut self.windows[index];
+            let owner = runner.owner;
+            let recent = runner.pending_recent.take();
+            let dropped = std::mem::take(&mut runner.dropped);
+            if !dropped.is_empty() {
+                runner.app.set_drag_hover(false);
+                let onto_sources = runner.drop_point().is_some_and(|(x, y)| runner.app.over_sources(x, y));
+                let from = if onto_sources { OpenFrom::Window(owner) } else { OpenFrom::Canvas(owner) };
+                self.open_paths(event_loop, from, dropped);
+            }
+            if let Some(paths) = recent {
+                self.open_paths(event_loop, OpenFrom::Recent(owner), paths);
             }
         }
 
@@ -1488,5 +1563,29 @@ mod titlebar_tests {
         click.moved((620.0, 20.0));
         assert!(!click.press(now + Duration::from_millis(400), (601.0, 20.0), interval));
         assert!(!click.press(now + Duration::from_secs(2), (601.0, 20.0), interval));
+    }
+}
+
+#[cfg(test)]
+mod reopen_tests {
+    use super::*;
+
+    #[test]
+    fn reopening_a_batch_skips_every_live_source_and_preserves_new_file_order() {
+        let paths = ["b", "new-1", "a", "new-2", "b"].map(PathBuf::from);
+        let (owner, fresh) = partition_open_paths(paths.into(), |path| match path.to_str()? {
+            "a" => Some(1),
+            "b" => Some(2),
+            _ => None,
+        });
+        assert_eq!(owner, Some(2));
+        assert_eq!(fresh, [PathBuf::from("new-1"), PathBuf::from("new-2")]);
+    }
+
+    #[test]
+    fn alternate_paths_to_the_same_file_load_once() {
+        let direct = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let alternate = direct.parent().unwrap().join("src/../Cargo.toml");
+        assert_eq!(unique_paths(vec![direct.clone(), alternate]), [direct]);
     }
 }

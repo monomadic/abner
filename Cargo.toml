@@ -14,6 +14,7 @@ abner-processing = { path = "crates/processing" }
 anyhow = "1"
 image-webp = "0.2.4"
 log = "0.4"
+same-file = "1"
 env_logger = "0.11"
 winit = "0.30"
 wgpu = "30"

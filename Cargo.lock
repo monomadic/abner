@@ -64,6 +64,7 @@ dependencies = [
  "pollster",
  "rayon",
  "resvg",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",
