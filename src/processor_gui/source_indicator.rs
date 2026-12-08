@@ -29,7 +29,7 @@ static TRIM_RIGHT: LazyLock<Image> = LazyLock::new(|| {
 
 /// Active clip summary shared by Timeline, Process and Export.
 pub(crate) fn draw_source_summary(items: &mut Vec<Item>, sidebar: RectPx, slot: usize, dims: [u32; 2],
-    filename: &str, fps: f64, codec: &str, copyable: bool) {
+    filename: &str, fps: f64, codec: &str, encode_reason: Option<&'static str>) {
     let width = sidebar.w - 2. * RAIL_PAD_X;
     let height = if width < 285. { 60. } else { 49. };
     let card = RectPx { x: sidebar.x + RAIL_PAD_X, y: sidebar.y + (SOURCE_SUMMARY_H - height) / 2., w: width, h: height };
@@ -97,7 +97,7 @@ pub(crate) fn draw_source_summary(items: &mut Vec<Item>, sidebar: RectPx, slot: 
                 .color([1.; 4]),
         ));
         let bounds = Rect::new(card.x + 8., card.y + 33., (card.w - 16.).max(0.), card.h - 35.);
-        items.push(format_badges(bounds, "SOURCE".into(), copyable, dims, fps,
+        items.push(format_badges(bounds, "SOURCE".into(), encode_reason, dims, fps,
             Some((std::path::Path::new(filename), codec))));
     }
 }

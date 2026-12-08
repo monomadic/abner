@@ -2255,8 +2255,8 @@ impl App {
         } else if (slot == self.active && self.export_page.crop.is_some())
             || cut.map_or(video.input_crop.is_some(), |c| !c.crops().is_empty()) {
             Some("Crop edits require rendering")
-        } else if cut.is_some_and(|c| (!c.cuts().is_empty() || !c.splits().is_empty()) && !c.copy_ready()) {
-            Some("Cut boundaries must be keyframes")
+        } else if let Some(c) = cut.filter(|c| (!c.cuts().is_empty() || !c.splits().is_empty()) && !c.copy_ready()) {
+            Some(if c.scanning() { "Checking whether cut boundaries are keyframes." } else { "A cut falls between keyframes, so the surrounding frames need re-encoding." })
         } else { None }
     }
 
@@ -4047,7 +4047,7 @@ impl App {
             self.mask_coverage = (m.id, m.revision, painted as f32 / m.pixels.len().max(1) as f32);
         }
         if self.processors.open {
-            self.processors.source_copyable = self.source_copy_blocker(self.active).is_none();
+            self.processors.source_encode_reason = self.source_copy_blocker(self.active);
         }
         self.processors.source(
             self.active,
@@ -4235,6 +4235,8 @@ impl App {
             || self.cut_hot_animating()
             || self.rail_sliding();
         FrameDesc {
+            badge_pointer: (self.cursor_inside && !self.dropdown_open() && !self.processors.modal_open()
+                && self.segment_dialog.is_none() && self.leave_prompt.is_none()).then_some(self.cursor),
             // Timeline's page is black, so the canvas's rounded corners cut into black.
             clear: if light { hex_color(crate::workspace_theme::PAPER) } else if self.cut_mode && self.show_ui { [0.0, 0.0, 0.0, 1.0] } else { FRAME_BG },
             uploads,
@@ -5292,7 +5294,7 @@ impl App {
             let mut source_tags = |slot: usize, cell, picture, row| {
                 let info = &self.videos[slot].info;
                 let bounds = crate::processor_gui::fullscreen_badge_bounds(cell, picture, row);
-                items.push(crate::processor_gui::format_badges(bounds, "SOURCE".into(), self.source_copy_blocker(slot).is_none(),
+                items.push(crate::processor_gui::format_badges(bounds, "SOURCE".into(), self.source_copy_blocker(slot),
                     [info.width, info.height], info.fps, Some((&info.path, &info.codec))));
             };
             if mode == Mode::SideBySide {
@@ -5470,7 +5472,7 @@ impl App {
             let info = &self.videos[self.active].info;
             let name = info.path.file_name().unwrap_or_default().to_string_lossy();
             crate::processor_gui::draw_source_summary(items, RectPx { x: l.list.x, y: HEADER_H, w: l.panel,
-                h: crate::processor_gui::SOURCE_SUMMARY_H }, self.active, [info.width, info.height], &name, info.fps, &info.codec, self.source_copy_blocker(self.active).is_none());
+                h: crate::processor_gui::SOURCE_SUMMARY_H }, self.active, [info.width, info.height], &name, info.fps, &info.codec, self.source_copy_blocker(self.active));
         }
         if l.panel >= SOURCE_COMPACT_W {
             sidebar_heading(items, l.list.x + 12., heading_y + RAIL_HEAD_H / 2., l.panel - 24., "Sources", Some(self.videos.len()));
@@ -5729,6 +5731,7 @@ impl App {
             let lh = lw / self.logo_aspect;
             return FrameDesc {
                 clear: LAUNCH_BG,
+                badge_pointer: None,
                 uploads: Vec::new(),
                 thumbs: Vec::new(),
                 plate: None,
@@ -5897,6 +5900,7 @@ impl App {
 
         FrameDesc {
             clear: LAUNCH_BG,
+            badge_pointer: None,
             uploads: Vec::new(),
             plate: None,
             thumbs: Vec::new(),

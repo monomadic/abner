@@ -468,7 +468,7 @@ pub enum Item {
     Label(figleaf::Text),
     FooterSplit(RectPx),
     /// Filled role and transfer badges followed by outlined format badges.
-    SourceFormatTags { bounds: figleaf::Rect, lead: (String, u32), labels: [String; 5] },
+    SourceFormatTags { bounds: figleaf::Rect, lead: (String, u32), encode_reason: Option<&'static str>, labels: [String; 5] },
     TagRow { x: f32, y: f32, width: f32, labels: Vec<String>, compact: bool },
     /// Soft rectangular shadow. Inner shades the canvas edge; outer sits
     /// behind a fitted video rectangle. Both use logical pixel widths.
@@ -532,6 +532,7 @@ pub enum Item {
 
 /// Everything the renderer needs for one frame.
 pub struct FrameDesc {
+    pub badge_pointer: Option<(f32, f32)>,
     pub clear: [f32; 4],
     pub uploads: Vec<Upload>,
     /// A new frame of the launch backdrop video, for the plate texture
@@ -1413,7 +1414,23 @@ impl Gpu {
         shapes.clear();
         let mut plate_rect = [0.0, 0.0, 1.0, 1.0];
         let mut rounded_clip: Option<(RectPx, [f32; 4])> = None;
-        for item in paint_order(&desc.items) {
+        let mut badge_tooltip = None;
+        let mut ordered = paint_order(&desc.items);
+        loop {
+            let tooltip;
+            let item = if let Some(item) = ordered.next() {
+                item
+            } else if let Some(item) = badge_tooltip.take() {
+                tooltip = item;
+                rounded_clip = None;
+                &tooltip
+            } else { break };
+            let pointer = desc.badge_pointer.filter(|&(x, y)| {
+                clip.is_none_or(|[cx, cy, w, h]: [u32; 4]| {
+                    x * scale >= cx as f32 && x * scale < (cx + w) as f32
+                        && y * scale >= cy as f32 && y * scale < (cy + h) as f32
+                })
+            });
             let (bounds, radii) = rounded_clip.map_or(([0.; 4], [0.; 4]), |(r, radii)| ([r.x, r.y, r.w, r.h], radii));
             let push = |data: &mut Vec<ClippedInstance>,
                             batches: &mut Vec<DrawBatch>,
@@ -1439,7 +1456,14 @@ impl Gpu {
                 Item::Clip(rect) => {
                     clip = rect.map(|r| scissor(r, scale, self.config.width, self.config.height));
                 }
-                Item::Rect(ri) => push(&mut data, &mut batches, clip, None, rect_inst(ri)),
+                Item::Rect(ri) => {
+                    // An opaque panel painted over the tag also covers its hit area.
+                    if badge_tooltip.is_some() && ri.color[3] == 1.
+                        && pointer.is_some_and(|(x, y)| crate::app::contains(ri.r, x, y)) {
+                        badge_tooltip = None;
+                    }
+                    push(&mut data, &mut batches, clip, None, rect_inst(ri));
+                }
                 // Combine adjacent Figleaf items without crossing native items or clips.
                 Item::Shape(shape) => {
                     push_figleaf_batch(&mut batches, clip, shapes.items().len());
@@ -1664,7 +1688,7 @@ impl Gpu {
                         push_figleaf_batch(&mut batches, clip, index);
                     }
                 }
-                Item::SourceFormatTags { bounds, lead, labels } => {
+                Item::SourceFormatTags { bounds, lead, labels, encode_reason } => {
                     use figleaf::text::{Backend, Style};
                     let style = Style { font: SOURCE_TAG_FONT, size: 10., line_height: 11., letter_spacing: 0.6 };
                     let mut x = bounds.x;
@@ -1688,6 +1712,22 @@ impl Gpu {
                         }
                         let badge = figleaf::Rect::new(x, y, width, 11.);
                         push_figleaf_batch(&mut batches, clip, shapes.items().len());
+                        if label == "ENCODE" && let Some(reason) = encode_reason
+                            && let Some((px, py)) = pointer
+                            && px >= x && px < x + width && py >= y && py < y + badge.h {
+                            let right = px > viewport.0 / 2.;
+                            let above = y > viewport.1 - 60.;
+                            badge_tooltip = Some(Item::Text(TextItem {
+                                tooltip: true, interface: true,
+                                align: if right { Align::Right } else { Align::Left },
+                                valign: if above { VAlign::Bottom } else { VAlign::Top },
+                                wrap: Some((viewport.0 / 2. - 20.).max(1.)),
+                                bg: Some(TextBg { radius: 5., pad_x: 8., pad_y: 5.,
+                                    ..TextBg::new(crate::app::hex_color(0x272727)) }),
+                                ..TextItem::new(px.clamp(10., viewport.0.max(20.) - 10.),
+                                    if above { y - 9. } else { y + badge.h + 9. }, 12., [1.; 4], *reason)
+                            }));
+                        }
                         let shape = figleaf::Shape::rect(badge).radius(3.);
                         shapes.shape(match fill {
                             Some(fill) => shape.fill(crate::app::hex_color(fill)),

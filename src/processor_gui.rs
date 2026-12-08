@@ -492,14 +492,14 @@ fn resolution_tags(dims: [u32; 2], fps: f64) -> [String; 2] {
 }
 /// The last two badges describe an encoded file. In-memory previews have only
 /// output dimensions and cadence until an encoder writes them to a container.
-pub(crate) fn format_badges(bounds: figleaf::Rect, role: String, copyable: bool, dims: [u32; 2], fps: f64,
+pub(crate) fn format_badges(bounds: figleaf::Rect, role: String, encode_reason: Option<&'static str>, dims: [u32; 2], fps: f64,
     file: Option<(&std::path::Path, &str)>) -> Item {
     let [resolution, cadence] = resolution_tags(dims, fps);
     let (codec, container) = file.map_or_else(Default::default, |(path, codec)| (
         codec.to_uppercase(), path.extension().unwrap_or_default().to_string_lossy().to_uppercase(),
     ));
     let color = if role == "SOURCE" { 0x36ffe1 } else { 0xff49ed };
-    Item::SourceFormatTags { bounds, lead: (role, color), labels: [if copyable { "COPY" } else { "ENCODE" }.into(), resolution, cadence, codec, container] }
+    Item::SourceFormatTags { bounds, lead: (role, color), encode_reason, labels: [if encode_reason.is_none() { "COPY" } else { "ENCODE" }.into(), resolution, cadence, codec, container] }
 }
 
 pub(crate) fn fullscreen_badge_bounds(cell: RectPx, picture: RectPx, row: usize) -> figleaf::Rect {
@@ -1451,7 +1451,7 @@ pub struct Panel {
     fps: f64,
     source: usize,
     source_dims: [u32; 2],
-    pub(crate) source_copyable: bool,
+    pub(crate) source_encode_reason: Option<&'static str>,
     list_scroll: f32,
     /// The active catalog chip.
     filter: picker::CatalogFilter,
@@ -1587,7 +1587,7 @@ impl Default for Panel {
             fps: 24.0,
             source: 0,
             source_dims: [16, 9],
-            source_copyable: true,
+            source_encode_reason: None,
             list_scroll: 0.0,
             filter: picker::CatalogFilter::All,
             starred: Default::default(),
@@ -4277,7 +4277,7 @@ impl Panel {
     fn draw_chain_heading(&self, items: &mut Vec<Item>, viewport: PageViewport) {
         let header = Self::pipeline_header(viewport);
         draw_source_summary(items, RectPx { x: viewport.panel_x, y: HEADER_H, w: viewport.panel_width, h: SOURCE_SUMMARY_H },
-            self.source, self.source_dims, &self.filename, self.fps, &self.source_codec, self.source_copyable);
+            self.source, self.source_dims, &self.filename, self.fps, &self.source_codec, self.source_encode_reason);
         let (count, clear) = self.pipeline_heading(viewport);
         crate::app::sidebar_heading_reserving(items, header.x, header.y + header.h / 2.,
             header.w, "Pipeline", Some(count),
@@ -4554,7 +4554,10 @@ impl Panel {
                     let y = bottom.min(image_area.y + image_area.h) + 3. + row as f32 * 14.;
                     figleaf::Rect::new(x, y, (cell.x + cell.w - x).max(0.), 11.)
                 } else { fullscreen_badge_bounds(cell, picture, row) };
-                items.push(format_badges(bounds, role, preview.is_none() && self.source_copyable, dims, fps, file));
+                let reason = if preview.is_some() {
+                    Some("This preview contains processed frames that must be encoded.")
+                } else { self.source_encode_reason };
+                items.push(format_badges(bounds, role, reason, dims, fps, file));
             }
         }
     }
@@ -5396,6 +5399,18 @@ mod tests {
             }
         }
         panel.frames.clear();
+        panel.source_encode_reason = Some("Crop edits require rendering");
+        for show_ui in [true, false] {
+            let mut items = Vec::new();
+            panel.draw(&mut items, viewport, 1, (1., (0.5, 0.5)), show_ui, &crate::config::Config::default().compare,
+                |items, video| video.draw(items, true));
+            let badges: Vec<_> = items.iter().filter_map(|item| match item {
+                Item::SourceFormatTags { labels, encode_reason, .. } => Some((&labels[0], *encode_reason)),
+                _ => None,
+            }).collect();
+            assert!(!badges.is_empty());
+            assert!(badges.iter().all(|(tag, reason)| *tag == "ENCODE" && *reason == panel.source_encode_reason));
+        }
         panel.show_rendered = true;
         let fallback = panel.actual_zoom(viewport, true, 2.0);
         panel.show_rendered = false;
