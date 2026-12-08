@@ -8321,7 +8321,7 @@ impl App {
             }
             if r.w >= 54.0 {
                 let button = Self::encode_button(r);
-                items.push(Item::Rect(RectItem { radius: 4.0, ..RectItem::new(button, hex_color(0xe4d3ff)) }));
+                items.push(Item::Rect(RectItem { radius: 4.0, ..RectItem::new(button, hex_color(ENCODE_BADGE_FILL)) }));
                 ui_label(items, button.x + button.w / 2.0, button.y + button.h / 2.0, 10.0, hex_color(0x28133f),
                     if cut.encoding() { "…" } else { "Encode" }, Align::Center, button.w);
             }
@@ -8779,6 +8779,7 @@ const CUT_CORAL_INK: u32 = 0xf5b3a0;
 const CUT_CUE: u32 = 0xc1a9ee;
 /// A chapter flag already passed; the snap lamp.
 const CUT_FLAG_PAST: u32 = 0x393a3a;
+pub(crate) const ENCODE_BADGE_FILL: u32 = 0xe4d3ff;
 const CUT_LAMP: u32 = 0x20c45f;
 /// Mode and session header (Figma 77:778).
 const TAB_W: f32 = 113.;

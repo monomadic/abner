@@ -1697,7 +1697,7 @@ impl Gpu {
                         .chain(labels.iter().map(|label| {
                             let fill = match label.as_str() {
                                 "COPY" => Some(0x20c45f),
-                                "ENCODE" => Some(0xff8800),
+                                "ENCODE" => Some(crate::app::ENCODE_BADGE_FILL),
                                 _ => None,
                             };
                             (label, fill)
