@@ -207,7 +207,7 @@ pub(crate) struct Page {
     pub crop: Option<(u32, u32, u32, u32)>,
     pub prores: bool,
     pub lossless: bool,
-    pub copy_unavailable: Option<&'static str>,
+    pub(crate) source_status: crate::processor_gui::ClipStatus,
     container: Container,
     dropdown: Option<crate::dropdown::Dropdown<Selector>>,
     pub following: bool,
@@ -262,7 +262,7 @@ impl Default for Page {
             crop: None,
             prores: false,
             lossless: false,
-            copy_unavailable: None,
+            source_status: Default::default(),
             container: Container::Mkv,
             dropdown: None,
             following: true,
@@ -720,9 +720,9 @@ impl Page {
         self.destination = Some(path);
         Ok(())
     }
-    pub fn set_copy_unavailable(&mut self, reason: Option<&'static str>) {
-        self.copy_unavailable = reason;
-        if reason.is_some() { self.lossless = false; }
+    pub fn set_source_status(&mut self, status: crate::processor_gui::ClipStatus) {
+        self.source_status = status;
+        if status.reason().is_some() { self.lossless = false; }
     }
     pub fn busy(&self) -> bool {
         self.job.is_some()
@@ -775,7 +775,7 @@ impl Page {
         registry: Arc<Mutex<Registry>>,
         chain: Vec<(String, serde_json::Value)>,
     ) {
-        if self.container != Container::Webp && self.lossless && (self.copy_unavailable.is_some() || !chain.is_empty()
+        if self.container != Container::Webp && self.lossless && (self.source_status.reason().is_some() || !chain.is_empty()
             || self.crop.is_some() || !self.inputs.crops.is_empty()) {
             self.status = "Lossless copy is unavailable: these edits require rendering.".into();
             return;
@@ -829,7 +829,7 @@ impl Page {
             Operation::Export(e) if e.container == Container::Webp => "Animated WebP output requires encoding.",
             Operation::Export(e) if !e.chain.is_empty() || !e.inputs.pipelines.is_empty() => "The export applies a processing pipeline.",
             Operation::Export(e) if e.crop.is_some() || !e.inputs.crops.is_empty() => "The export applies a crop.",
-            Operation::Export(_) => self.copy_unavailable.unwrap_or("The export was set to encode the video."),
+            Operation::Export(_) => self.source_status.reason().unwrap_or("The export was set to encode the video."),
             Operation::Crop { .. } => "The export applies a crop.",
             _ => "This timeline render encodes the edited frames.",
         }) };
@@ -1273,7 +1273,7 @@ impl Page {
     fn enabled(&self, action: Action) -> bool {
         match action {
             Action::Play | Action::Step(_) | Action::Keyframe(_) => !self.frames.is_empty(),
-            Action::Lossless => self.copy_unavailable.is_none(),
+            Action::Lossless => self.source_status.reason().is_none(),
             Action::ClearQueue => self.clearable() > 0,
             Action::Container(Container::Mp4) => !self.prores || self.lossless,
             _ => true,
@@ -1410,7 +1410,7 @@ impl Page {
                     self.container = Container::Mov;
                 }
             }
-            Action::Lossless if self.copy_unavailable.is_none() => {
+            Action::Lossless if self.source_status.reason().is_none() => {
                 self.lossless = true;
                 self.prores = false;
             }
@@ -1487,7 +1487,7 @@ impl Page {
         // The clip card and its rule, as the Process sidebar leads with them.
         let name = info.path.file_name().unwrap_or_default().to_string_lossy();
         crate::processor_gui::draw_source_summary(items, RectPx { x: l.sidebar.x - SIDEBAR_PAD,
-            w: l.sidebar.w + 2. * SIDEBAR_PAD, ..l.sidebar }, source, [info.width, info.height], &name, info.fps, &info.codec, self.copy_unavailable);
+            w: l.sidebar.w + 2. * SIDEBAR_PAD, ..l.sidebar }, source, [info.width, info.height], &name, info.fps, &info.codec, self.source_status);
         let panel = settings.panel;
         crate::app::sidebar_heading(items, panel.x, panel.y - 18., panel.w, "Export Settings", None);
         crate::app::draw_sidebar_panel(items, panel);
@@ -1627,7 +1627,7 @@ impl Page {
                     } else {
                         ("PREVIEW", self.export_encode_reason, 1. / frame.frame_duration, None)
                     }
-                } else { ("SOURCE", self.copy_unavailable, info.fps, Some((info.path.as_path(), info.codec.as_str()))) };
+                } else { ("SOURCE", self.source_status.reason(), info.fps, Some((info.path.as_path(), info.codec.as_str()))) };
                 items.push(crate::processor_gui::format_badges(
                     crate::processor_gui::fullscreen_badge_bounds(r, picture, 0),
                     role.into(), encode_reason, [dims.0, dims.1], fps, file));
@@ -2069,11 +2069,11 @@ mod tests {
         let mut page = Page::default();
         page.apply(Action::Lossless);
         assert!(page.lossless);
-        page.set_copy_unavailable(Some("Crop edits require rendering"));
+        page.set_source_status(crate::processor_gui::ClipStatus::Encode("Crop edits require rendering"));
         assert!(!page.lossless);
         page.apply(Action::Lossless);
         assert!(!page.lossless);
-        page.set_copy_unavailable(None);
+        page.set_source_status(crate::processor_gui::ClipStatus::Unmodified);
         page.apply(Action::Lossless);
         assert!(page.lossless);
         assert_eq!(page.container, Container::Mkv, "Matroska is the default container");
@@ -2183,7 +2183,7 @@ mod tests {
         let viewport = PageViewport::new((1280., 800.), true);
         page.prores = true;
         page.lossless = false;
-        page.copy_unavailable = Some("Source requires re-encoding".into());
+        page.set_source_status(crate::processor_gui::ClipStatus::Encode("Source requires re-encoding"));
         for action in [Action::Play, Action::Step(true), Action::Step(false)] {
             let control = page.actions(viewport).into_iter().find(|c| c.action == action).unwrap();
             assert!(!control.enabled);
@@ -2238,7 +2238,7 @@ mod tests {
             let r = page.dropdown_bounds(viewport).unwrap();
             page.dropdown_click(viewport, r.x + 12., r.y + 17. + 26. * index as f32);
         };
-        page.set_copy_unavailable(Some("Enabled processors require rendering"));
+        page.set_source_status(crate::processor_gui::ClipStatus::Encode("Enabled processors require rendering"));
         open(&mut page, Selector::Codec);
         click_row(&mut page, 0);
         assert!(!page.lossless);

@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-08 — Active clip card
+
+Timeline, Process and Export share the 42-point Figma clip card. The thumbnail sits beside the filename and format tags. Untouched footage has a neutral striped background. Copyable edits turn it green, and edits requiring encoding turn it purple. Hovering ENCODE shows the reason.
+
 ## 2026-12-08 — File format badges
 
 The upper-left file card and fullscreen viewer show a colored source badge followed by COPY or ENCODE, resolution, frame rate, codec and container. COPY means the current edits permit lossless packet transfer. Hovering over ENCODE shows the reason in both the workspace and fullscreen. Processor previews show their output resolution and rate.

@@ -2260,9 +2260,21 @@ impl App {
         } else { None }
     }
 
+    fn source_clip_status(&self, slot: usize) -> crate::processor_gui::ClipStatus {
+        use crate::processor_gui::ClipStatus;
+        if let Some(reason) = self.source_copy_blocker(slot) {
+            ClipStatus::Encode(reason)
+        } else if self.cut.as_ref().is_some_and(|cut| self.cut_video == slot
+            && (cut.chapters_edited || !cut.cuts().is_empty() || !cut.splits().is_empty())) {
+            ClipStatus::Copy
+        } else {
+            ClipStatus::Unmodified
+        }
+    }
+
     fn update_export_copy_availability(&mut self) {
-        let reason = self.source_copy_blocker(self.active);
-        self.export_page.set_copy_unavailable(reason);
+        let status = self.source_clip_status(self.active);
+        self.export_page.set_source_status(status);
     }
 
     fn copy_source(&mut self) {
@@ -4047,7 +4059,7 @@ impl App {
             self.mask_coverage = (m.id, m.revision, painted as f32 / m.pixels.len().max(1) as f32);
         }
         if self.processors.open {
-            self.processors.source_encode_reason = self.source_copy_blocker(self.active);
+            self.processors.source_status = self.source_clip_status(self.active);
         }
         self.processors.source(
             self.active,
@@ -5472,7 +5484,7 @@ impl App {
             let info = &self.videos[self.active].info;
             let name = info.path.file_name().unwrap_or_default().to_string_lossy();
             crate::processor_gui::draw_source_summary(items, RectPx { x: l.list.x, y: HEADER_H, w: l.panel,
-                h: crate::processor_gui::SOURCE_SUMMARY_H }, self.active, [info.width, info.height], &name, info.fps, &info.codec, self.source_copy_blocker(self.active));
+                h: crate::processor_gui::SOURCE_SUMMARY_H }, self.active, [info.width, info.height], &name, info.fps, &info.codec, self.source_clip_status(self.active));
         }
         if l.panel >= SOURCE_COMPACT_W {
             sidebar_heading(items, l.list.x + 12., heading_y + RAIL_HEAD_H / 2., l.panel - 24., "Sources", Some(self.videos.len()));
@@ -10739,7 +10751,7 @@ mod tests {
                 for item in frame.items {
                     match item {
                         Item::Clip(r) => clip = r,
-                        Item::Video { a, r, .. } if r.w == 47. && r.h == 27. => {
+                        Item::Video { a, r, .. } if r.w == 52. && r.h == 27. => {
                             assert_eq!(a, app.active);
                             thumbnails += 1;
                         }
@@ -11769,16 +11781,16 @@ mod tests {
         let Some(clip) = test_clip() else { return };
         let mut app = mk_app(&clip, 1);
         app.update_export_copy_availability();
-        assert!(app.export_page.copy_unavailable.is_none());
+        assert!(app.export_page.source_status.reason().is_none());
         app.export_page.apply(crate::export_page::Action::Lossless);
         assert!(app.export_page.lossless);
         app.videos[0].input_crop = Some(Crop { x: 0., y: 0., w: 64., h: 64. });
         app.update_export_copy_availability();
-        assert_eq!(app.export_page.copy_unavailable, Some("Crop edits require rendering"));
+        assert_eq!(app.export_page.source_status.reason(), Some("Crop edits require rendering"));
         assert!(!app.export_page.lossless);
         app.videos[0].input_crop = None;
         app.update_export_copy_availability();
-        assert!(app.export_page.copy_unavailable.is_none());
+        assert!(app.export_page.source_status.reason().is_none());
     }
 
     #[test]

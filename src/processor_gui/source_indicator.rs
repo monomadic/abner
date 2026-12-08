@@ -1,103 +1,182 @@
-//! Active source card at the top of the Process sidebar (Figma 962:10030).
+//! Active source card shared by the workspace sidebars (Figma 1095:9065).
 use super::*;
-use crate::render::{SOURCE_NAME_FONT, decode_png, toolbar_icon_image};
-use figleaf::{
-    Image, ImagePaint, ImageScaleMode, Paint, Rect, Shape, StrokeAlign, Text, Transform,
-};
+use crate::render::{decode_png, toolbar_icon_image};
+use figleaf::{Image, ImagePaint, ImageScaleMode, Paint, Rect, Shape, StrokeAlign, Transform};
 use std::sync::LazyLock;
 
-static STRIP: LazyLock<Image> = LazyLock::new(|| {
+// Composite Figma's translucent tints in sRGB once. Layering the same fills
+// on the linear-light canvas makes the card much brighter and washes out the stripes.
+static STRIPS: LazyLock<[Image; 3]> = LazyLock::new(|| {
     let (rgba, w, h) = decode_png(
         include_bytes!("../../assets/process-icons/source-strip.png"),
         "source strip",
     );
-    Image::new([w, h], rgba)
+    [
+        ([201., 219., 255.], 0.21),
+        ([0., 255., 68.], 0.29),
+        ([128., 0., 255.], 0.38),
+    ]
+    .map(|(tint, alpha)| {
+        let mut pixels = rgba.clone();
+        for pixel in pixels.chunks_exact_mut(4) {
+            let stripe = f32::from(pixel[3]) / 255. * 0.84;
+            let opacity = alpha + stripe * (1. - alpha);
+            for channel in 0..3 {
+                pixel[channel] = ((tint[channel] * alpha
+                    + f32::from(pixel[channel]) * stripe * (1. - alpha))
+                    / opacity)
+                    .round() as u8;
+            }
+            pixel[3] = (255. * opacity).round() as u8;
+        }
+        Image::new([w, h], pixels)
+    })
 });
-static TRIM: LazyLock<Image> = LazyLock::new(|| {
-    toolbar_icon_image(include_bytes!("../../assets/process-icons/source-trim.svg"))
-});
-static TRIM_LEFT: LazyLock<Image> = LazyLock::new(|| {
-    toolbar_icon_image(include_bytes!(
-        "../../assets/process-icons/source-trim-left.svg"
-    ))
-});
-static TRIM_RIGHT: LazyLock<Image> = LazyLock::new(|| {
-    toolbar_icon_image(include_bytes!(
-        "../../assets/process-icons/source-trim-right.svg"
-    ))
+
+#[derive(Clone, Copy, Default)]
+pub(crate) enum ClipStatus {
+    #[default]
+    Unmodified,
+    Copy,
+    Encode(&'static str),
+}
+
+impl ClipStatus {
+    pub(crate) fn reason(self) -> Option<&'static str> {
+        if let Self::Encode(reason) = self {
+            Some(reason)
+        } else {
+            None
+        }
+    }
+}
+
+static TRIMS: LazyLock<[[Image; 2]; 3]> = LazyLock::new(|| {
+    [
+        [
+            toolbar_icon_image(include_bytes!(
+                "../../assets/process-icons/clip-neutral-left.svg"
+            )),
+            toolbar_icon_image(include_bytes!(
+                "../../assets/process-icons/clip-neutral-right.svg"
+            )),
+        ],
+        [
+            toolbar_icon_image(include_bytes!(
+                "../../assets/process-icons/clip-copy-left.svg"
+            )),
+            toolbar_icon_image(include_bytes!(
+                "../../assets/process-icons/clip-copy-right.svg"
+            )),
+        ],
+        [
+            toolbar_icon_image(include_bytes!(
+                "../../assets/process-icons/clip-encode-left.svg"
+            )),
+            toolbar_icon_image(include_bytes!(
+                "../../assets/process-icons/clip-encode-right.svg"
+            )),
+        ],
+    ]
 });
 
 /// Active clip summary shared by Timeline, Process and Export.
-pub(crate) fn draw_source_summary(items: &mut Vec<Item>, sidebar: RectPx, slot: usize, dims: [u32; 2],
-    filename: &str, fps: f64, codec: &str, encode_reason: Option<&'static str>) {
+pub(crate) fn draw_source_summary(
+    items: &mut Vec<Item>,
+    sidebar: RectPx,
+    slot: usize,
+    dims: [u32; 2],
+    filename: &str,
+    fps: f64,
+    codec: &str,
+    status: ClipStatus,
+) {
     let width = sidebar.w - 2. * RAIL_PAD_X;
-    let height = if width < 285. { 60. } else { 49. };
-    let card = RectPx { x: sidebar.x + RAIL_PAD_X, y: sidebar.y + (SOURCE_SUMMARY_H - height) / 2., w: width, h: height };
-    items.push(Item::Rect(RectItem::new(RectPx { y: sidebar.y + SOURCE_SUMMARY_H - 1., h: 1., ..sidebar },
-        hex_color(0x373737))));
-    {
-        // Keep the stripe pitch constant as the sidebar resizes. Figma crops
-        // the upper-left 19.0667% × 80% of its texture at the 260pt design width.
-        let crop = Transform::new([[0.19066667 * card.w / 260., 0., 0.], [0., 0.8, 0.]]);
-        let ground = ImagePaint::new(STRIP.clone())
-            .scale_mode(ImageScaleMode::Crop(crop))
-            .opacity(0.84);
-        // Abner blends in linear light. Match Figma’s white strokes over the dark strip.
+    let height = if width < 215. { 56. } else { 42. };
+    let card = RectPx {
+        x: sidebar.x + RAIL_PAD_X,
+        y: sidebar.y + (SOURCE_SUMMARY_H - height) / 2.,
+        w: width,
+        h: height,
+    };
+    items.push(Item::Rect(RectItem::new(
+        RectPx {
+            y: sidebar.y + SOURCE_SUMMARY_H - 1.,
+            h: 1.,
+            ..sidebar
+        },
+        hex_color(0x373737),
+    )));
+    let (trim, border, border_alpha) = match status {
+        ClipStatus::Unmodified => (0, 0xffffff, 0.16),
+        ClipStatus::Copy => (1, 0x70ff38, 0.24),
+        ClipStatus::Encode(_) => (2, 0x9f5aff, 0.40),
+    };
+    // Figma crops the same upper-left region of the stripe texture in every state.
+    let crop = Transform::new([[0.19066667 * card.w / 260., 0., 0.], [0., 0.8, 0.]]);
+    let ground = ImagePaint::new(STRIPS[trim].clone()).scale_mode(ImageScaleMode::Crop(crop));
+    let mut stroke = hex_color(border);
+    stroke[3] = border_alpha;
+    items.push(Item::Shape(
+        Shape::rect(Rect::new(card.x, card.y, card.w, card.h))
+            .radius(7.)
+            .paint(Paint::Image(ground))
+            .stroke(1., stroke, StrokeAlign::Inside),
+    ));
+    for (index, x, y, w, h) in [(0, 0.5, 6.5, 6., 30.), (1, card.w - 7., 7., 4., 27.)] {
         items.push(Item::Shape(
-            Shape::rect(Rect::new(card.x, card.y, card.w, card.h))
-                .radius(7.)
-                .paint(Paint::Image(ground))
-                .stroke(1., [1., 1., 1., 0.10], StrokeAlign::Inside),
+            Shape::rect(Rect::new(card.x + x, card.y + y + (height - 42.) / 2., w, h))
+                .paint(Paint::Image(ImagePaint::new(TRIMS[trim][index].clone()))),
         ));
-
-        for (x, y, image) in [
-            (4., 8., &*TRIM),
-            (6., 8., &*TRIM_LEFT),
-            (card.w - 6., 7., &*TRIM),
-            (card.w - 4., 7., &*TRIM_RIGHT),
-        ] {
-            let trim = ImagePaint::new(image.clone()).rotation(-90.).opacity(0.11);
-            items.push(Item::Shape(
-                Shape::rect(Rect::new(card.x + x, card.y + y, 1., 27.)).paint(Paint::Image(trim)),
-            ));
-        }
-
-        let thumb = RectPx {
-            x: card.x + 13.,
-            y: card.y + 4.,
-            w: 47.,
-            h: 27.,
-        };
-        let aspect = dims[0].max(1) as f32 / dims[1].max(1) as f32;
-        let u = (thumb.w / thumb.h / aspect).min(1.);
-        let v = (aspect * thumb.h / thumb.w).min(1.);
-        items.push(Item::Video {
-            a: slot,
-            b: slot,
-            r: thumb,
-            uv: [(1. - u) / 2., (1. - v) / 2., (1. + u) / 2., (1. + v) / 2.],
-            mode: VideoMode::Tex,
-            p0: 3.,
-            p1: 0.,
-        });
-        items.push(Item::Shape(
-            Shape::rect(Rect::new(thumb.x, thumb.y, thumb.w, thumb.h))
-                .radius(3.)
-                .stroke(1., [1., 1., 1., 0.38], StrokeAlign::Inside),
-        ));
-
-        let width = (card.w - 73. - 9.).max(0.);
-        let name = Rect::new(card.x + 73., card.y + 7., width, 17.);
-        items.push(Item::Label(
-            Text::new(filename, name)
-                .font(SOURCE_NAME_FONT)
-                .size(10., 12.)
-                .text_truncation(figleaf::text::TextTruncation::Ending)
-                .clip(name)
-                .color([1.; 4]),
-        ));
-        let bounds = Rect::new(card.x + 8., card.y + 33., (card.w - 16.).max(0.), card.h - 35.);
-        items.push(format_badges(bounds, "SOURCE".into(), encode_reason, dims, fps,
-            Some((std::path::Path::new(filename), codec))));
     }
+    let thumb = RectPx {
+        x: card.x + 13.,
+        y: card.y + (height - 27.) / 2.,
+        w: (card.w - 180.).clamp(27., 52.),
+        h: 27.,
+    };
+    let aspect = dims[0].max(1) as f32 / dims[1].max(1) as f32;
+    let u = (thumb.w / thumb.h / aspect).min(1.);
+    let v = (aspect * thumb.h / thumb.w).min(1.);
+    items.push(Item::Video {
+        a: slot,
+        b: slot,
+        r: thumb,
+        uv: [(1. - u) / 2., (1. - v) / 2., (1. + u) / 2., (1. + v) / 2.],
+        mode: VideoMode::Tex,
+        p0: 3.,
+        p1: 0.,
+    });
+    items.push(Item::Shape(
+        Shape::rect(Rect::new(thumb.x, thumb.y, thumb.w, thumb.h))
+            .radius(3.)
+            .stroke(1., [1., 1., 1., 0.38], StrokeAlign::Inside),
+    ));
+
+    let x = thumb.x + thumb.w + 8.;
+    let bounds = Rect::new(x, card.y + 7., (card.x + card.w - 10. - x).max(0.), height - 14.);
+    let [resolution, cadence] = resolution_tags(dims, fps);
+    let container = std::path::Path::new(filename)
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_uppercase();
+    let transfer = match status {
+        ClipStatus::Unmodified => "",
+        ClipStatus::Copy => "COPY",
+        ClipStatus::Encode(_) => "ENCODE",
+    };
+    items.push(Item::SourceFormatTags {
+        bounds,
+        lead: (String::new(), 0),
+        card_title: Some(filename.into()),
+        encode_reason: status.reason(),
+        labels: [
+            transfer.into(),
+            resolution,
+            cadence,
+            codec.to_uppercase(),
+            container,
+        ],
+    });
 }

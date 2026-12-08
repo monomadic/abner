@@ -6,7 +6,7 @@ use crate::dropdown::Dropdown;
 use dropdown::DropdownTarget;
 mod preview_disk;
 mod source_indicator;
-pub(crate) use source_indicator::draw_source_summary;
+pub(crate) use source_indicator::{ClipStatus, draw_source_summary};
 use crate::app::{Mode, PageViewport};
 use picker::Picker;
 use crate::canvas::{ BarPosition, CanvasVideo, Canvas, ButtonBar, PreviewButton, PreviewTransport, TimelineAttachment};
@@ -499,7 +499,7 @@ pub(crate) fn format_badges(bounds: figleaf::Rect, role: String, encode_reason: 
         codec.to_uppercase(), path.extension().unwrap_or_default().to_string_lossy().to_uppercase(),
     ));
     let color = if role == "SOURCE" { 0x36ffe1 } else { 0xff49ed };
-    Item::SourceFormatTags { bounds, lead: (role, color), encode_reason, labels: [if encode_reason.is_none() { "COPY" } else { "ENCODE" }.into(), resolution, cadence, codec, container] }
+    Item::SourceFormatTags { bounds, card_title: None, lead: (role, color), encode_reason, labels: [if encode_reason.is_none() { "COPY" } else { "ENCODE" }.into(), resolution, cadence, codec, container] }
 }
 
 pub(crate) fn fullscreen_badge_bounds(cell: RectPx, picture: RectPx, row: usize) -> figleaf::Rect {
@@ -1451,7 +1451,7 @@ pub struct Panel {
     fps: f64,
     source: usize,
     source_dims: [u32; 2],
-    pub(crate) source_encode_reason: Option<&'static str>,
+    pub(crate) source_status: ClipStatus,
     list_scroll: f32,
     /// The active catalog chip.
     filter: picker::CatalogFilter,
@@ -1587,7 +1587,7 @@ impl Default for Panel {
             fps: 24.0,
             source: 0,
             source_dims: [16, 9],
-            source_encode_reason: None,
+            source_status: ClipStatus::Unmodified,
             list_scroll: 0.0,
             filter: picker::CatalogFilter::All,
             starred: Default::default(),
@@ -4277,7 +4277,7 @@ impl Panel {
     fn draw_chain_heading(&self, items: &mut Vec<Item>, viewport: PageViewport) {
         let header = Self::pipeline_header(viewport);
         draw_source_summary(items, RectPx { x: viewport.panel_x, y: HEADER_H, w: viewport.panel_width, h: SOURCE_SUMMARY_H },
-            self.source, self.source_dims, &self.filename, self.fps, &self.source_codec, self.source_encode_reason);
+            self.source, self.source_dims, &self.filename, self.fps, &self.source_codec, self.source_status);
         let (count, clear) = self.pipeline_heading(viewport);
         crate::app::sidebar_heading_reserving(items, header.x, header.y + header.h / 2.,
             header.w, "Pipeline", Some(count),
@@ -4556,7 +4556,7 @@ impl Panel {
                 } else { fullscreen_badge_bounds(cell, picture, row) };
                 let reason = if preview.is_some() {
                     Some("This preview contains processed frames that must be encoded.")
-                } else { self.source_encode_reason };
+                } else { self.source_status.reason() };
                 items.push(format_badges(bounds, role, reason, dims, fps, file));
             }
         }
@@ -5399,7 +5399,7 @@ mod tests {
             }
         }
         panel.frames.clear();
-        panel.source_encode_reason = Some("Crop edits require rendering");
+        panel.source_status = ClipStatus::Encode("Crop edits require rendering");
         for show_ui in [true, false] {
             let mut items = Vec::new();
             panel.draw(&mut items, viewport, 1, (1., (0.5, 0.5)), show_ui, &crate::config::Config::default().compare,
@@ -5409,7 +5409,7 @@ mod tests {
                 _ => None,
             }).collect();
             assert!(!badges.is_empty());
-            assert!(badges.iter().all(|(tag, reason)| *tag == "ENCODE" && *reason == panel.source_encode_reason));
+            assert!(badges.iter().all(|(tag, reason)| *tag == "ENCODE" && *reason == panel.source_status.reason()));
         }
         panel.show_rendered = true;
         let fallback = panel.actual_zoom(viewport, true, 2.0);

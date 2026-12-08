@@ -468,7 +468,7 @@ pub enum Item {
     Label(figleaf::Text),
     FooterSplit(RectPx),
     /// Filled role and transfer badges followed by outlined format badges.
-    SourceFormatTags { bounds: figleaf::Rect, lead: (String, u32), encode_reason: Option<&'static str>, labels: [String; 5] },
+    SourceFormatTags { bounds: figleaf::Rect, card_title: Option<String>, lead: (String, u32), encode_reason: Option<&'static str>, labels: [String; 5] },
     TagRow { x: f32, y: f32, width: f32, labels: Vec<String>, compact: bool },
     /// Soft rectangular shadow. Inner shades the canvas edge; outer sits
     /// behind a fitted video rectangle. Both use logical pixel widths.
@@ -1688,7 +1688,7 @@ impl Gpu {
                         push_figleaf_batch(&mut batches, clip, index);
                     }
                 }
-                Item::SourceFormatTags { bounds, lead, labels, encode_reason } => {
+                Item::SourceFormatTags { bounds, lead, labels, encode_reason, card_title } => {
                     use figleaf::text::{Backend, Style};
                     let style = Style { font: SOURCE_TAG_FONT, size: 10., line_height: 11., letter_spacing: 0.6 };
                     let mut x = bounds.x;
@@ -1702,11 +1702,38 @@ impl Gpu {
                             };
                             (label, fill)
                         }));
-                    for (label, fill) in tags.filter(|(label, _)| !label.is_empty()) {
-                        let Ok(metrics) = self.labels.measure(label, style) else { continue };
-                        let width = metrics.advance.ceil() as f32 + 6.;
+                    for (index, (label, mut fill)) in tags.enumerate() {
+                        let title_row = card_title.is_some() && index == 1;
+                        let style = if title_row { Style { size: 9., ..style } } else { style };
+                        if title_row {
+                            fill = match label.as_str() {
+                                "COPY" => Some(0x00ffa6),
+                                "ENCODE" => Some(0xca3aff),
+                                _ => None,
+                            };
+                        }
+                        if card_title.is_some() && index == 2 {
+                            x = bounds.x;
+                            y = bounds.y + 17.;
+                        }
+                        if label.is_empty() && !title_row { continue; }
+                        let width = if label.is_empty() { 0. } else {
+                            let Ok(metrics) = self.labels.measure(label, style) else { continue };
+                            metrics.advance.ceil() as f32 + 6.
+                        };
+                        if title_row && let Some(title) = card_title {
+                            let offset = if width > 0. { width + 5. } else { 0. };
+                            let name = figleaf::Rect::new(x + offset, y, (bounds.w - offset).max(0.), 13.);
+                            if name.w > 0. {
+                                push_figleaf_batch(&mut batches, clip, shapes.items().len());
+                                shapes.text(figleaf::Text::new(title, name).font(SOURCE_NAME_FONT)
+                                    .size(10., 13.).text_truncation(figleaf::text::TextTruncation::Ending)
+                                    .clip(name).color([1.; 4]));
+                            }
+                            if width == 0. { continue; }
+                        }
                         if x + width > bounds.x + bounds.w {
-                            if width > bounds.w || y + 25. > bounds.y + bounds.h { break; }
+                            if title_row || width > bounds.w || y + 25. > bounds.y + bounds.h { break; }
                             x = bounds.x;
                             y += 14.;
                         }
@@ -1735,10 +1762,11 @@ impl Gpu {
                                 .stroke(1., [1., 1., 1., 0.46], figleaf::StrokeAlign::Inside),
                         });
                         push_figleaf_batch(&mut batches, clip, shapes.items().len());
-                        shapes.text(figleaf::Text::new(label, badge).font(style.font)
+                        let text = figleaf::Text::new(label, badge).font(style.font)
                             .size(style.size, style.line_height).letter_spacing(style.letter_spacing)
                             .align(figleaf::paint::Align::Center, figleaf::paint::Align::Center)
-                            .color(if fill.is_some() { crate::app::hex_color(0x101018) } else { [1.; 4] }));
+                            .color(if fill.is_some() { crate::app::hex_color(0x101018) } else { [1.; 4] });
+                        shapes.text(if title_row { text.text_decoration(figleaf::text::TextDecoration::Underline) } else { text });
                         x += width + 3.;
                     }
                 }
