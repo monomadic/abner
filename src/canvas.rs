@@ -10,7 +10,7 @@ pub(crate) struct ButtonBar {
     pub r: RectPx,
 }
 
-pub(crate) enum BarAction { Crop, Mask, Pipeline, Preview, Render, Export, AddProcessor }
+pub(crate) enum BarAction { Crop, Mask, Pipeline, Preview, Render, Export, StartExport, AddProcessor }
 
 pub(crate) enum CapStyle { Canvas, Footer, Join, Delete }
 
@@ -248,29 +248,11 @@ impl Canvas {
     }
 
     pub fn draw_selector(&self, items: &mut Vec<Item>, mode: Mode, enabled: bool, cursor: Option<(f32, f32)>) {
-        use figleaf::{StrokeAlign, Text, paint::Align as Place};
         let mode = if enabled { mode } else { Mode::Overlay };
         for controls in self.view_buttons(mode).chunks(self.selector_columns()) {
-            let first = controls[0].r;
-            let last = controls.last().unwrap().r;
-            let frame = Rect::new(first.x, first.y, last.x + last.w - first.x, first.h);
-            items.push(Item::Shape(Shape::rect(frame).radius(5.).fill(hex_color(0x201e1d))
-                .shadow(Shadow::drop([0., 0., 0., 0.86], [0., 1.], 1.4))));
-            // Paint the selection last so both of its shared edges stay blue.
-            for control in controls.iter().filter(|c| !c.selected).chain(controls.iter().filter(|c| c.selected)) {
-                let r = control.r;
-                let hovered = enabled && cursor.is_some_and(|(x,y)| control.contains(x,y));
-                let left = if r.x == first.x { 5. } else { 0. };
-                let right = if r.x == last.x { 5. } else { 0. };
-                let bounds = Rect::new(r.x, r.y, r.w, r.h);
-                let fill = if !enabled { 0x302e2d } else if control.selected { 0x0059ff } else if hovered { 0x484644 } else { 0x32302f };
-                let border = if enabled && control.selected { fill } else { 0x605f5e };
-                items.push(Item::Shape(Shape::rect(bounds).radii([left, right, right, left])
-                    .fill(hex_color(fill)).stroke(1., hex_color(border), StrokeAlign::Inside)));
-                items.push(Item::Label(Text::new(&control.label, bounds).font(1).size(11., 16.)
-                    .color(hex_color(if !enabled { 0x817e7d } else if control.selected || hovered { 0xf4f3ed } else { 0xb3b2b2 }))
-                    .align(Place::Center, Place::Center).clip(bounds)));
-            }
+            let segments: Vec<_> = controls.iter().map(|c| (c.r, c.label.as_str(), c.selected,
+                enabled && cursor.is_some_and(|(x, y)| c.contains(x, y)))).collect();
+            segmented(items, &segments, enabled);
         }
     }
 
@@ -286,6 +268,29 @@ impl Canvas {
 
 
 }
+/// One joined row of choices (rectangle, label, selected, hovered), each
+/// sharing a 1px edge with its neighbour: the view selector's shape.
+pub(crate) fn segmented(items: &mut Vec<Item>, controls: &[(RectPx, &str, bool, bool)], enabled: bool) {
+    use figleaf::{StrokeAlign, Text, paint::Align as Place};
+    let (Some(first), Some(last)) = (controls.first().map(|c| c.0), controls.last().map(|c| c.0)) else { return };
+    let frame = Rect::new(first.x, first.y, last.x + last.w - first.x, first.h);
+    items.push(Item::Shape(Shape::rect(frame).radius(5.).fill(hex_color(0x201e1d))
+        .shadow(Shadow::drop([0., 0., 0., 0.86], [0., 1.], 1.4))));
+    // Paint the selection last so both of its shared edges stay blue.
+    for &(r, label, selected, hovered) in controls.iter().filter(|c| !c.2).chain(controls.iter().filter(|c| c.2)) {
+        let left = if r.x == first.x { 5. } else { 0. };
+        let right = if r.x == last.x { 5. } else { 0. };
+        let bounds = Rect::new(r.x, r.y, r.w, r.h);
+        let fill = if !enabled { 0x302e2d } else if selected { 0x0059ff } else if hovered { 0x484644 } else { 0x32302f };
+        let border = if enabled && selected { fill } else { 0x605f5e };
+        items.push(Item::Shape(Shape::rect(bounds).radii([left, right, right, left])
+            .fill(hex_color(fill)).stroke(1., hex_color(border), StrokeAlign::Inside)));
+        items.push(Item::Label(Text::new(label, bounds).font(1).size(11., 16.)
+            .color(hex_color(if !enabled { 0x817e7d } else if selected || hovered { 0xf4f3ed } else { 0xb3b2b2 }))
+            .align(Place::Center, Place::Center).clip(bounds)));
+    }
+}
+
 fn rect(r: RectPx) -> Rect {
     Rect::new(r.x, r.y, r.w, r.h)
 }
@@ -403,10 +408,10 @@ impl ButtonBar {
             BarAction::Crop => ("C", 22., true),
             BarAction::Mask => ("M", 22., true),
             BarAction::Pipeline => ("⌘P", 28., true),
-            BarAction::Export => ("⌘E", 28., false),
+            BarAction::Export | BarAction::StartExport => ("⌘E", 28., false),
             BarAction::AddProcessor => ("A", 22., false),
         };
-        let primary = matches!(action, BarAction::Export | BarAction::Preview | BarAction::AddProcessor) && !disabled;
+        let primary = matches!(action, BarAction::StartExport | BarAction::Preview | BarAction::AddProcessor) && !disabled;
         let ink = hex_color(if disabled { 0x888482 } else { 0xf4f3ed });
         let fill = if primary {
             if hovered { 0x2874ff } else { 0x0059ff }

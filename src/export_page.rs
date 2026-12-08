@@ -1703,7 +1703,7 @@ impl Page {
                         .stroke(1., hex_color(0x656565), figleaf::StrokeAlign::Inside)));
                     export_label(items, r, t, 11., if hovered { ink } else { hex_color(0x919191) }, true, Align::Center);
                 }
-                Action::Export => ButtonBar::action(items, r, BarAction::Export, t, hovered, disabled),
+                Action::Export => ButtonBar::action(items, r, BarAction::StartExport, t, hovered, disabled),
                 Action::Pause|Action::Resume|Action::Reveal|Action::OpenAsSource=>{
                     ButtonBar::primary(items,r,t,hovered,false);
                 }

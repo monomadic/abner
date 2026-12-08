@@ -2811,6 +2811,7 @@ impl Panel {
     fn footer(vp: (f32, f32)) -> RectPx {
         RectPx { x: 0.0, y: Self::bottom(vp), w: vp.0, h: FOOTER_H }
     }
+    /// Export, Render, then Preview: the page's own action ends the bar.
     fn action_buttons(&self, viewport: PageViewport) -> [RectPx; 3] {
         let bar = self.tool_bar(viewport);
         let c = bar.content();
@@ -2821,7 +2822,7 @@ impl Panel {
         })
     }
     pub(crate) fn export_button(&self, viewport: PageViewport) -> RectPx {
-        self.action_buttons(viewport)[2]
+        self.action_buttons(viewport)[0]
     }
     /// Top of the processor list below the source summary and chain heading.
     fn group_top(&self, vp: (f32, f32)) -> f32 {
@@ -3051,8 +3052,9 @@ impl Panel {
     fn length_button(&self, viewport: PageViewport, i: usize) -> RectPx {
         let bar = self.tool_bar(viewport);
         let c = bar.content();
-        let w = (c.w / LENGTHS.len() as f32).min(30.);
-        RectPx { x: c.x + i as f32 * w, y: bar.r.y + 7., w: w - 1., h: 26. }
+        // Neighbours share a 1px edge, as the view selector's segments do.
+        let w = (c.w / LENGTHS.len() as f32).min(32.);
+        RectPx { x: c.x + i as f32 * (w - 1.), y: bar.r.y + 9., w, h: 22. }
     }
     /// The Preview action becomes Cancel while a
     /// render runs, Redo after one failed.
@@ -3785,7 +3787,7 @@ impl Panel {
         }
         if hit(Self::footer(vp), x, y) { return true; }
         if !self.editor_bar && self.active_editor.is_none() {
-            let [preview, render, _] = self.action_buttons(viewport);
+            let [_, render, preview] = self.action_buttons(viewport);
             if hit(preview, x, y) { self.activate_preview(); return true; }
             if hit(render, x, y) {
                 if self.modifies_video() { self.request_segment(); }
@@ -4626,13 +4628,14 @@ impl Panel {
         });
         items.push(Item::Clip(Some(r)));
         if !self.editor_bar && self.active_editor.is_none() {
-            for (i, (label, ..)) in LENGTHS.iter().enumerate() {
+            let lengths: Vec<_> = LENGTHS.iter().enumerate().map(|(i, (label, ..))| {
                 let r = self.length_button(viewport, i);
-                ButtonBar::button(items, r, label, self.length == i, self.hovered(r), false);
-            }
+                (r, *label, self.length == i, self.hovered(r))
+            }).collect();
+            crate::canvas::segmented(items, &lengths, true);
             use crate::canvas::BarAction;
-            let actions = [(BarAction::Preview, self.preview_label(), !self.busy && !self.modifies_video()),
-                (BarAction::Render, "Render", !self.modifies_video()), (BarAction::Export, "Export", false)];
+            let actions = [(BarAction::Export, "Export", false), (BarAction::Render, "Render", !self.modifies_video()),
+                (BarAction::Preview, self.preview_label(), !self.busy && !self.modifies_video())];
             for (r, (action, label, disabled)) in self.action_buttons(viewport).into_iter().zip(actions) {
                 ButtonBar::action(items, r, action, label, self.hovered(r), disabled);
             }
@@ -5722,7 +5725,7 @@ mod tests {
         assert_eq!(p.progress_panel(viewport).h, 0.0);
         let before = p.viewer(viewport);
         p.length = 1; // The inspector is set to five frames.
-        let preview = p.action_buttons(viewport)[0];
+        let preview = p.action_buttons(viewport)[2];
         p.click(preview.x + 5.0, preview.y + 5.0, viewport);
         assert_eq!(p.pending_preview.take(), Some((5, "5 frames")));
         assert!(p.log.shown);
