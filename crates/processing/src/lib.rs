@@ -95,6 +95,33 @@ pub fn finish_stage(
     process_chain(sessions, stage + 1, tail, cancel, budget)
 }
 
+/// Everything the stages held back from their calls ([`Session::drain`]),
+/// first stage first, a bounded batch at a time. A complete job calls this
+/// after every input and every [`finish_stage`].
+pub fn drain_chain(
+    sessions: &mut [Box<dyn Session>],
+    cancel: &Cancellation,
+    budget: usize,
+    mut accept: impl FnMut(Vec<Frame>) -> Result<()>,
+) -> Result<()> {
+    for stage in 0..sessions.len() {
+        loop {
+            cancel.check()?;
+            let dims = sessions[stage].output_dimensions();
+            let held = sessions[stage].drain()?;
+            if held.is_empty() {
+                break;
+            }
+            validate_batch(&held, budget)?;
+            if held.iter().any(|f| [f.width, f.height] != dims) {
+                return Err("processor changed declared output dimensions".into());
+            }
+            accept(process_chain(sessions, stage + 1, held, cancel, budget)?)?;
+        }
+    }
+    Ok(())
+}
+
 /// An owned chain for complete streaming jobs. Drop/recreate at cuts or seeks.
 /// Keeps terminal state so failed/finished sessions cannot accidentally be reused.
 pub struct Chain {
@@ -237,6 +264,25 @@ impl Chain {
         }
         result
     }
+    /// What the stages held back from the last
+    /// [`process_video`](Self::process_video); call after each one.
+    pub fn drain_video(
+        &mut self,
+        accept: impl FnMut(Vec<abner_processor_api::VideoFrame>) -> Result<()>,
+    ) -> Result<()> {
+        if self.closed {
+            return Err("processing chain is closed".into());
+        }
+        let plan = self
+            .plan
+            .as_ref()
+            .ok_or("negotiate formats before processing")?;
+        let result = plan.drain(&mut self.sessions, &self.cancellation, self.budget, accept);
+        if result.is_err() {
+            self.closed = true;
+        }
+        result
+    }
     pub fn finish_video(
         &mut self,
         mut accept: impl FnMut(Vec<abner_processor_api::VideoFrame>) -> Result<()>,
@@ -251,6 +297,7 @@ impl Chain {
         self.closed = true;
         for i in 0..self.sessions.len() {
             accept(plan.finish_stage(&mut self.sessions, i, &self.cancellation, self.budget)?)?;
+            plan.drain(&mut self.sessions, &self.cancellation, self.budget, &mut accept)?;
         }
         self.cancellation.check()
     }
@@ -292,6 +339,18 @@ impl Chain {
         }
         result
     }
+    /// What the stages held back from the last [`process`](Self::process);
+    /// call after each one.
+    pub fn drain(&mut self, accept: impl FnMut(Vec<Frame>) -> Result<()>) -> Result<()> {
+        if self.closed || self.plan.is_some() {
+            return Err("processing chain is closed or uses negotiated frames".into());
+        }
+        let result = drain_chain(&mut self.sessions, &self.cancellation, self.budget, accept);
+        if result.is_err() {
+            self.closed = true;
+        }
+        result
+    }
     pub fn finish(&mut self, mut accept: impl FnMut(Vec<Frame>) -> Result<()>) -> Result<()> {
         if self.closed || self.plan.is_some() {
             return Err("processing chain is closed or uses negotiated frames".into());
@@ -304,6 +363,7 @@ impl Chain {
                 &self.cancellation,
                 self.budget,
             )?)?;
+            drain_chain(&mut self.sessions, &self.cancellation, self.budget, &mut accept)?;
         }
         self.cancellation.check()
     }

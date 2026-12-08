@@ -209,6 +209,13 @@ impl Session for CallBoundary {
     fn finish(&mut self) -> Result<Vec<Frame>> {
         self.call(|s| s.finish())
     }
+    // A drain renders nothing: it is not a call the frame bar describes.
+    fn drain(&mut self) -> Result<Vec<Frame>> {
+        self.inner.drain()
+    }
+    fn drain_video(&mut self) -> Result<Vec<VideoFrame>> {
+        self.inner.drain_video()
+    }
     fn reset(&mut self) -> bool {
         self.inner.reset()
     }

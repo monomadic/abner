@@ -168,6 +168,9 @@ impl Session for BoundSession {
     fn finish(&mut self) -> Result<Vec<Frame>> {
         self.inner.finish()
     }
+    fn drain(&mut self) -> Result<Vec<Frame>> {
+        self.inner.drain()
+    }
     fn reset(&mut self) -> bool {
         self.inner.reset()
     }

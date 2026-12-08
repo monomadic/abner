@@ -48,6 +48,12 @@ pub fn handle(registry: &Registry) -> anyhow::Result<bool> {
                 outputs.extend(session.process(input).map_err(anyhow::Error::msg)?);
             }
             outputs.extend(session.finish().map_err(anyhow::Error::msg)?);
+            // Frames the session held back from those calls.
+            loop {
+                let held = session.drain().map_err(anyhow::Error::msg)?;
+                if held.is_empty() { break; }
+                outputs.extend(held);
+            }
             // A retimer declares a new rate, so its count and timing differ by
             // design; it must still emit valid frames in strictly rising order.
             anyhow::ensure!(

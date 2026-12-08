@@ -339,6 +339,15 @@ streaming CPU RGB16 SDR frames, built-in processor presets, cancellation and
 completed-frame progress. API 0.2 allows buffered output and an explicit end-of-stream
 flush. Create a fresh session for each contiguous timeline segment or preview seek.
 
+**A call's output is bounded.** The frames one call returns must fit the host's
+batch budget (512 MiB in an export, `--memory-mib` in the CLI,
+`processors.preview_cache_mb` in a preview). A plugin that finishes more than that
+in one call, such as a model that renders a long chunk in one pass, returns the
+first frames from the call and keeps the rest in order; the host calls
+`Session::drain` (`drain_video` for negotiated formats) after every `process*` and
+`finish*` call until it returns no frames. The default returns none, so a plugin
+that never holds frames back needs no change. Wrapping sessions must forward both.
+
 **Progress has two levels.** The host owns the **total**: frames done out of the
 job's frames, which plugins never see. A plugin reports the **frame**: how far
 its current call (`process`, `process_video`, `process_with_inputs`, `finish`,

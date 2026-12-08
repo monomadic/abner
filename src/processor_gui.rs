@@ -837,6 +837,17 @@ impl Session for ReportingSession {
         if self.callbacks.load(Ordering::Relaxed) == before { (self.report)(self.inner.progress()); }
         result
     }
+    // Held-back frames count as they arrive; a drain renders nothing to report.
+    fn drain(&mut self) -> Result<Vec<Frame>, String> {
+        let result = self.inner.drain();
+        if let Ok(frames) = &result { self.frames.fetch_add(frames.len() as u64, Ordering::Relaxed); }
+        result
+    }
+    fn drain_video(&mut self) -> Result<Vec<VideoFrame>, String> {
+        let result = self.inner.drain_video();
+        if let Ok(frames) = &result { self.frames.fetch_add(frames.len() as u64, Ordering::Relaxed); }
+        result
+    }
     fn reset(&mut self) -> bool {
         self.inner.reset()
     }
@@ -1248,16 +1259,15 @@ fn render_inner(
             if format_plan.is_none() {
                 format_plan = Some(abner_processing::negotiation::FormatPlan::new(&mut sessions, input.format, PixelFormat::Rgba8)?);
             }
-            let delivered = emit(
-                format_plan.as_ref().unwrap().process(
-                    &mut sessions,
-                    0,
-                    vec![input],
-                    &r.cancel,
-                    r.budget,
-                )?,
+            let plan = format_plan.as_ref().unwrap();
+            let mut delivered = emit(
+                plan.process(&mut sessions, 0, vec![input], &r.cancel, r.budget)?,
                 &mut originals,
             )?;
+            plan.drain(&mut sessions, &r.cancel, r.budget, |frames| {
+                delivered |= emit(frames, &mut originals)?;
+                Ok::<(), String>(())
+            })?;
             // A targeted preview is complete once its output arrives. Dropping the
             // sessions here avoids starting another batch or flushing unwanted tails.
             if delivered && (r.target.is_some() || received.get() >= count) { return Ok(()); }
@@ -1265,10 +1275,14 @@ fn render_inner(
         r.cancel.check()?;
         for i in 0..sessions.len() {
             let Some(plan) = &format_plan else { break; };
-            let delivered = emit(
+            let mut delivered = emit(
                 plan.finish_stage(&mut sessions, i, &r.cancel, r.budget)?,
                 &mut originals,
             )?;
+            plan.drain(&mut sessions, &r.cancel, r.budget, |frames| {
+                delivered |= emit(frames, &mut originals)?;
+                Ok::<(), String>(())
+            })?;
             if delivered && (r.target.is_some() || received.get() >= count) { return Ok(()); }
         }
         if received.get() == 0 {
@@ -1374,6 +1388,9 @@ impl Session for Downsized {
     }
     fn finish(&mut self) -> Result<Vec<Frame>, String> {
         self.inner.finish()
+    }
+    fn drain(&mut self) -> Result<Vec<Frame>, String> {
+        self.inner.drain()
     }
     fn reset(&mut self) -> bool {
         self.inner.reset()
@@ -7392,6 +7409,52 @@ mod tests {
         p.step(-1);
         assert!((p.take_seek().unwrap() - 2.0 * period).abs() < 1e-9, "one output frame back");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn a_preview_drains_the_frames_a_stage_held_back() {
+        /// Completes four frames a call and returns them one at a time.
+        struct Four(Vec<Frame>, std::collections::VecDeque<Frame>);
+        impl Session for Four {
+            fn process(&mut self, f: Frame) -> Result<Vec<Frame>, String> {
+                self.0.push(f);
+                if self.0.len() == 4 { self.1.extend(self.0.drain(..)); }
+                self.drain()
+            }
+            fn finish(&mut self) -> Result<Vec<Frame>, String> { self.1.extend(self.0.drain(..)); self.drain() }
+            fn drain(&mut self) -> Result<Vec<Frame>, String> { Ok(self.1.pop_front().into_iter().collect()) }
+            fn output_dimensions(&self) -> [usize; 2] { [64, 64] }
+            fn cancellation(&self) -> Cancellation { Cancellation::default() }
+            fn progress(&self) -> Progress { Progress::default() }
+        }
+        struct Make;
+        impl abner_processor_api::Factory for Make {
+            fn descriptor(&self) -> abner_processor_api::Descriptor {
+                abner_processor_api::Descriptor { id: "test.four".into(), name: "Four".into(), settings_schema: json!({}), presets: vec![] }
+            }
+            fn create(&self, _: usize, _: usize, _: &serde_json::Value) -> Result<Box<dyn Session>, String> {
+                Ok(Box::new(Four(vec![], Default::default())))
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("abner-preview-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("held.mp4");
+        assert!(std::process::Command::new("ffmpeg").args([
+            "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x64:rate=30",
+            "-frames:v", "10", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        ]).arg(&path).status().unwrap().success());
+        let mut registry = Registry::default();
+        registry.register(Box::new(Make)).unwrap();
+        let request = Request {
+            inputs: Default::default(), generation: 1, chain: vec![("test.four".into(), json!({}))], target: None,
+            info: crate::probe::probe(&path).unwrap(), start: 0., end: None, cancel: Cancellation::default(),
+            budget: DEFAULT_PREVIEW_BYTES,
+        };
+        let (tx, rx) = mpsc::sync_channel(64);
+        render(&registry, &request, &tx, None, None).unwrap();
+        let frames: Vec<_> = rx.try_iter().filter_map(|e| match e { Event::Frame(_, f) => Some(f), _ => None }).collect();
+        assert_eq!(frames.len(), 10);
+        assert!(frames.windows(2).all(|p| (p[0].pts + p[0].duration - p[1].pts).abs() < 0.00001));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
     #[test]
     fn segment_preview_exceeds_old_frame_limit_and_stops_at_budget_or_boundary() {

@@ -49,6 +49,12 @@ impl Session for Lent {
     fn finish(&mut self) -> Result<Vec<Frame>> {
         self.0.borrow_mut().finish()
     }
+    fn drain(&mut self) -> Result<Vec<Frame>> {
+        self.0.borrow_mut().drain()
+    }
+    fn drain_video(&mut self) -> Result<Vec<VideoFrame>> {
+        self.0.borrow_mut().drain_video()
+    }
     fn reset(&mut self) -> bool {
         self.0.borrow_mut().reset()
     }

@@ -2712,6 +2712,56 @@ mod tests {
 
     /// An interpolation-shaped stage: float RGB in and out, two output frames per
     /// input, and `ABNER_BENCH_WORK_MS` of simulated accelerator time per output.
+    /// Holds the whole clip until `finish` and returns it a frame a call.
+    struct Held;
+    struct HeldSession { dims: [usize; 2], input: Vec<Frame>, done: std::collections::VecDeque<Frame> }
+    impl Factory for Held {
+        fn descriptor(&self) -> Descriptor {
+            Descriptor { id: "test.held".into(), name: "Held".into(),
+                settings_schema: serde_json::json!({}), presets: vec![] }
+        }
+        fn create(&self, w: usize, h: usize, _: &serde_json::Value) -> Result<Box<dyn Session>, String> {
+            Ok(Box::new(HeldSession { dims: [w, h], input: vec![], done: Default::default() }))
+        }
+    }
+    impl Session for HeldSession {
+        fn process(&mut self, f: Frame) -> Result<Vec<Frame>, String> { self.input.push(f); Ok(vec![]) }
+        fn finish(&mut self) -> Result<Vec<Frame>, String> {
+            self.done.extend(self.input.drain(..));
+            self.drain()
+        }
+        fn drain(&mut self) -> Result<Vec<Frame>, String> { Ok(self.done.pop_front().into_iter().collect()) }
+        fn output_dimensions(&self) -> [usize; 2] { self.dims }
+        fn cancellation(&self) -> Cancellation { Cancellation::default() }
+        fn progress(&self) -> Progress { Progress { phase: "test".into(), completed: 0, total: None } }
+    }
+    #[test]
+    fn an_export_drains_the_frames_a_stage_held_back() {
+        let dir = std::env::temp_dir().join(format!("abner-held-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("input.mp4");
+        assert!(std::process::Command::new("ffmpeg")
+            .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x64:rate=24:duration=0.5",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(&input).status().expect("ffmpeg test fixture").success());
+        let info = crate::probe::probe(&input).unwrap();
+        let mut registry = Registry::default();
+        registry.register(Box::new(Held)).unwrap();
+        let report: StageReport = Arc::new(|_, _| ());
+        // With and without the page's progress wrappers around the session.
+        for (name, report) in [("plain.mov", None), ("reported.mov", Some(&report))] {
+            let dest = dir.join(name);
+            let mut frames = 0;
+            crate::media_io::pipeline_export_with_inputs(&Default::default(), &info, &dest,
+                &[(0., 0.5)], &[], &registry, &[("test.held".into(), serde_json::json!({}))], true, None, None,
+                &Cancellation::default(), &Mutex::default(), report, None, None,
+                |_| { frames += 1; Ok(()) }).unwrap();
+            assert_eq!(frames, 12, "{name}");
+            assert!((crate::probe::probe(&dest).unwrap().duration - 0.5).abs() < 0.001, "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     struct Interp;
     struct InterpSession { dims: [usize; 2], work: std::time::Duration, cancel: Cancellation }
     impl Factory for Interp {

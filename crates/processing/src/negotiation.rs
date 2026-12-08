@@ -231,6 +231,62 @@ impl FormatPlan {
         )?;
         self.process_native(sessions, stage + 1, tail, cancel, budget)
     }
+    /// The next frames a stage held back from its calls
+    /// ([`Session::drain_video`]), through the stages after it. `None` once the
+    /// stage holds nothing; `Some` of no frames when a later stage buffered them.
+    /// A complete job calls [`drain`](Self::drain) or
+    /// [`drain_native`](Self::drain_native) after every input and every
+    /// [`finish_stage`](Self::finish_stage).
+    pub fn drain_stage_native(
+        &self,
+        sessions: &mut [Box<dyn Session>],
+        stage: usize,
+        cancel: &Cancellation,
+        budget: usize,
+    ) -> Result<Option<Vec<VideoFrame>>> {
+        cancel.check()?;
+        if sessions.len() != self.stages.len() || stage >= sessions.len() {
+            return Err("invalid negotiated chain position".into());
+        }
+        let session = &mut sessions[stage];
+        let held = session.drain_video()?;
+        if held.is_empty() {
+            return Ok(None);
+        }
+        self.validate(
+            &held,
+            self.stages[stage].output,
+            Some(session.output_dimensions()),
+            budget,
+        )?;
+        self.process_native(sessions, stage + 1, held, cancel, budget).map(Some)
+    }
+    /// Everything the stages held back, first stage first, a bounded batch at a
+    /// time in the last processor's format.
+    pub fn drain_native<E: From<String>>(
+        &self,
+        sessions: &mut [Box<dyn Session>],
+        cancel: &Cancellation,
+        budget: usize,
+        mut accept: impl FnMut(Vec<VideoFrame>) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        for stage in 0..sessions.len() {
+            while let Some(frames) = self.drain_stage_native(sessions, stage, cancel, budget)? {
+                accept(frames)?;
+            }
+        }
+        Ok(())
+    }
+    /// [`drain_native`](Self::drain_native) converted for a single sink.
+    pub fn drain<E: From<String>>(
+        &self,
+        sessions: &mut [Box<dyn Session>],
+        cancel: &Cancellation,
+        budget: usize,
+        mut accept: impl FnMut(Vec<VideoFrame>) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        self.drain_native(sessions, cancel, budget, |frames| accept(self.to_sink(frames, budget)?))
+    }
 }
 
 /// Host-owned RGB16 boundary for operations such as crop/downsize. The inner
@@ -277,6 +333,13 @@ impl Session for Rgb16Boundary {
             .into_iter()
             .map(VideoFrame::into_rgb16)
             .collect()
+    }
+    fn drain(&mut self) -> Result<Vec<abner_processor_api::Frame>> {
+        let cancel = self.cancellation();
+        match self.plan.drain_stage_native(&mut self.sessions, 0, &cancel, self.budget)? {
+            Some(frames) => self.plan.to_sink(frames, self.budget)?.into_iter().map(VideoFrame::into_rgb16).collect(),
+            None => Ok(Vec::new()),
+        }
     }
     fn output_dimensions(&self) -> [usize; 2] {
         self.sessions[0].output_dimensions()

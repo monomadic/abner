@@ -581,6 +581,7 @@ pub fn run(
                 chain.negotiate(frame.format, abner_processor_api::PixelFormat::Yuv422p10)?;
             }
             accept(chain.process_video(frame)?)?;
+            chain.drain_video(&mut accept)?;
         }
         chain.finish_video(&mut accept)?;
     }

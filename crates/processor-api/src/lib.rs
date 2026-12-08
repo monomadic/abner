@@ -297,6 +297,22 @@ pub trait Session {
     fn finish(&mut self) -> Result<Vec<Frame>> {
         Err("session requires negotiated frames".into())
     }
+    /// Completed frames a call held back. A session whose call completes more
+    /// frames than a host should take at once (a model that renders a long
+    /// chunk in one pass) returns the first of them from that call and queues
+    /// the rest: every later call, this one included, returns the next frames
+    /// of the queue, in order, ahead of anything new. The host calls this
+    /// after each `process*` and `finish*` call until it returns no frames,
+    /// and bounds each return like any other batch. It takes no input and does
+    /// no rendering. Wrapping sessions must forward it.
+    fn drain(&mut self) -> Result<Vec<Frame>> {
+        Ok(Vec::new())
+    }
+    /// [`drain`](Session::drain) for a session that negotiated its format.
+    fn drain_video(&mut self) -> Result<Vec<VideoFrame>> {
+        self.drain()
+            .map(|frames| frames.into_iter().map(Into::into).collect())
+    }
     /// Start an unrelated sequence: discard every buffered input and all
     /// temporal state, as if the session had just been created with the same
     /// settings and dimensions, but keep what is expensive to make (a loaded

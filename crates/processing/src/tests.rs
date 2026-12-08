@@ -137,3 +137,53 @@ fn references_follow_the_original_timeline_and_expire_with_the_job() {
     drop(refs);
     assert!(lookup(3,[1,24]).is_err());
 }
+
+#[test]
+fn a_chain_drains_what_a_stage_held_back() {
+    /// Returns one frame a call, whatever it has finished.
+    struct Held(std::collections::VecDeque<Frame>, Vec<Frame>);
+    impl Session for Held {
+        fn process(&mut self, f: Frame) -> Result<Vec<Frame>> {
+            self.1.push(f);
+            if self.1.len() == 3 {
+                self.0.extend(self.1.drain(..));
+            }
+            self.drain()
+        }
+        fn finish(&mut self) -> Result<Vec<Frame>> {
+            self.0.extend(self.1.drain(..));
+            self.drain()
+        }
+        fn drain(&mut self) -> Result<Vec<Frame>> {
+            Ok(self.0.pop_front().into_iter().collect())
+        }
+        fn output_dimensions(&self) -> [usize; 2] { [2, 2] }
+        fn cancellation(&self) -> Cancellation { Cancellation::default() }
+        fn progress(&self) -> Progress { Progress::default() }
+    }
+    struct Make;
+    impl Factory for Make {
+        fn descriptor(&self) -> Descriptor {
+            Descriptor { id: "held".into(), name: "held".into(), settings_schema: serde_json::json!({}), presets: vec![] }
+        }
+        fn create(&self, _: usize, _: usize, _: &serde_json::Value) -> Result<Box<dyn Session>> {
+            Ok(Box::new(Held(Default::default(), vec![])))
+        }
+    }
+    let mut registry = Registry::default();
+    registry.register(Box::new(Make)).unwrap();
+    let stages = [Stage { processor: "held".into(), settings: serde_json::json!({}) }];
+    // One 2x2 RGB16 frame is 24 bytes: a three-frame chunk never fits at once.
+    let mut c = Chain::new(&registry, &stages, 2, 2, 24, Cancellation::default()).unwrap();
+    let mut out = vec![];
+    let mut take = |f: Vec<Frame>| {
+        out.extend(f.into_iter().map(|f| f.pts));
+        Ok(())
+    };
+    for i in 0..5 {
+        take(c.process(frame(i)).unwrap()).unwrap();
+        c.drain(&mut take).unwrap();
+    }
+    c.finish(&mut take).unwrap();
+    assert_eq!(out, [0, 1, 2, 3, 4]);
+}

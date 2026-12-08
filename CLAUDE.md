@@ -589,6 +589,16 @@ drives a total bar (that was the "100% while still rendering" bug). A stage that
 `FrameProgress::frames` to the frames that call returns, so the total covers the batch
 (Astra: eight frames per call) instead of sitting on one frame's share. Every wrapping
 `Session` must forward BOTH reporter setters, and `reset`.
+**Held-back frames** (2026-12-08): a batch a call returns is bounded (512 MiB in an
+export, `processors.preview_cache_mb` in a preview, `--memory-mib` in the CLI), and a
+model that renders a long chunk in one pass finishes more than that at once. Such a
+session returns the first frames from the call and queues the rest; `Session::drain` /
+`drain_video` (no frames by default) return the next of the queue, and every caller of
+`process*` and `finish*` drains every stage until it is dry before the next input
+(`FormatPlan::drain`, `drain_native`, `drain_stage_native`, `drain_chain`,
+`Chain::drain`, `Chain::drain_video`). The queue is first in, first out, so order holds
+through later stages. Every wrapping `Session` must forward `drain` and `drain_video`
+too: one that does not loses frames without an error.
 **Sessions are kept** (2026-11-22): a processor whose session implements `Session::reset`
 (discard buffered input and temporal state, keep the model, hand out a fresh cancellation
 token; default `false`) is created once per processor, settings and input size, not once

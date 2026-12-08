@@ -3434,8 +3434,9 @@ pub(crate) fn pipeline_export_with_inputs(
                         format_plan = Some(abner_processing::negotiation::FormatPlan::new(&mut sessions, f.format, sink_format)
                             .map_err(anyhow::Error::msg)?);
                     }
+                    let plan = format_plan.as_ref().unwrap();
                     send(
-                        format_plan.as_ref().unwrap().process_native(
+                        plan.process_native(
                             &mut sessions,
                             0,
                             vec![f],
@@ -3444,6 +3445,8 @@ pub(crate) fn pipeline_export_with_inputs(
                         )
                         .map_err(anyhow::Error::msg)?,
                     )?;
+                    plan.drain_native(&mut sessions, cancel, PROCESSOR_BATCH_BYTES, |frames| send(frames).map_err(Held::Send))
+                        .map_err(Held::into_anyhow)?;
                 }
                 for i in 0..sessions.len() {
                     let Some(plan) = &format_plan else { break; };
@@ -3456,6 +3459,8 @@ pub(crate) fn pipeline_export_with_inputs(
                         )
                         .map_err(anyhow::Error::msg)?,
                     )?;
+                    plan.drain_native(&mut sessions, cancel, PROCESSOR_BATCH_BYTES, |frames| send(frames).map_err(Held::Send))
+                        .map_err(Held::into_anyhow)?;
                 }
             }
             Ok(())
@@ -3490,6 +3495,25 @@ pub(crate) fn pipeline_export_with_inputs(
     let warnings = temp.validate_movie()?;
     temp.publish(dest, None)?;
     Ok(warnings)
+}
+
+/// What stopped a drain of held-back frames: the chain, or sending them on.
+enum Held {
+    Chain(String),
+    Send(anyhow::Error),
+}
+impl From<String> for Held {
+    fn from(e: String) -> Self {
+        Self::Chain(e)
+    }
+}
+impl Held {
+    fn into_anyhow(self) -> anyhow::Error {
+        match self {
+            Self::Chain(e) => anyhow::Error::msg(e),
+            Self::Send(e) => e,
+        }
+    }
 }
 
 /// A chain output on its way to the writer, timing already checked.

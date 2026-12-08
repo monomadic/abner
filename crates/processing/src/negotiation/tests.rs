@@ -353,3 +353,117 @@ fn float_encoder_boundary_keeps_yuv_headroom() {
     let f=VideoFrame{pixels:FramePixels::RgbF32(Arc::new(vec![1.05;12])),..f};
     let yuv=color::convert(f,Yuv422p10).unwrap();let FramePixels::Yuv16(p)=yuv.pixels else{panic!()};assert!(p[0].iter().all(|v|*v>940 && *v<=1023));
 }
+
+/// Renders `chunk` frames in one call and hands them back `part` at a time:
+/// the first from the call that completed the chunk, the rest from later calls.
+struct Chunked {
+    format: PixelFormat,
+    chunk: usize,
+    part: usize,
+    input: Vec<VideoFrame>,
+    held: std::collections::VecDeque<VideoFrame>,
+}
+impl Chunked {
+    fn boxed(format: PixelFormat, chunk: usize, part: usize) -> Box<dyn Session> {
+        Box::new(Self { format, chunk, part, input: vec![], held: Default::default() })
+    }
+    fn next(&mut self) -> Vec<VideoFrame> {
+        let n = self.part.min(self.held.len());
+        self.held.drain(..n).collect()
+    }
+}
+impl Session for Chunked {
+    fn format_pairs(&self) -> Vec<FormatPair> {
+        vec![FormatPair::same(self.format)]
+    }
+    fn configure_format(&mut self, _: FormatPair) -> Result<()> {
+        Ok(())
+    }
+    fn process_video(&mut self, f: VideoFrame) -> Result<Vec<VideoFrame>> {
+        self.input.push(f);
+        if self.input.len() == self.chunk {
+            self.held.extend(self.input.drain(..));
+        }
+        Ok(self.next())
+    }
+    fn finish_video(&mut self) -> Result<Vec<VideoFrame>> {
+        self.held.extend(self.input.drain(..));
+        Ok(self.next())
+    }
+    fn drain_video(&mut self) -> Result<Vec<VideoFrame>> {
+        Ok(self.next())
+    }
+    fn output_dimensions(&self) -> [usize; 2] {
+        [2, 2]
+    }
+    fn cancellation(&self) -> Cancellation {
+        Cancellation::default()
+    }
+    fn progress(&self) -> Progress {
+        Progress::default()
+    }
+}
+/// Feed `frames` inputs and finish, draining after every call as a job does.
+fn run_drained(sessions: &mut [Box<dyn Session>], frames: i64, budget: usize) -> Result<Vec<i64>> {
+    let plan = FormatPlan::new(sessions, Rgba8, Rgba8)?;
+    let c = Cancellation::default();
+    let mut out = vec![];
+    let mut take = |frames: Vec<VideoFrame>| -> Result<()> {
+        // Every batch handed on fits the budget, whatever the call rendered.
+        assert!(frames.iter().map(VideoFrame::byte_len).sum::<usize>() <= budget);
+        out.extend(frames.iter().map(|f| f.pts));
+        Ok(())
+    };
+    for i in 0..frames {
+        take(plan.process(sessions, 0, vec![rgba(i)], &c, budget)?)?;
+        plan.drain(sessions, &c, budget, &mut take)?;
+    }
+    for i in 0..sessions.len() {
+        take(plan.finish_stage(sessions, i, &c, budget)?)?;
+        plan.drain(sessions, &c, budget, &mut take)?;
+    }
+    Ok(out)
+}
+#[test]
+fn a_chunk_larger_than_the_budget_comes_back_in_parts() {
+    // Two 2x2 RGBA frames fit; a six-frame chunk does not.
+    let budget = 2 * 16;
+    let all: Vec<i64> = (0..8).collect();
+    assert_eq!(run_drained(&mut [Chunked::boxed(Rgba8, 6, 2)], 8, budget).unwrap(), all);
+    assert_eq!(
+        run_drained(&mut [Chunked::boxed(Rgba8, 6, 6)], 8, budget).unwrap_err(),
+        "Processor batch exceeds the memory budget"
+    );
+    // Behind a stage that delays a frame, ahead of one, and two in a row.
+    assert_eq!(run_drained(&mut [session(Rgba8), Chunked::boxed(Rgba8, 6, 2)], 8, budget).unwrap(), all);
+    assert_eq!(run_drained(&mut [Chunked::boxed(Rgba8, 6, 2), session(Rgba8)], 8, budget).unwrap(), all);
+    assert_eq!(
+        run_drained(&mut [Chunked::boxed(Rgba8, 6, 2), Chunked::boxed(Rgba8, 5, 1)], 8, budget).unwrap(),
+        all
+    );
+    // A stage that holds nothing drains nothing.
+    assert_eq!(run_drained(&mut [session(Rgba8)], 3, budget).unwrap(), [0, 1, 2]);
+}
+#[test]
+fn wrapping_sessions_forward_the_drain() {
+    let mut pool = crate::reuse::Pool::default();
+    let lent = pool.take("k".into(), || Ok(Chunked::boxed(Rgb16, 3, 1))).unwrap();
+    let called = Box::new(crate::progress::CallBoundary::new(lent, Arc::new(|| ())));
+    // Rgb16Boundary drains its inner session through the plan.
+    let mut wrapped = Rgb16Boundary::new(called, 1000).unwrap();
+    let rgb = |pts| color::convert(rgba(pts), Rgb16).unwrap().into_rgb16().unwrap();
+    let mut out = vec![];
+    for i in 0..3 {
+        out.extend(wrapped.process(rgb(i)).unwrap());
+    }
+    assert_eq!(out.len(), 1);
+    loop {
+        let held = wrapped.drain().unwrap();
+        if held.is_empty() {
+            break;
+        }
+        assert_eq!(held.len(), 1);
+        out.extend(held);
+    }
+    assert_eq!(out.iter().map(|f| f.pts).collect::<Vec<_>>(), [0, 1, 2]);
+}

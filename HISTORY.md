@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-08 — Processors return long chunks in parts
+
+A processor that finishes more frames in one call than the host's batch bound allows was refused after it had rendered them: a hundred 1280×720 frames are 553 MB against the export's 512 MiB. `Session::drain` lets it return the first frames from the call and the rest on request. Exports, previews, the CLI and the processor probe ask after every input and every finish until each stage is dry. Each batch is still bounded, and existing processors are unchanged.
+
 ## 2026-12-08 — Active clip card
 
 Timeline, Process and Export share the 42-point Figma clip card. The thumbnail sits beside the filename and format tags. Untouched footage has a neutral striped background. Copyable edits turn it green, and edits requiring encoding turn it purple. Hovering ENCODE shows the reason.
