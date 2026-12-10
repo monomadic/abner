@@ -215,7 +215,8 @@ pub struct Cut {
     scan: Option<Receiver<Result<Scan, String>>>,
     cue_rx: Option<Receiver<Vec<Cue>>>,
     wave_rx: Option<Receiver<Vec<u8>>>,
-    export: Option<Receiver<Result<String, String>>>,
+    export: Option<Receiver<Result<Vec<PathBuf>, String>>>,
+    pub exported: Vec<PathBuf>,
     /// Cancels Filmcraft waveform decoding when the mode is dropped.
     cancel: Arc<AtomicBool>,
 }
@@ -253,7 +254,7 @@ impl Cut {
             scan: None,
             cue_rx: None,
             wave_rx: None,
-            export: None,
+            export: None, exported: Vec::new(),
             cancel: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -312,6 +313,26 @@ impl Cut {
         result?;
         self.status = format!("Saved {}", path.file_name().unwrap_or_default().to_string_lossy());
         Ok(path)
+    }
+
+    /// The media now carries the single-interval trim/crop in its container.
+    /// Clear those timeline operations before saving the recovery sidecar at
+    /// the new presentation duration.
+    pub(crate) fn reset_after_metadata_write(&mut self, duration: f64) {
+        self.duration = duration;
+        self.edit = Edit::default();
+        self.undo.clear();
+        self.in_req = None;
+        self.out_req = None;
+        self.chapters = crate::media_metadata::timeline(&self.path).ok().flatten()
+            .map(|t| t.chapters).unwrap_or_default();
+        self.chapters_edited = false;
+        self.status = "Metadata edit written to source".into();
+    }
+
+    pub(crate) fn remove_inherited_crop(&mut self, crop: crate::mask::Crop) {
+        self.edit.crops.retain(|c| !(c.start <= EPS && c.end >= self.duration - EPS && c.crop == crop));
+        self.undo.clear();
     }
 
     fn load_project(&mut self) -> anyhow::Result<()> {
@@ -420,7 +441,11 @@ impl Cut {
             None => {}
         }
         match take(&mut self.export) {
-            Some(Some(Ok(done))) => self.status = format!("Exported {done}"),
+            Some(Some(Ok(paths))) => {
+                self.status = if paths.len() == 1 { format!("Exported {}", paths[0].file_name().unwrap_or_default().to_string_lossy()) }
+                    else { format!("Exported {} clips", paths.len()) };
+                self.exported = paths;
+            }
             Some(Some(Err(e))) => {
                 log::error!("cut export failed: {e}");
                 self.status = format!("Export failed: {e}");
@@ -1104,6 +1129,14 @@ impl Cut {
         self.path.with_file_name(format!("{stem}.cut.{ext}"))
     }
 
+    pub fn output_path_for_clip(&self, index: usize, count: usize) -> PathBuf {
+        let base = self.output_path();
+        if count <= 1 { return base; }
+        let stem = base.file_stem().unwrap_or_default().to_string_lossy();
+        let ext = base.extension().unwrap_or_default().to_string_lossy();
+        base.with_file_name(format!("{stem}-{:02}.{ext}", index + 1))
+    }
+
     /// Write the kept ranges beside the source (`clip.cut.mp4`).
     pub fn start_export(&mut self, warnings: crate::encode_recovery::WarningSender) {
         if !self.edit.crops.is_empty() {self.status="Cropped clips require the Export workspace".into();return}
@@ -1115,26 +1148,27 @@ impl Cut {
             self.status = "Nothing to export: cut something or add a chapter first".into();
             return;
         }
-        let (source, dest, snap) = (self.path.clone(), self.output_path(), if self.copy_ready() { Snap::Keyframe } else { Snap::Frame });
+        let source = self.path.clone();
+        let snap = if self.copy_ready() { Snap::Keyframe } else { Snap::Frame };
         let chapters = self.chapters.clone();
-        let name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        self.status = format!("Exporting {name}…");
-        let segments = keeps.len();
-        let op = crate::encode_recovery::Operation::Cut { keeps, snap, chapters };
-        let job = match crate::encode_recovery::Recipe::new(&source, &dest, op)
-            .and_then(crate::encode_recovery::Recipe::prepare) {
-            Ok(job) => job,
-            Err(error) => { self.status = format!("Could not save encode: {error:#}"); return; }
-        };
+        let count = keeps.len();
+        let destinations: Vec<_> = (0..count).map(|i| self.output_path_for_clip(i, count)).collect();
+        let names: Vec<_> = destinations.iter().map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+        self.status = if count == 1 { format!("Exporting {}…", names[0]) } else { format!("Exporting {count} clips…") };
+        let mut jobs = Vec::with_capacity(count);
+        for (range, dest) in keeps.into_iter().zip(&destinations) {
+            let op = crate::encode_recovery::Operation::Cut { keeps: vec![range], snap, chapters: chapters.clone() };
+            match crate::encode_recovery::Recipe::new(&source, dest, op).and_then(crate::encode_recovery::Recipe::prepare) {
+                Ok(job) => jobs.push(job),
+                Err(error) => { self.status = format!("Could not save encode: {error:#}"); return; }
+            }
+        }
         let (tx, rx) = channel();
         self.export = Some(rx);
         std::thread::spawn(move || {
-            let how = if snap == Snap::Keyframe { "stream copy" } else { "partial GOPs encoded; remaining video copied" };
-            let _ = tx.send(
-                job.run(&Default::default(), &warnings)
-                    .map(|_| format!("{name} ({segments} segments, {how})"))
-                    .map_err(|e| e.to_string()),
-            );
+            let result = jobs.into_iter().map(|job| job.run(&Default::default(), &warnings)).collect::<anyhow::Result<Vec<_>>>()
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(result);
         });
     }
 }

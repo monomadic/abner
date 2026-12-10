@@ -740,6 +740,29 @@ impl Runner {
                     self.animating = true;
                     if let Some(w) = &self.window { w.request_redraw(); }
                 }
+                Cmd::OpenExportsAsSources(paths) => {
+                    let count = self.app.videos.len();
+                    self.files_dropped(paths.clone(), false);
+                    if self.app.videos.len() == count {
+                        self.app.notify("Exported clips, but none could be opened as sources".into());
+                    } else {
+                        self.app.select_workspace_mode(app::WorkspacePage::Sources);
+                    }
+                    self.animating = true;
+                    if let Some(w) = &self.window { w.request_redraw(); }
+                }
+                Cmd::RefreshSource { slot, path, timeline, start } => {
+                    match load_video(&path, self.app.cache_bytes()) {
+                        Ok(video) => {
+                            video.player.set_notify(self.notify.clone());
+                            self.app.refresh_source_after_metadata_write(slot, video, timeline, start);
+                            self.sync_videos();
+                        }
+                        Err(error) => self.app.notify(format!("Metadata was written, but the source could not be reopened: {error}")),
+                    }
+                    self.animating = true;
+                    if let Some(w) = &self.window { w.request_redraw(); }
+                }
                 Cmd::Reveal(path) => open::reveal(&path),
                 Cmd::CopyFile(path) => open::copy_file(&path),
                 Cmd::CopyPathname(path) => open::copy_pathname(&path),

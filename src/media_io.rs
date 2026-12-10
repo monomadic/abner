@@ -32,6 +32,30 @@ pub(crate) struct Track {
     pub samples: Vec<Sample>,
     pub language: String,
 }
+
+/// A presentation edit written into a copied MP4/MOV. The samples are copied
+/// in full so a non-keyframe boundary stays decodable; `elst` hides the parts
+/// outside this range and `clap` describes an optional fixed crop.
+#[derive(Clone, Copy)]
+pub(crate) struct MetadataEdit {
+    pub range: (f64, f64),
+    pub crop: Option<crate::mask::Crop>,
+}
+
+pub(crate) fn metadata_edit_for_export(path: &Path, keeps: &[(f64, f64)], crops: &[crate::spatial::ClipCrop]) -> Option<MetadataEdit> {
+    let ext = path.extension()?;
+    if !["mp4", "mov", "m4v"].iter().any(|e| ext.eq_ignore_ascii_case(e)) { return None; }
+    let mut ranges = Vec::<(f64, f64)>::new();
+    for &(a, b) in keeps {
+        if let Some(last) = ranges.last_mut() && (last.1 - a).abs() < 1e-3 { last.1 = b; }
+        else { ranges.push((a, b)); }
+    }
+    if ranges.len() != 1 { return None; }
+    let (a, b) = ranges[0];
+    let crop = crops.iter().find(|c| (a + b) * 0.5 >= c.start && (a + b) * 0.5 < c.end).map(|c| c.crop);
+    if crops.iter().any(|c| c.end > a && c.start < b && Some(c.crop) != crop) { return None; }
+    Some(MetadataEdit { range: (a, b), crop })
+}
 enum Container {
     Mp4(Box<mp4::Mp4File>),
     Mkv(Box<filmcraft_matroska::MkvFile>),
@@ -1474,6 +1498,7 @@ fn copy_ranges(
     keeps: &[(f64, f64)],
     check: &impl Fn() -> Result<()>,
     subtitles: bool,
+    metadata_edit: Option<MetadataEdit>,
 ) -> Result<()> {
     let vi = input.video()?;
     let video = &input.tracks[vi];
@@ -1483,15 +1508,32 @@ fn copy_ranges(
             || (t.kind == Kind::Video && *ti == vi)
             || (subtitles && t.kind == Kind::Subtitle)
     }) {
-        let entry = t
+        let mut entry = t
             .entry
             .clone()
             .context("This track has no lossless native MP4 mapping")?;
+        if t.kind == Kind::Video && let Some(crop) = metadata_edit.and_then(|edit| edit.crop) {
+            let Some(video) = entry.video.as_mut() else { anyhow::bail!("video sample entry has no clean-aperture fields") };
+            let (x, y, w, h) = crop.pixels(video.width.into(), video.height.into());
+            ensure!(w > 0 && h > 0, "crop has no pixels");
+            let hx = i64::from(x) * 2 + i64::from(w) - i64::from(video.width);
+            let vy = i64::from(y) * 2 + i64::from(h) - i64::from(video.height);
+            video.clean_aperture = Some(filmcraft_isobmff::CleanAperture {
+                width: (w, 1), height: (h, 1),
+                horiz_offset: (i32::try_from(hx).context("crop horizontal offset overflows")?, 2),
+                vert_offset: (i32::try_from(vy).context("crop vertical offset overflows")?, 2),
+            });
+        }
         if let CodecConfig::Pcm(pcm) = &entry.codec {
             let rate = pcm.sample_rate.round() as u32;
             ensure!(rate > 0, "invalid PCM sample rate");
             let width = pcm.bytes_per_frame() as usize;
-            let target = mux.add_track(mp4::TrackConfig::new(entry.clone(), rate))?;
+            let mut config = mp4::TrackConfig::new(entry.clone(), rate);
+            if let Some(edit) = metadata_edit {
+                config.edits = vec![mp4::Edit { segment_duration: ((edit.range.1 - edit.range.0) * 1000.).round() as u64,
+                    media_time: (edit.range.0 * rate as f64).round() as i64, media_rate: 65536 }];
+            }
+            let target = mux.add_track(config)?;
             for &(a, b) in keeps {
                 for (i, s) in t.samples.iter().enumerate() {
                     let end = s.pts + s.duration;
@@ -1533,7 +1575,11 @@ fn copy_ranges(
         let mut config = cfg(entry, &t.language);
         config.timescale = scale;
         config.media_start = Some((delay * scale as f64).round() as i64);
-        if t.kind == Kind::Audio {
+        if let Some(edit) = metadata_edit {
+            let track_delay = if t.kind == Kind::Video { delay } else { (-t.samples.first().map(|s| s.pts).unwrap_or(0.)).max(0.) };
+            config.edits = vec![mp4::Edit { segment_duration: ((edit.range.1 - edit.range.0) * 1000.).round() as u64,
+                media_time: ((edit.range.0 + track_delay) * scale as f64).round() as i64, media_rate: 65536 }];
+        } else if t.kind == Kind::Audio {
             config.edits = vec![mp4::Edit {
                 segment_duration: (keeps.iter().map(|(a, b)| b - a).sum::<f64>() * 1000.).round()
                     as u64,
@@ -2101,7 +2147,7 @@ pub(crate) fn render_timeline_to(path: &Path, keeps: Vec<(f64, f64)>,
     let chapters = crate::cut::output_chapters(&chapters, &keeps);
     let work = ExportOutput::new(target.unwrap_or(path))?;
     let staged = Pending(work.0);
-    let warnings = export_input(input, path, &staged.0, &keeps, false, &chapters, None, &AtomicBool::new(false), &|| {}, record)?;
+    let warnings = export_input(input, path, &staged.0, &keeps, false, &chapters, None, None, &AtomicBool::new(false), &|| {}, record)?;
     if let Some(dest) = target {
         publish_by_rename(&staged.0, dest)?;
         return Ok((dest.to_owned(), warnings));
@@ -2152,18 +2198,78 @@ pub(crate) fn export_with_checkpoint(
     checkpoint: &impl Fn(),
     record: Option<&crate::encode_recovery::Record>,
 ) -> Result<Vec<String>> {
-    export_input(Input::open(path)?, path, dest, keeps, copy, chapters, crop, cancel, checkpoint, record)
+    export_input(Input::open(path)?, path, dest, keeps, copy, chapters, crop, None, cancel, checkpoint, record)
+}
+
+/// Rewrites a MOV/MP4's container around byte-identical compressed packets,
+/// then atomically replaces the source. No decoder or encoder is involved.
+pub(crate) fn save_metadata_edit_in_place(path: &Path, edit: MetadataEdit) -> Result<()> {
+    ensure!(path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4") || e.eq_ignore_ascii_case("mov") || e.eq_ignore_ascii_case("m4v")),
+        "Lossless metadata Save Changes currently supports MP4 and MOV sources");
+    ensure!(edit.range.0.is_finite() && edit.range.1.is_finite() && edit.range.0 >= 0. && edit.range.1 > edit.range.0,
+        "invalid metadata edit range");
+    let input = Input::open(path)?;
+    let duration = input.tracks[input.video()?].samples.iter().map(|s| s.pts + s.duration).fold(0., f64::max);
+    ensure!(edit.range.1 <= duration + 0.05, "metadata edit range exceeds source duration");
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = path.extension().unwrap_or_default().to_string_lossy();
+    let temp_name = format!("{stem}.metadata-{}.partial.{ext}", std::process::id());
+    let temp = path.with_file_name(temp_name);
+    ensure!(!temp.exists(), "metadata save staging file already exists: {}", temp.display());
+    let full = [(0., duration)];
+    let chapters = crate::media_metadata::timeline(path).map_err(anyhow::Error::msg)?
+        .map(|t| crate::cut::output_chapters(&t.chapters, &[edit.range])).unwrap_or_default();
+    let result = export_input(input, path, &temp, &full, true, &chapters, None, Some(edit),
+        &AtomicBool::new(false), &|| {}, None);
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    // `rename` replaces the old inode atomically on the local filesystems
+    // Abner supports. The original remains intact until this final step.
+    if let Err(error) = std::fs::rename(&temp, path) {
+        anyhow::bail!("could not replace source with metadata-edited copy: {error}; staged file retained at {}", temp.display());
+    }
+    Ok(())
+}
+
+pub(crate) fn export_metadata_copy(path: &Path, dest: &Path, edit: MetadataEdit) -> Result<Vec<String>> {
+    let mp4_family = |ext: &std::ffi::OsStr| ["mp4", "mov", "m4v"].iter().any(|e| ext.eq_ignore_ascii_case(e));
+    ensure!(path.extension().is_some_and(mp4_family) && dest.extension().is_some_and(mp4_family),
+        "metadata copy requires MP4 or MOV source and destination containers");
+    let input = Input::open(path)?;
+    let duration = input.tracks[input.video()?].samples.iter().map(|s| s.pts + s.duration).fold(0., f64::max);
+    let chapters = crate::media_metadata::timeline(path).map_err(anyhow::Error::msg)?
+        .map(|t| crate::cut::output_chapters(&t.chapters, &[edit.range])).unwrap_or_default();
+    export_input(input, path, dest, &[(0., duration)], true, &chapters, None, Some(edit),
+        &AtomicBool::new(false), &|| {}, None)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn export_input(input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], copy: bool,
-    chapters: &[ExportChapter], crop: Option<(u32, u32, u32, u32)>, cancel: &AtomicBool,
+    chapters: &[ExportChapter], crop: Option<(u32, u32, u32, u32)>, metadata_edit: Option<MetadataEdit>, cancel: &AtomicBool,
     checkpoint: &impl Fn(), record: Option<&crate::encode_recovery::Record>) -> Result<Vec<String>> {
     let check = || {
         checkpoint();
         cancelled(cancel)
     };
     validate_ranges(keeps)?;
+    if metadata_edit.is_some() {
+        ensure!(matches!(&input.container, Container::Mp4(_)), "Lossless metadata edits currently require MP4 or MOV");
+        ensure!(crop.is_none(), "pixel rendering and metadata edits cannot be combined");
+        let Container::Mp4(file) = &input.container else { unreachable!() };
+        ensure!(input.tracks.iter().filter(|t| t.kind == Kind::Video).count() == 1,
+            "Lossless metadata edits cannot preserve additional video tracks");
+        let chapter_ids: Vec<_> = file.tracks.iter().flat_map(|t| &t.references)
+            .filter(|(kind, _)| &kind.0 == b"chap").flat_map(|(_, ids)| ids.iter().copied()).collect();
+        for (track, original) in input.tracks.iter().zip(&file.tracks) {
+            ensure!(track.kind != Kind::Other || chapter_ids.contains(&original.id),
+                "Lossless metadata edits cannot preserve auxiliary track {}", original.id);
+            ensure!(track.kind != Kind::Subtitle || track.entry.as_ref()
+                .is_some_and(|entry| matches!(&entry.format.0, b"tx3g" | b"text" | b"wvtt")),
+                "Lossless metadata edits cannot preserve subtitle track {}", original.id);
+        }
+    }
     ensure!(
         path != dest && (!dest.exists() || path.canonicalize()? != dest.canonicalize()?),
         "source must never be overwritten"
@@ -2185,12 +2291,13 @@ fn export_input(input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], co
         Some(movie_tags(&input)?).filter(|t| !t.user.is_empty() || !t.movie.is_empty())
     } else { None };
     let mut spans: Vec<(f64, f64)> = Vec::new();
-    for &(a, b) in keeps {
+    let subtitle_ranges = metadata_edit.map_or_else(|| keeps.to_vec(), |edit| vec![edit.range]);
+    for (a, b) in subtitle_ranges {
         if let Some(last) = spans.last_mut() && last.1 == a { last.1 = b; }
         else { spans.push((a, b)); }
     }
     let subs = subtitle_tracks(&input, &spans, mkv)?;
-    let source_rotation = if mkv && crop.is_none() && let Container::Mkv(f) = &input.container {
+        let source_rotation = if mkv && crop.is_none() && metadata_edit.is_none() && let Container::Mkv(f) = &input.container {
         f.tracks[input.video()?].video.as_ref().and_then(|v| v.projection.as_ref())
             .filter(|p| p.projection_type == 0 && p.yaw == 0. && p.pitch == 0.).map(|p| p.roll)
     } else { None };
@@ -2214,7 +2321,7 @@ fn export_input(input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], co
     let temp = ExportOutput::new(dest)?;
     let mut mux = new_mux(&meta, &temp.0, dest)?;
     if copy {
-        copy_ranges(&input, &mut mux, keeps, &check, false)?;
+        copy_ranges(&input, &mut mux, keeps, &check, false, metadata_edit)?;
     } else {
         encode_ranges(&input, path, &mut mux, keeps, crop, cancel)?;
     }

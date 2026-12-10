@@ -114,6 +114,8 @@ pub enum Cmd {
     OpenFiles,
     OpenCopiedSource(std::path::PathBuf),
     OpenExportAsSource(std::path::PathBuf),
+    OpenExportsAsSources(Vec<std::path::PathBuf>),
+    RefreshSource { slot: usize, path: std::path::PathBuf, timeline: bool, start: f64 },
     OpenDirectory(std::path::PathBuf),
     /// File > Reveal in Finder: select this clip in a Finder window.
     Reveal(std::path::PathBuf),
@@ -1595,6 +1597,8 @@ impl App {
     fn control_dead(&self,action:&Action)->bool {
         match action {
             Action::CopySource => self.source_copy.is_some(),
+            Action::SaveChanges => self.source_copy.is_some() || self.metadata_edit_for_active().is_none(),
+            Action::Cut(CutAction::SaveProject) => self.source_copy.is_some() || self.metadata_edit_for_active().is_none(),
             Action::UndoMask => !self.can_undo_mask(),
             Action::RedoMask => !self.can_redo_mask(),
             Action::DetectAccept => !matches!(&self.detection_result, Some(Detection::Proposal(review)) if review.added > 0),
@@ -2240,7 +2244,59 @@ impl App {
     /// File > Export opens the workspace; on that page it starts the job.
     fn export(&mut self) {
         if self.export_page.open { self.start_pipeline_export(); }
-        else { self.select_workspace_mode(WorkspacePage::Export); }
+        else {
+            if self.metadata_edit_for_active().is_some() {
+                let container = if self.videos[self.active].info.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mov")) {
+                    crate::export_page::Container::Mov
+                } else { crate::export_page::Container::Mp4 };
+                self.export_page.prefer_lossless_copy(container);
+            }
+            self.select_workspace_mode(WorkspacePage::Export);
+        }
+    }
+
+    fn export_timeline_metadata_clips(&mut self) -> bool {
+        let Some(cut) = self.cut.as_ref().filter(|c| self.cut_video == self.active && !c.has_segment_pipelines()) else { return false; };
+        let path = self.videos[self.active].info.path.clone();
+        let Some(ext) = path.extension() else { return false; };
+        if !["mp4", "mov", "m4v"].iter().any(|e| ext.eq_ignore_ascii_case(e)) { return false; }
+        let mut spans = Vec::new();
+        for (a, b) in cut.keeps() {
+            let mut edges = vec![a, b];
+            for crop in cut.crops() {
+                if crop.start > a && crop.start < b { edges.push(crop.start); }
+                if crop.end > a && crop.end < b { edges.push(crop.end); }
+            }
+            edges.sort_by(f64::total_cmp);
+            edges.dedup_by(|x, y| (*x - *y).abs() < 1e-3);
+            for pair in edges.windows(2) {
+                let (start, end) = (pair[0], pair[1]);
+                if end - start > 1e-3 {
+                    spans.push(crate::media_io::MetadataEdit { range: (start, end), crop: cut.crop_at((start + end) * 0.5) });
+                }
+            }
+        }
+        if spans.len() <= 1 { return false; }
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let ext = ext.to_string_lossy().into_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.source_copy = Some(rx);
+        self.notify(format!("Exporting {} kept clips without re-encoding…", spans.len()));
+        std::thread::spawn(move || {
+            let mut paths = Vec::with_capacity(spans.len());
+            for (i, edit) in spans.into_iter().enumerate() {
+                let dest = crate::media_io::next_render_path(&path.with_file_name(format!("{stem}-{:02}.{ext}", i + 1)))
+                    .map_err(|error| format!("{error:#}"));
+                let dest = match dest { Ok(path) => path, Err(error) => { let _ = tx.send(Err(error)); return; } };
+                if let Err(error) = crate::media_io::export_metadata_copy(&path, &dest, edit) {
+                    let _ = tx.send(Err(format!("{error:#}")));
+                    return;
+                }
+                paths.push(dest);
+            }
+            let _ = tx.send(Ok(Cmd::OpenExportsAsSources(paths)));
+        });
+        true
     }
 
     /// Whether the edited source can still be exported by copying packets,
@@ -2252,8 +2308,9 @@ impl App {
             Some("WebP requires encoding")
         } else if self.processors.modifies_video() || cut.is_some_and(Cut::has_segment_pipelines) {
             Some("Enabled processors require rendering")
-        } else if (slot == self.active && self.export_page.crop.is_some())
-            || cut.map_or(video.input_crop.is_some(), |c| !c.crops().is_empty()) {
+        } else if ((slot == self.active && self.export_page.crop.is_some())
+            || cut.map_or(video.input_crop.is_some(), |c| !c.crops().is_empty()))
+            && !(slot == self.active && self.metadata_edit_for_active().is_some()) {
             Some("Crop edits require rendering")
         } else if let Some(c) = cut.filter(|c| (!c.cuts().is_empty() || !c.splits().is_empty()) && !c.copy_ready()) {
             Some(if c.scanning() { "Checking whether cut boundaries are keyframes." } else { "A cut falls between keyframes, so the surrounding frames need re-encoding." })
@@ -2264,7 +2321,7 @@ impl App {
         use crate::processor_gui::ClipStatus;
         if let Some(reason) = self.source_copy_blocker(slot) {
             ClipStatus::Encode(reason)
-        } else if self.cut.as_ref().is_some_and(|cut| self.cut_video == slot
+        } else if (slot == self.active && self.metadata_edit_for_active().is_some()) || self.cut.as_ref().is_some_and(|cut| self.cut_video == slot
             && (cut.chapters_edited || !cut.cuts().is_empty() || !cut.splits().is_empty())) {
             ClipStatus::Copy
         } else {
@@ -2304,7 +2361,26 @@ impl App {
             return;
         }
         if timeline.is_some_and(|cut| !cut.crops().is_empty()) {
-            self.notify("Use Export to render crop edits".into());
+            self.export();
+            return;
+        }
+        if timeline.is_none() && let Some(crop) = video.input_crop {
+            let rect = crop.pixels(video.info.width, video.info.height);
+            let recipe = crate::media_io::next_render_path(&path.with_extension("mov"))
+                .and_then(|dest| Recipe::new(&path, &dest, Operation::Crop { rect }).and_then(Recipe::prepare));
+            let job = match recipe {
+                Ok(job) => job,
+                Err(error) => { self.notify(format!("Could not save crop render: {error:#}")); return; }
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.source_copy = Some(rx);
+            self.notify("Rendering cropped source…".into());
+            let warnings = self.movie_warnings.0.clone();
+            std::thread::spawn(move || {
+                let result = job.run(&Default::default(), &warnings).map(Cmd::OpenExportAsSource)
+                    .map_err(|error| format!("{error:#}"));
+                let _ = tx.send(result);
+            });
             return;
         }
         let render = if let Some(cut) = timeline {
@@ -2329,6 +2405,93 @@ impl App {
             }.map_err(|error| format!("{error:#}"));
             let _ = tx.send(result);
         });
+    }
+
+    /// Lossless container metadata edit currently supported for one kept
+    /// interval with a single crop. Multi-segment crop schedules need one
+    /// output per kept clip and are routed through Export.
+    fn metadata_edit_for_active(&self) -> Option<(crate::media_io::MetadataEdit, bool)> {
+        let video = self.videos.get(self.active)?;
+        let ext = video.info.path.extension()?;
+        if !["mp4", "mov", "m4v"].iter().any(|e| ext.eq_ignore_ascii_case(e))
+            || !matches!(video.info.codec.as_str(), "h264" | "hevc" | "vp9" | "av1" | "prores" | "dnxhd" | "mpeg-2" | "mjpeg")
+            || self.processors.modifies_video() { return None; }
+        if self.cut_mode && self.cut_video == self.active {
+            let cut = self.cut.as_ref()?;
+            if cut.has_segment_pipelines() { return None; }
+            let keeps = cut.keeps();
+            if keeps.len() != 1 { return None; }
+            let (a, b) = keeps[0];
+            let mid = (a + b) * 0.5;
+            let crop = cut.crop_at(mid);
+            if cut.crops().iter().any(|c| c.end > a && c.start < b && Some(c.crop) != crop) { return None; }
+            if (a <= 1e-3 && b >= video.info.duration - 1e-3 && crop.is_none())
+                || (crop.is_some() && video.info.rotation.unwrap_or(0.).rem_euclid(360.) != 0.) { return None; }
+            return Some((crate::media_io::MetadataEdit { range: (a, b), crop }, true));
+        }
+        let crop = video.input_crop;
+        crop.filter(|_| video.info.rotation.unwrap_or(0.).rem_euclid(360.) == 0.)
+            .map(|crop| (crate::media_io::MetadataEdit { range: (0., video.info.duration), crop: Some(crop) }, false))
+    }
+
+    fn save_metadata_changes(&mut self) {
+        if self.source_copy.is_some() { return; }
+        let Some((edit, timeline)) = self.metadata_edit_for_active() else {
+            self.notify("Save Changes is unavailable for this file or edit. Use Export instead.".into());
+            return;
+        };
+        let slot = self.active;
+        let path = self.videos[slot].info.path.clone();
+        // Keep Abner's recovery state independent of the container edit.
+        if timeline && let Some(cut) = self.cut.as_mut() {
+            if let Err(error) = cut.save_project() {
+                cut.status = format!("Recovery state save failed: {error}");
+                let status = cut.status.clone();
+                self.notice = Some((status, Instant::now()));
+                return;
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.source_copy = Some(rx);
+        self.notify("Writing lossless container metadata…".into());
+        std::thread::spawn(move || {
+            let result = crate::media_io::save_metadata_edit_in_place(&path, edit)
+                .map(|()| Cmd::RefreshSource { slot, path: path.clone(), timeline, start: edit.range.0 })
+                .map_err(|error| format!("{error:#}"));
+            let _ = tx.send(result);
+        });
+    }
+
+    pub(crate) fn refresh_source_after_metadata_write(&mut self, slot: usize, video: Video, timeline: bool, start: f64) {
+        if slot >= self.videos.len() { return; }
+        let duration = video.info.duration;
+        let old_crop = self.videos[slot].input_crop;
+        self.videos[slot] = video;
+        if slot == self.active { self.active = slot; }
+        if self.cut_video == slot {
+            if timeline {
+                self.t = (self.t - start).clamp(0., (duration - 0.001).max(0.));
+                let mut cut = self.cut.take().unwrap_or_else(|| Cut::new(&self.videos[slot].info.path, duration));
+                cut.reset_after_metadata_write(duration);
+                if let Err(error) = cut.save_project() {
+                    cut.status = format!("Media saved; recovery state update failed: {error}");
+                    self.notify(cut.status.clone());
+                }
+                self.cut = Some(Cut::open(&self.videos[slot].info.path, duration));
+                self.cut_mode = true;
+            } else if old_crop.is_some() {
+                if let Some(cut) = self.cut.as_mut() {
+                    cut.remove_inherited_crop(old_crop.unwrap());
+                    if let Err(error) = cut.save_project() { self.notify(format!("Media saved; recovery state update failed: {error}")); }
+                }
+            }
+        }
+        self.fps = Self::fps_of(&self.videos);
+        self.wrap = Self::wrap_of(&self.videos);
+        self.seek_all(self.t.min((self.wrap - 0.001).max(0.)), true);
+        self.adopt_seek = false;
+        self.cmds.push(Cmd::VideosChanged);
+        self.notify("Saved crop and trim metadata without re-encoding".into());
     }
 
     fn poll_source_copy(&mut self) {
@@ -3731,7 +3894,11 @@ impl App {
             self.vp = vp;
             self.reveal_source();
         }
-        if let Some(cut) = &mut self.cut { cut.poll(); }
+        if let Some(cut) = &mut self.cut {
+            cut.poll();
+            let exported = std::mem::take(&mut cut.exported);
+            if !exported.is_empty() { self.cmds.push(Cmd::OpenExportsAsSources(exported)); }
+        }
         self.poll_key_index();
         if let Some(path) = self.cut.as_mut().and_then(|c| c.reload.take()) {
             let v = &mut self.videos[self.cut_video];
@@ -4166,6 +4333,9 @@ impl App {
 
         if self.ready() { self.export_page.reset_source(&self.videos[self.active].info); }
         self.export_page.poll(&mut uploads, n + 1);
+        if let Some(path) = self.export_page.take_as_source() {
+            self.cmds.push(Cmd::OpenExportAsSource(path));
+        }
         // Only the original view (Tab) draws the source, so only it seeks there:
         // following a running export would otherwise exact-seek every clip once
         // per rendered frame, decoding the source a second time beside the job.
@@ -4857,9 +5027,11 @@ impl App {
             for (label, width, compact_width, action) in [
                 ("Mask", 92., 42., Action::LaunchEditor(false)),
                 ("Crop", 92., 42., Action::LaunchEditor(true)),
+                ("Save Changes", 104., 88., Action::SaveChanges),
                 ("Pipeline", 120., 58., Action::OpenPipeline),
             ] {
                 let w = if compact { compact_width } else { width };
+                if matches!(action, Action::SaveChanges) && self.videos.get(self.active).is_none_or(|v| v.input_crop.is_none()) { continue; }
                 out.push(Control::new(bar.shortcut(x, w), label, false, action));
                 x += w + ButtonBar::GAP;
             }
@@ -5033,6 +5205,7 @@ impl App {
             | Action::Erase(_) | Action::MaskView(_) | Action::BrushPreset(_) | Action::InvertMask | Action::ClearMask => unreachable!(),
             Action::Fullscreen => self.toggle_video_fullscreen(),
             Action::CopySource => self.copy_source(),
+            Action::SaveChanges => self.save_metadata_changes(),
             Action::ToggleSources => {
                 self.sidebar_visible = !self.sidebar_visible;
             }
@@ -6448,7 +6621,12 @@ impl App {
     }
 
     fn cut_action(&mut self, action: CutAction) {
-        if action==CutAction::Export && self.cut.as_ref().is_some_and(|c| !c.crops().is_empty() || c.has_segment_pipelines()) {self.activate(Action::Tool(WorkspacePage::Export));return}
+        if action == CutAction::SaveProject { self.save_metadata_changes(); return; }
+        if action == CutAction::Export && self.cut.as_ref().is_some_and(|c| !c.crops().is_empty() || c.has_segment_pipelines()) {
+            if self.export_timeline_metadata_clips() { return; }
+            self.export();
+            return;
+        }
         if matches!(action, CutAction::In | CutAction::Out | CutAction::Undo | CutAction::ToggleSplit) {
             self.cut_restore = None;
         }
@@ -6584,12 +6762,7 @@ impl App {
                 if !cut.undo() { cut.status = "Nothing to undo".into(); }
             }
             CutAction::Export => cut.start_export(self.movie_warnings.0.clone()),
-            CutAction::SaveProject => {
-                if let Err(error) = cut.save_project() {
-                    cut.status = format!("Save failed: {error}");
-                    log::error!("{}", cut.status);
-                }
-            }
+            CutAction::SaveProject => {}
             CutAction::EncodeAll => cut.start_encode(None, self.movie_warnings.0.clone()),
             CutAction::Encode(t) => cut.start_encode(Some(t), self.movie_warnings.0.clone()),
             CutAction::Snap(snap) => cut.snap = snap,
@@ -6655,7 +6828,7 @@ impl App {
             CutAction::Snap(if keyframe { Snap::Frame } else { Snap::Keyframe }), "K");
         push(self.cut_footer_split(), "Split", false, CutAction::Split, "S");
         push(self.cut_footer_join(), "Join", false, CutAction::Join, "J");
-        push(self.cut_footer_save(), "Save", false, CutAction::SaveProject, "⌘S");
+        push(self.cut_footer_save(), "Save Changes", false, CutAction::SaveProject, "⌘S");
         push(self.cut_footer_delete(), "Delete", false, CutAction::DeletePicked, "");
         push(self.cut_footer_render(), "Repair GOPs", false, CutAction::EncodeAll, "");
         if bar.w >= 900.0 {
@@ -7649,8 +7822,8 @@ impl App {
 
         // ---- Figma timeline header ----
         let controls = self.controls();
-        for control in controls.iter().filter(|c|matches!(c.action,Action::LaunchEditor(_) | Action::OpenPipeline | Action::CopySource | Action::Export)) {
-            let style = match control.action { Action::Export => BarAction::Export, Action::CopySource => BarAction::Render, Action::OpenPipeline => BarAction::Pipeline, _ => BarAction::Crop };
+        for control in controls.iter().filter(|c|matches!(c.action,Action::LaunchEditor(_) | Action::OpenPipeline | Action::CopySource | Action::SaveChanges | Action::Export)) {
+            let style = match control.action { Action::Export => BarAction::Export, Action::CopySource | Action::SaveChanges => BarAction::Render, Action::OpenPipeline => BarAction::Pipeline, _ => BarAction::Crop };
             ButtonBar::action(items, control.r, style, &control.label,
                 self.cursor_inside && contains(control.r,self.cursor.0,self.cursor.1), self.control_dead(&control.action));
         }
@@ -7754,7 +7927,10 @@ impl App {
             }
             // Only the footer carries Split now.
             CutAction::Split => draw_cut_footer_button(items, r, &control.label, control.hint, true, hovered, false),
-            CutAction::SaveProject => draw_cut_footer_button(items, r, &control.label, control.hint, false, hovered, false),
+            CutAction::SaveProject => {
+                let dead = self.control_dead(&control.action);
+                draw_cut_footer_button(items, r, &control.label, control.hint, false, hovered && !dead, dead);
+            }
             CutAction::DeletePicked => {
                 let dead = self.cut_picks.is_empty();
                 draw_cut_footer_button(items, r, &control.label, control.hint, false, hovered && !dead, dead);
@@ -8966,7 +9142,7 @@ impl DetectionReview {
     }
 }
 #[derive(Clone, Copy)]
-enum Action { OpenPipeline, LaunchEditor(bool), ResetEdit, ApplyEdit, CancelEdit, DetectRun, DetectDiscard, DetectAccept, DetectOffset(i8), DetectWhere(bool), DetectRange(u8), DetectRetry(u8), LeaveDiscard, LeaveKeep, LeaveApply, Erase(bool), MaskView(u8), BrushPreset(u16), InvertMask, ClearMask, Fullscreen, CopySource, ToggleSources, ToggleTheme, ToggleInspector, ToggleDetail, Tool(WorkspacePage), View(Mode), Autodetect, DetectionArea, UndoMask, RedoMask, Brush(bool), Save, Export, Param(bool), Cut(CutAction) }
+enum Action { OpenPipeline, LaunchEditor(bool), ResetEdit, ApplyEdit, CancelEdit, DetectRun, DetectDiscard, DetectAccept, DetectOffset(i8), DetectWhere(bool), DetectRange(u8), DetectRetry(u8), LeaveDiscard, LeaveKeep, LeaveApply, Erase(bool), MaskView(u8), BrushPreset(u16), InvertMask, ClearMask, Fullscreen, CopySource, SaveChanges, ToggleSources, ToggleTheme, ToggleInspector, ToggleDetail, Tool(WorkspacePage), View(Mode), Autodetect, DetectionArea, UndoMask, RedoMask, Brush(bool), Save, Export, Param(bool), Cut(CutAction) }
 #[derive(Clone, Copy, PartialEq)]
 enum CutAction { TogglePosters, FrameChanges(bool), TimeDisplay(bool),
     // Set in / out: no key or button reaches these while the feature is disabled.

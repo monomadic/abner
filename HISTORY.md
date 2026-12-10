@@ -1,5 +1,16 @@
 # abner — history
 
+## 2026-12-10 — Lossless metadata Save Changes and copy exports
+
+Sources crop edits and single-range Timeline trims/crops can now be written into
+MP4/MOV container metadata without encoding compressed media packets. Save Changes
+stages a complete remux, refuses unsupported auxiliary tracks, then replaces the
+source in place only after the staged file is complete. Export can produce a new
+copy-mode file with the same metadata edit; Timeline edits that produce multiple
+kept crop spans produce one output per span and open those files in Sources.
+MKV metadata writes remain unavailable, and edits that the selected container
+writer cannot represent must be rendered through Export.
+
 ## 2026-12-08 — Processors return long chunks in parts
 
 A processor that finishes more frames in one call than the host's batch bound allows was refused after it had rendered them: a hundred 1280×720 frames are 553 MB against the export's 512 MiB. `Session::drain` lets it return the first frames from the call and the rest on request. Exports, previews, the CLI and the processor probe ask after every input and every finish until each stage is dry. Each batch is still bounded, and existing processors are unchanged.

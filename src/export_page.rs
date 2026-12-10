@@ -252,6 +252,7 @@ pub(crate) struct Page {
     /// The status and the stage phase last logged, so each is logged once.
     logged: (String, String),
     failed: bool,
+    take_as_source: Option<PathBuf>,
 }
 impl Default for Page {
     fn default() -> Self {
@@ -302,6 +303,7 @@ impl Default for Page {
             log: RenderLog::default(),
             logged: Default::default(),
             failed: false,
+            take_as_source: None,
         }
     }
 }
@@ -499,6 +501,7 @@ impl Page {
         std::mem::swap(&mut self.log, &mut other.log);
         std::mem::swap(&mut self.logged, &mut other.logged);
         std::mem::swap(&mut self.failed, &mut other.failed);
+        std::mem::swap(&mut self.take_as_source, &mut other.take_as_source);
     }
     /// The layout as it stands: the Render Log has room once an export started.
     fn layout(&self, viewport: PageViewport) -> Layout {
@@ -563,7 +566,12 @@ impl Page {
         self.status = if warnings.is_empty() { format!("Exported {}", path.display()) }
             else { format!("Exported with warnings: {}", path.display()) };
         self.path = Some(path);
+        self.take_as_source = self.path.clone();
         self.log_status(LogKind::Info);
+    }
+
+    pub(crate) fn take_as_source(&mut self) -> Option<PathBuf> {
+        self.take_as_source.take()
     }
 
     fn has_warnings(&self) -> bool {
@@ -724,6 +732,11 @@ impl Page {
         self.source_status = status;
         if status.reason().is_some() { self.lossless = false; }
     }
+    pub(crate) fn prefer_lossless_copy(&mut self, container: Container) {
+        self.container = container;
+        self.prores = false;
+        self.lossless = true;
+    }
     pub fn busy(&self) -> bool {
         self.job.is_some()
     }
@@ -775,8 +788,10 @@ impl Page {
         registry: Arc<Mutex<Registry>>,
         chain: Vec<(String, serde_json::Value)>,
     ) {
+        let metadata_copy = self.source_status.reason().is_none() && chain.is_empty() && self.inputs.pipelines.is_empty()
+            && self.crop.is_none() && crate::media_io::metadata_edit_for_export(&info.path, &keeps, &self.inputs.crops).is_some();
         if self.container != Container::Webp && self.lossless && (self.source_status.reason().is_some() || !chain.is_empty()
-            || self.crop.is_some() || !self.inputs.crops.is_empty()) {
+            || self.crop.is_some() || !self.inputs.crops.is_empty()) && !metadata_copy {
             self.status = "Lossless copy is unavailable: these edits require rendering.".into();
             return;
         }
@@ -909,6 +924,12 @@ impl Page {
                 let chapters = crate::cut::output_chapters(&chapters, &keeps);
                 if lossless {
                     stop.check().map_err(|e| e.to_string())?;
+                    if let Some(edit) = crate::media_io::metadata_edit_for_export(&info.path, &keeps, &inputs.crops)
+                        && inputs.pipelines.is_empty() && chain.is_empty() && crop.is_none() {
+                        let warnings = crate::media_io::export_metadata_copy(&info.path, &dest, edit)
+                            .map_err(|e| format!("{e:#}"))?;
+                        return Ok((dest, warnings));
+                    }
                     let warnings = crate::media_io::write_new_export(&dest, |stage| crate::media_io::export_with_checkpoint(&info.path, stage, &keeps, true, &chapters, None,
                         &worker_copy_cancel, &|| worker_pause.wait(), record.as_ref()))
                         .map_err(|e| e.to_string())?;
