@@ -362,6 +362,19 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
+    /// Claim a record whose lock this test has just let go of. The lock is
+    /// on the open file, and a child process another test spawns at that
+    /// moment holds a copy of the descriptor until it execs, so the lock can
+    /// outlive the drop by an instant: wait for it rather than fail.
+    fn claim_released(path: &Path) -> (Record, Recipe) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(claimed) = Record::claim(path.to_path_buf()).unwrap() { return claimed; }
+            assert!(std::time::Instant::now() < deadline, "{} stayed locked", path.display());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn queued_jobs_survive_page_drop_and_a_missing_checkpoint_restarts() {
         let dir = std::env::temp_dir().join(format!("abner-queue-recovery-{}", std::process::id()));
@@ -401,7 +414,7 @@ mod tests {
         drop(page);
         let mut restored = crate::export_page::Page::default();
         for (path, _) in &records {
-            let (record, job) = Record::claim(path.clone()).unwrap().unwrap();
+            let (record, job) = claim_released(path);
             assert!(record.finished_movie(&source).is_none());
             restored
                 .enqueue(info.clone(), job, registry.clone(), Some(&record))
@@ -479,7 +492,7 @@ mod tests {
         let movie = record.finished_movie(&source).unwrap();
         drop(record);
 
-        let (record, mut job) = Record::claim(path.clone()).unwrap().unwrap();
+        let (record, mut job) = claim_released(&path);
         let relocated = dir.join("relocated.mp4");
         fs::rename(&source, &relocated).unwrap();
         job.source = relocated.clone();

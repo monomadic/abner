@@ -7458,7 +7458,7 @@ impl App {
         if x < v.x || x >= v.x + v.w || y < row.y || y >= row.y + row.h { return None; }
         cut.chapters.iter().rposition(|c| {
             let fx = v.x + ((cut.pos(c.start) - cut.t0) * cut.pps) as f32;
-            x >= fx - 2.0 && x < fx + 26.0
+            cut.skip(c.start).is_none() && x >= fx - 2.0 && x < fx + 26.0
         })
     }
 
@@ -8283,7 +8283,10 @@ impl App {
         // ---- chapters: a numbered flag each, the current one lit ----
         if let Some(r) = lanes.chapters {
             let current = cut.chapters.iter().rposition(|c| c.start <= self.t + 1e-6);
-            for (i, c) in cut.chapters.iter().enumerate().filter(|(_, c)| c.start >= a - 40.0 / pps && c.start <= b) {
+            // A flag stands on the frame it was set on and moves with it as the
+            // lanes close up; one set on a removed frame has nowhere to stand
+            // (and `output_chapters` drops it from an export).
+            for (i, c) in cut.chapters.iter().enumerate().filter(|(_, c)| c.start >= a - 40.0 / pps && c.start <= b && cut.skip(c.start).is_none()) {
                 let x = x_of(c.start);
                 let lit = current == Some(i);
                 // The board's flag: 18px tall, square on the left where the stem
@@ -10749,6 +10752,10 @@ mod tests {
         app.key(Key::Backspace);
         assert!(app.cut.as_ref().unwrap().segments().iter().any(|s| s.cut && s.start==expected.0 && s.end==expected.1));
         app.cut_action(CutAction::Undo);
+        // Deleting took the playhead, and the view, to the next kept clip:
+        // come back to the frames whose decoded thumbnails are loaded.
+        app.seek_all(0.0, true);
+        assert!(tick_until(&mut app, Duration::from_secs(10), |a| a.frame_tiles().iter().any(|t| t.0 == 1)));
         let r=app.frame_mode_rects()[1];app.mouse_down(r.x+10.0,r.y+10.0);app.mouse_up();
         assert!(app.frame_changes);
         assert!(tick_until(&mut app, Duration::from_secs(20), |a| a.frame_tiles().iter().all(|(i,_,_,k,_)| a.cut_thumb.slot_of(a.frame_thumb_key(*i,*k)).is_some())));
@@ -11947,10 +11954,17 @@ mod tests {
         assert!(app.export_page.source_status.reason().is_none());
         app.export_page.apply(crate::export_page::Action::Lossless);
         assert!(app.export_page.lossless);
+        // An upright MP4's crop is written as container metadata, so the
+        // copy stays; a crop the container cannot carry needs rendering.
         app.videos[0].input_crop = Some(Crop { x: 0., y: 0., w: 64., h: 64. });
+        app.update_export_copy_availability();
+        assert!(app.export_page.source_status.reason().is_none());
+        assert!(app.export_page.lossless);
+        app.videos[0].info.rotation = Some(90.);
         app.update_export_copy_availability();
         assert_eq!(app.export_page.source_status.reason(), Some("Crop edits require rendering"));
         assert!(!app.export_page.lossless);
+        app.videos[0].info.rotation = None;
         app.videos[0].input_crop = None;
         app.update_export_copy_availability();
         assert!(app.export_page.source_status.reason().is_none());
@@ -13116,7 +13130,10 @@ mod tests {
         assert_eq!(app.encode_status().0, "STREAM COPY", "another source has no timeline edits");
         app.videos[1].input_crop = Some(Crop { x: 0., y: 0., w: 160., h: 90. });
         assert_eq!(app.encode_status().0, "FULL RE-ENCODE", "saved source crop survives leaving its editor");
-        assert!(app.source_copy_blocker(1).is_some());
+        assert!(app.source_copy_blocker(1).is_none(), "an upright MP4's crop is container metadata");
+        app.videos[1].info.rotation = Some(90.);
+        assert!(app.source_copy_blocker(1).is_some(), "a rotated picture's crop needs rendering");
+        app.videos[1].info.rotation = None;
         app.videos[1].input_crop = None;
         app.export_page.prores = true;
         assert_eq!(app.encode_status().0, "FULL RE-ENCODE", "explicit codec conversion encodes pixels");

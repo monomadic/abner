@@ -1995,6 +1995,45 @@ mod native_wave_tests {
 
 #[cfg(test)] mod spatial_tests {
     use super::*;
+    /// A chapter and a subtitle cue stay on the frame they were set on: the
+    /// lanes place them with `pos`, and that is the time an export gives them.
+    #[test]
+    fn chapters_and_cues_move_with_their_frames() {
+        let mut cut = Cut::new(Path::new("test.mp4"), 12.);
+        cut.snap = Snap::Frame;
+        cut.chapters = [0.5, 2.5, 4., 6.5, 11.].iter().enumerate()
+            .map(|(i, t)| Chapter { start: *t, title: format!("Chapter {}", i + 1), uid: None }).collect();
+        for (a, b) in [(0., 2.), (5., 7.), (10., 12.)] {
+            cut.set_in(a);
+            cut.set_out(b);
+            assert!(cut.cut_selection());
+        }
+        let keeps = cut.keeps();
+        assert_eq!(keeps, [(2., 5.), (7., 10.)]);
+        let kept: Vec<&Chapter> = cut.chapters.iter().filter(|c| cut.skip(c.start).is_none()).collect();
+        let out = output_chapters(&cut.chapters, &keeps);
+        assert_eq!(kept.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Chapter 2", "Chapter 3"]);
+        assert_eq!(out.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Chapter 2", "Chapter 3"]);
+        for (c, o) in kept.iter().zip(&out) {
+            assert!((cut.pos(c.start) - o.start).abs() < 1e-9, "{} is drawn where it is exported", c.title);
+        }
+        assert_eq!((cut.pos(2.5), cut.pos(4.)), (0.5, 2.));
+        // A cue the cut crosses keeps the part on kept frames; each end is
+        // where an export puts it (`before + from - a` over the kept ranges).
+        let exported = |t: f64| {
+            let mut before = 0.;
+            for &(a, b) in &keeps {
+                if t <= b { return before + (t.max(a) - a); }
+                before += b - a;
+            }
+            before
+        };
+        for (start, end) in [(2.2, 3.), (4.5, 5.5), (6., 8.), (9.5, 11.), (5.2, 6.8)] {
+            assert!((cut.pos(start) - exported(start)).abs() < 1e-9 && (cut.pos(end) - exported(end)).abs() < 1e-9);
+        }
+        assert_eq!(cut.pos(6.8) - cut.pos(5.2), 0., "a cue wholly inside a cut takes no room");
+    }
+
     /// The lanes close up over removed material: a clip trimmed at its
     /// start sits where the trim began, and every clip after a trimmed end
     /// sits against it.

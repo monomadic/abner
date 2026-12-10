@@ -1,5 +1,20 @@
 # abner — history
 
+## 2026-12-10 — Chapters and cues stay on their frames; lossless exports reach the packet copy again
+
+On the closed-up lanes a chapter flag and a subtitle cue are placed with `Cut::pos`, the
+time an export gives them (`output_chapters`, `subtitle_tracks`), so both move with the
+frame they were set on; `chapters_and_cues_move_with_their_frames` holds the two
+together. A chapter set on a removed frame no longer leaves a flag at the seam (the
+export drops it too), and a cue wholly inside a cut takes no room.
+
+The metadata-copy export (2026-12-10) claimed every lossless single-range export from an
+MP4, including an untouched whole file and an MKV destination, which it then refused
+("metadata copy requires MP4 or MOV…"), and it skipped the checkpoint. It now runs only
+for an MP4/MOV destination with a trim or a crop to write; everything else is the
+checkpointed packet copy. Three tests predated that feature or the delete-then-seek and
+were brought up to date (an upright MP4's crop is metadata, a rotated one's needs rendering).
+
 ## 2026-12-10 — The timeline closes up over cuts
 
 A trim or a delete used to leave a dashed ghost where the material had been, with the

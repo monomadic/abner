@@ -789,7 +789,8 @@ impl Page {
         chain: Vec<(String, serde_json::Value)>,
     ) {
         let metadata_copy = self.source_status.reason().is_none() && chain.is_empty() && self.inputs.pipelines.is_empty()
-            && self.crop.is_none() && crate::media_io::metadata_edit_for_export(&info.path, &keeps, &self.inputs.crops).is_some();
+            && self.crop.is_none() && matches!(self.container, Container::Mp4 | Container::Mov)
+            && crate::media_io::metadata_edit_for_export(&info.path, &keeps, &self.inputs.crops).is_some();
         if self.container != Container::Webp && self.lossless && (self.source_status.reason().is_some() || !chain.is_empty()
             || self.crop.is_some() || !self.inputs.crops.is_empty()) && !metadata_copy {
             self.status = "Lossless copy is unavailable: these edits require rendering.".into();
@@ -924,7 +925,12 @@ impl Page {
                 let chapters = crate::cut::output_chapters(&chapters, &keeps);
                 if lossless {
                     stop.check().map_err(|e| e.to_string())?;
+                    // An edit list and a crop box are MP4/MOV's to carry, and an
+                    // untouched whole file has neither: that, and any other
+                    // container, is the checkpointed packet copy below.
                     if let Some(edit) = crate::media_io::metadata_edit_for_export(&info.path, &keeps, &inputs.crops)
+                            .filter(|e| e.crop.is_some() || e.range.0 > 1e-3 || e.range.1 < info.duration - 1e-3)
+                        && matches!(container, Container::Mp4 | Container::Mov)
                         && inputs.pipelines.is_empty() && chain.is_empty() && crop.is_none() {
                         let warnings = crate::media_io::export_metadata_copy(&info.path, &dest, edit)
                             .map_err(|e| format!("{e:#}"))?;
