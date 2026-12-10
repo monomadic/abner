@@ -50,6 +50,16 @@ The status lamp follows the same rule: a saved crop that `metadata_edit_for_acti
 write reads STREAM COPY, as `source_copy_blocker` already allowed, instead of FULL
 RE-ENCODE. A crop still being drawn (the marquee) reads FULL RE-ENCODE until it is applied.
 
+## 2026-12-11 — Save single MKV trims as Ordered Editions
+
+A single-range trim on an MKV can now be saved in place or exported in copy mode as a
+Matroska Ordered Edition. Abner remuxes the original compressed packets without decoding
+or encoding, stages the new file, then replaces the source. The enabled default edition
+plays only the selected source-time interval in players that support Ordered Chapters;
+Abner keeps its source-time trim in the project sidecar. Matroska crop metadata is still
+unavailable in the pinned writer, so Save Changes stays disabled for MKV crops and the
+hover explanation says why. Multiple kept ranges still export as separate files.
+
 ## 2026-12-10 — The timeline closes up over cuts
 
 A trim or a delete used to leave a dashed ghost where the material had been, with the
@@ -84,15 +94,15 @@ stages a complete remux, refuses unsupported auxiliary tracks, then replaces the
 source in place only after the staged file is complete. Export can produce a new
 copy-mode file with the same metadata edit; Timeline edits that produce multiple
 kept crop spans produce one output per span and open those files in Sources.
-MKV metadata writes remain unavailable, and edits that the selected container
+MKV trims use an Ordered Edition; MKV crop metadata and edits the selected container
 writer cannot represent must be rendered through Export.
 
 ## 2026-12-10 — Disable unavailable metadata saves
 
-The Timeline Save Changes control now uses a muted disabled treatment when the
-current edit cannot be represented in place, shows a hover explanation, and its
-click action is inert in that state. This makes the MP4/MOV limitation clear
-for MKV sources.
+The Save Changes controls use a muted disabled treatment when the current edit
+cannot be represented in place, show a hover explanation, and their click action
+is inert in that state. The explanation now distinguishes MKV crop edits from
+single trims, which can be saved as Ordered Editions.
 
 ## 2026-12-08 — Processors return long chunks in parts
 

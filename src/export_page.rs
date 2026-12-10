@@ -789,7 +789,7 @@ impl Page {
         chain: Vec<(String, serde_json::Value)>,
     ) {
         let metadata_copy = self.source_status.reason().is_none() && chain.is_empty() && self.inputs.pipelines.is_empty()
-            && self.crop.is_none() && matches!(self.container, Container::Mp4 | Container::Mov)
+            && self.crop.is_none() && matches!(self.container, Container::Mp4 | Container::Mov | Container::Mkv)
             && crate::media_io::metadata_edit_for_export(&info.path, &keeps, &self.inputs.crops).is_some();
         if self.container != Container::Webp && self.lossless && (self.source_status.reason().is_some() || !chain.is_empty()
             || self.crop.is_some() || !self.inputs.crops.is_empty()) && !metadata_copy {
@@ -930,7 +930,7 @@ impl Page {
                     // container, is the checkpointed packet copy below.
                     if let Some(edit) = crate::media_io::metadata_edit_for_export(&info.path, &keeps, &inputs.crops)
                             .filter(|e| e.crop.is_some() || e.range.0 > 1e-3 || e.range.1 < info.duration - 1e-3)
-                        && matches!(container, Container::Mp4 | Container::Mov)
+                        && matches!(container, Container::Mp4 | Container::Mov | Container::Mkv)
                         && inputs.pipelines.is_empty() && chain.is_empty() && crop.is_none() {
                         let warnings = crate::media_io::export_metadata_copy(&info.path, &dest, edit)
                             .map_err(|e| format!("{e:#}"))?;

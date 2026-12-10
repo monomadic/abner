@@ -2417,9 +2417,11 @@ impl App {
     fn metadata_edit_for_active(&self) -> Option<(crate::media_io::MetadataEdit, bool)> {
         let video = self.videos.get(self.active)?;
         let ext = video.info.path.extension()?;
-        if !["mp4", "mov", "m4v"].iter().any(|e| ext.eq_ignore_ascii_case(e))
+        let matroska = ext.eq_ignore_ascii_case("mkv");
+        if (!matroska && !["mp4", "mov", "m4v"].iter().any(|e| ext.eq_ignore_ascii_case(e)))
             || !matches!(video.info.codec.as_str(), "h264" | "hevc" | "vp9" | "av1" | "prores" | "dnxhd" | "mpeg-2" | "mjpeg")
             || self.processors.modifies_video() { return None; }
+        if matroska && !self.cut_mode { return None; }
         if self.cut_mode && self.cut_video == self.active {
             let cut = self.cut.as_ref()?;
             if cut.has_segment_pipelines() { return None; }
@@ -2428,6 +2430,7 @@ impl App {
             let (a, b) = keeps[0];
             let mid = (a + b) * 0.5;
             let crop = cut.crop_at(mid);
+            if matroska && crop.is_some() { return None; }
             if cut.crops().iter().any(|c| c.end > a && c.start < b && Some(c.crop) != crop) { return None; }
             if (a <= 1e-3 && b >= video.info.duration - 1e-3 && crop.is_none())
                 || (crop.is_some() && video.info.rotation.unwrap_or(0.).rem_euclid(360.) != 0.) { return None; }
@@ -2442,7 +2445,8 @@ impl App {
         let video = self.videos.get(self.active)?;
         let path = &video.info.path;
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("file");
-        if !["mp4", "mov", "m4v"].iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+        let matroska = ext.eq_ignore_ascii_case("mkv");
+        if !matroska && !["mp4", "mov", "m4v"].iter().any(|e| ext.eq_ignore_ascii_case(e)) {
             return Some(format!("In-place metadata Save Changes does not support .{ext} yet. Use Export to write this edit to a new file."));
         }
         if !matches!(video.info.codec.as_str(), "h264" | "hevc" | "vp9" | "av1" | "prores" | "dnxhd" | "mpeg-2" | "mjpeg") {
@@ -2452,6 +2456,23 @@ impl App {
             return Some("Enabled processors change video pixels, so this edit needs Export rendering.".into());
         }
         if self.metadata_edit_for_active().is_some() { return None; }
+        if matroska {
+            if self.cut_mode && self.cut_video == self.active && let Some(cut) = &self.cut {
+                if cut.keeps().len() > 1 {
+                    return Some("This trim creates multiple clips. Export writes them as separate files.".into());
+                }
+                if cut.crops().iter().any(|c| c.crop != crate::mask::Crop::full(video.info.width, video.info.height)) {
+                    return Some("Matroska trim metadata is supported, but Matroska crop metadata is not available yet. Use Export for this crop.".into());
+                }
+                if cut.cuts().is_empty() {
+                    return Some("There are no trim changes to save.".into());
+                }
+            }
+            if !self.cut_mode && video.input_crop.is_some() {
+                return Some("Matroska trim metadata is supported, but Matroska crop metadata is not available yet. Use Export for this crop.".into());
+            }
+            return Some("Matroska metadata Save Changes currently supports a single trim without a crop. Use Export for this edit.".into());
+        }
         if self.cut_mode && self.cut_video == self.active {
             if let Some(cut) = &self.cut {
                 if cut.has_segment_pipelines() {
@@ -2531,9 +2552,17 @@ impl App {
         if slot == self.active { self.active = slot; }
         if self.cut_video == slot {
             if timeline {
-                self.t = (self.t - start).clamp(0., (duration - 0.001).max(0.));
+                let matroska = self.videos[slot].info.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mkv"));
+                self.t = (if matroska { self.t } else { self.t - start }).clamp(0., (duration - 0.001).max(0.));
                 let mut cut = self.cut.take().unwrap_or_else(|| Cut::new(&self.videos[slot].info.path, duration));
-                cut.reset_after_metadata_write(duration);
+                if matroska {
+                    // The Matroska source keeps its full packet timeline; the
+                    // Ordered Edition supplies the presentation trim. Keep the
+                    // Abner project edit aligned with that full source clock.
+                    cut.status = "Ordered Matroska trim written to source".into();
+                } else {
+                    cut.reset_after_metadata_write(duration);
+                }
                 if let Err(error) = cut.save_project() {
                     cut.status = format!("Media saved; recovery state update failed: {error}");
                     self.notify(cut.status.clone());

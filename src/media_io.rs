@@ -33,9 +33,10 @@ pub(crate) struct Track {
     pub language: String,
 }
 
-/// A presentation edit written into a copied MP4/MOV. The samples are copied
-/// in full so a non-keyframe boundary stays decodable; `elst` hides the parts
-/// outside this range and `clap` describes an optional fixed crop.
+/// A presentation edit written into a copied MP4/MOV or Matroska file. The
+/// samples are copied in full so a non-keyframe boundary stays decodable;
+/// `elst` or an Ordered Edition hides the parts outside this range, and `clap`
+/// describes an optional fixed crop for MP4/MOV.
 #[derive(Clone, Copy)]
 pub(crate) struct MetadataEdit {
     pub range: (f64, f64),
@@ -44,7 +45,8 @@ pub(crate) struct MetadataEdit {
 
 pub(crate) fn metadata_edit_for_export(path: &Path, keeps: &[(f64, f64)], crops: &[crate::spatial::ClipCrop]) -> Option<MetadataEdit> {
     let ext = path.extension()?;
-    if !["mp4", "mov", "m4v"].iter().any(|e| ext.eq_ignore_ascii_case(e)) { return None; }
+    let mkv = ext.eq_ignore_ascii_case("mkv");
+    if !mkv && !["mp4", "mov", "m4v"].iter().any(|e| ext.eq_ignore_ascii_case(e)) { return None; }
     let mut ranges = Vec::<(f64, f64)>::new();
     for &(a, b) in keeps {
         if let Some(last) = ranges.last_mut() && (last.1 - a).abs() < 1e-3 { last.1 = b; }
@@ -53,6 +55,9 @@ pub(crate) fn metadata_edit_for_export(path: &Path, keeps: &[(f64, f64)], crops:
     if ranges.len() != 1 { return None; }
     let (a, b) = ranges[0];
     let crop = crops.iter().find(|c| (a + b) * 0.5 >= c.start && (a + b) * 0.5 < c.end).map(|c| c.crop);
+    // The current Matroska muxer can represent trims as an Ordered Edition;
+    // crop fields are not yet exposed by its TrackSpec.
+    if mkv && crop.is_some() { return None; }
     if crops.iter().any(|c| c.end > a && c.start < b && Some(c.crop) != crop) { return None; }
     Some(MetadataEdit { range: (a, b), crop })
 }
@@ -2147,7 +2152,7 @@ pub(crate) fn render_timeline_to(path: &Path, keeps: Vec<(f64, f64)>,
     let chapters = crate::cut::output_chapters(&chapters, &keeps);
     let work = ExportOutput::new(target.unwrap_or(path))?;
     let staged = Pending(work.0);
-    let warnings = export_input(input, path, &staged.0, &keeps, false, &chapters, None, None, &AtomicBool::new(false), &|| {}, record)?;
+    let warnings = export_input(input, path, &staged.0, &keeps, false, &chapters, None, None, None, &AtomicBool::new(false), &|| {}, record)?;
     if let Some(dest) = target {
         publish_by_rename(&staged.0, dest)?;
         return Ok((dest.to_owned(), warnings));
@@ -2198,14 +2203,16 @@ pub(crate) fn export_with_checkpoint(
     checkpoint: &impl Fn(),
     record: Option<&crate::encode_recovery::Record>,
 ) -> Result<Vec<String>> {
-    export_input(Input::open(path)?, path, dest, keeps, copy, chapters, crop, None, cancel, checkpoint, record)
+    export_input(Input::open(path)?, path, dest, keeps, copy, chapters, crop, None, None, cancel, checkpoint, record)
 }
 
-/// Rewrites a MOV/MP4's container around byte-identical compressed packets,
-/// then atomically replaces the source. No decoder or encoder is involved.
+/// Rewrites a supported source container around byte-identical compressed
+/// packets, then atomically replaces the source. No decoder or encoder runs.
 pub(crate) fn save_metadata_edit_in_place(path: &Path, edit: MetadataEdit) -> Result<()> {
-    ensure!(path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4") || e.eq_ignore_ascii_case("mov") || e.eq_ignore_ascii_case("m4v")),
-        "Lossless metadata Save Changes currently supports MP4 and MOV sources");
+    let mkv = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mkv"));
+    ensure!(mkv || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4") || e.eq_ignore_ascii_case("mov") || e.eq_ignore_ascii_case("m4v")),
+        "Lossless metadata Save Changes currently supports MP4, MOV and MKV sources");
+    ensure!(!mkv || edit.crop.is_none(), "Matroska crop metadata is not supported by the current writer; use Export");
     ensure!(edit.range.0.is_finite() && edit.range.1.is_finite() && edit.range.0 >= 0. && edit.range.1 > edit.range.0,
         "invalid metadata edit range");
     let input = Input::open(path)?;
@@ -2219,7 +2226,8 @@ pub(crate) fn save_metadata_edit_in_place(path: &Path, edit: MetadataEdit) -> Re
     let full = [(0., duration)];
     let chapters = crate::media_metadata::timeline(path).map_err(anyhow::Error::msg)?
         .map(|t| crate::cut::output_chapters(&t.chapters, &[edit.range])).unwrap_or_default();
-    let result = export_input(input, path, &temp, &full, true, &chapters, None, Some(edit),
+    let result = export_input(input, path, &temp, &full, true, &chapters, None, if mkv { None } else { Some(edit) },
+        if mkv { Some(edit.range) } else { None },
         &AtomicBool::new(false), &|| {}, None);
     if let Err(error) = result {
         let _ = std::fs::remove_file(&temp);
@@ -2234,20 +2242,24 @@ pub(crate) fn save_metadata_edit_in_place(path: &Path, edit: MetadataEdit) -> Re
 }
 
 pub(crate) fn export_metadata_copy(path: &Path, dest: &Path, edit: MetadataEdit) -> Result<Vec<String>> {
+    let mkv = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mkv"));
     let mp4_family = |ext: &std::ffi::OsStr| ["mp4", "mov", "m4v"].iter().any(|e| ext.eq_ignore_ascii_case(e));
-    ensure!(path.extension().is_some_and(mp4_family) && dest.extension().is_some_and(mp4_family),
-        "metadata copy requires MP4 or MOV source and destination containers");
+    ensure!((path.extension().is_some_and(mp4_family) && dest.extension().is_some_and(mp4_family))
+        || (mkv && dest.extension().is_some_and(|e| e.eq_ignore_ascii_case("mkv"))),
+        "metadata copy requires matching MP4/MOV or MKV containers");
+    ensure!(!mkv || edit.crop.is_none(), "Matroska crop metadata is not supported by the current writer; use Export");
     let input = Input::open(path)?;
     let duration = input.tracks[input.video()?].samples.iter().map(|s| s.pts + s.duration).fold(0., f64::max);
     let chapters = crate::media_metadata::timeline(path).map_err(anyhow::Error::msg)?
         .map(|t| crate::cut::output_chapters(&t.chapters, &[edit.range])).unwrap_or_default();
-    export_input(input, path, dest, &[(0., duration)], true, &chapters, None, Some(edit),
+    export_input(input, path, dest, &[(0., duration)], true, &chapters, None, if mkv { None } else { Some(edit) },
+        if mkv { Some(edit.range) } else { None },
         &AtomicBool::new(false), &|| {}, None)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn export_input(input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], copy: bool,
-    chapters: &[ExportChapter], crop: Option<(u32, u32, u32, u32)>, metadata_edit: Option<MetadataEdit>, cancel: &AtomicBool,
+    chapters: &[ExportChapter], crop: Option<(u32, u32, u32, u32)>, metadata_edit: Option<MetadataEdit>, ordered_range: Option<(f64, f64)>, cancel: &AtomicBool,
     checkpoint: &impl Fn(), record: Option<&crate::encode_recovery::Record>) -> Result<Vec<String>> {
     let check = || {
         checkpoint();
@@ -2304,7 +2316,7 @@ fn export_input(input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], co
     let meta = source_meta(&input, path);
     if mkv && let Some(movie) = record.and_then(|r| r.finished_movie(path)) {
         check()?;
-        remux_mkv(&movie, dest, chapters, &meta, &subs, source_rotation)?;
+        remux_mkv(&movie, dest, chapters, &meta, &subs, source_rotation, ordered_range)?;
         ExportOutput(movie).published();
         return Ok(Vec::new());
     }
@@ -2344,7 +2356,7 @@ fn export_input(input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], co
     }
     check()?;
     let warnings = if mkv {
-        remux_mkv(&temp.0, dest, chapters, &meta, &subs, source_rotation)?;
+        remux_mkv(&temp.0, dest, chapters, &meta, &subs, source_rotation, ordered_range)?;
         Vec::new()
     } else {
         let warnings = temp.validate_movie()?;
@@ -2537,6 +2549,7 @@ fn remux_mkv(
     meta: &SourceMeta,
     subs: &[SubTrack],
     source_rotation: Option<f64>,
+    ordered_range: Option<(f64, f64)>,
 ) -> Result<()> {
     let input = Input::open(path)?;
     // A quarter-turn display matrix becomes the video track's projection
@@ -2638,7 +2651,7 @@ fn remux_mkv(
         )?;
     }
     let file = mux.finish()?;
-    mkv_append(file, &temp.0, chapters, meta, &slots, webm)?;
+    mkv_append(file, &temp.0, chapters, meta, &slots, webm, ordered_range)?;
     match finish_mkv(&temp.0, dest, meta, rotation)? {
         Some(seated) => std::fs::rename(&seated.0, dest)?,
         None => std::fs::rename(&temp.0, dest)?,
@@ -2655,6 +2668,7 @@ fn mkv_append(
     meta: &SourceMeta,
     slots: &[Slot],
     webm: bool,
+    ordered_range: Option<(f64, f64)>,
 ) -> Result<()> {
     use filmcraft_matroska::element_ids as id;
     let mut parts: Vec<(u32, Vec<u8>)> = Vec::new();
@@ -2668,6 +2682,30 @@ fn mkv_append(
             atoms.extend(ebml(id::CHAPTER_ATOM, &atom));
         }
         parts.push((id::CHAPTERS, ebml(id::EDITION_ENTRY, &atoms)));
+    }
+    if let Some((start, end)) = ordered_range {
+        ensure!(start.is_finite() && end.is_finite() && start >= 0. && end > start,
+            "invalid ordered Matroska chapter range");
+        let mut chapter_uid = 1u64;
+        let used_uids: std::collections::HashSet<u64> = chapters.iter().filter_map(|c| c.uid).collect();
+        while used_uids.contains(&chapter_uid) { chapter_uid += 1; }
+        let mut chapter = uint(id::CHAPTER_UID, chapter_uid);
+        chapter.extend(uint(id::CHAPTER_TIME_START, (start * 1e9).round() as u64));
+        chapter.extend(uint(id::CHAPTER_TIME_END, (end * 1e9).round() as u64));
+        chapter.extend(uint(id::CHAPTER_FLAG_ENABLED, 1));
+        let mut edition = uint(id::EDITION_FLAG_DEFAULT, 1);
+        edition.extend(uint(id::EDITION_FLAG_ORDERED, 1));
+        edition.extend(ebml(id::CHAPTER_ATOM, &chapter));
+        let existing = parts.iter_mut().find(|(element, _)| *element == id::CHAPTERS);
+        if let Some((_, body)) = existing {
+            // Put the ordered edition first so players selecting the default
+            // edition see the trim while the regular chapter edition remains.
+            let mut ordered = ebml(id::EDITION_ENTRY, &edition);
+            ordered.extend_from_slice(body);
+            *body = ordered;
+        } else {
+            parts.push((id::CHAPTERS, ebml(id::EDITION_ENTRY, &edition)));
+        }
     }
     let attach = !meta.attachments.is_empty() && meta.path.is_some();
     let attach = if attach && webm {
@@ -3587,7 +3625,7 @@ pub(crate) fn pipeline_export_with_inputs(
     }
     if let Some(mkv) = mkv_out {
         let (file, slots) = mkv.finish()?;
-        mkv_append(file, &temp.0, chapters, &meta, &slots, false)?;
+        mkv_append(file, &temp.0, chapters, &meta, &slots, false, None)?;
         let seated = finish_mkv(&temp.0, dest, &meta, None)?;
         wait()?;
         return temp.publish(dest, seated).map(|()| Vec::new());
