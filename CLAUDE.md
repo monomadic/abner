@@ -300,8 +300,15 @@ from one to the other, keeping its number.
   captures without global keys, and `--crop [x,y,w,h]` reaches the marquee the same way.
 - `src/cut.rs` — cut mode's model (`T`, the CUT tab, `--cut [in,out…]`): ONE clip on a
   timeline, the "Cut" board of the Claude Design canvas "Abner Timeline Edit". Cuts
-  are ranges removed in SOURCE time (nothing ripples), so the lanes, the player and the
-  export read the same numbers. Keyframe snap is the default and the whole point: in
+  are ranges removed in SOURCE time, so the model, the player and the
+  export read the same numbers. **The lanes close up over them** (2026-12-10): the axis is
+  `Cut::pos` (source time minus the cuts before it; `Cut::source` is the inverse, a seam
+  being the start of the clip after it), `t0` is in that timeline time, and a cut takes no
+  width, so a clip trimmed at its start sits where the trim began and every clip after a
+  trimmed end sits against it. Never write `(t - t0) * pps` for a source time. An edge is
+  dragged by distance from the grab (`cut_edge_grab`), since the time under the pointer
+  moves as the lanes close; at a seam the pointer's side picks the edge (`cut_edge_at`).
+  Removed material comes back by dragging that edge out, or undo: there is no ghost to click. Keyframe snap is the default and the whole point: in
   snaps back, out snaps forward, every kept range starts on a keyframe, and the export
   is a native Filmcraft packet copy; frame snap (`K`) re-encodes and the
   header says so. Keyframes/chapters (Filmcraft packet readers and native chapter tables), the waveform (streamed
@@ -311,7 +318,7 @@ from one to the other, keeping its number.
   (`cut_lanes` is the one geometry for drawing AND hit testing; `Workspace` grows
   `timeline`/`side`, and its `transport` is the 50px scrub toolbar). The panel is the
   board's variation A, "clips on tracks": one clip per kept piece with working grips
-  (`Cut::move_edge` — nearest keyframe, one undo per drag), a dashed ghost per cut, a
+  (`Cut::move_edge` — nearest keyframe, one undo per drag), a
   razor line under the pointer that is where `S` splits, icon-only tools that name
   themselves on hover. **Picks are a set** (`cut_picks`, 2026-10-15): click
   replaces, ⌘-click toggles (no playhead move), ⇧-click picks the run of kept clips from the

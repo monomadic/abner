@@ -1,5 +1,20 @@
 # abner — history
 
+## 2026-12-10 — The timeline closes up over cuts
+
+A trim or a delete used to leave a dashed ghost where the material had been, with the
+clips either side staying at their source times. The lanes now draw timeline time
+(`Cut::pos`, source time with the cuts taken out; `Cut::source` back): a clip trimmed
+at its start sits where the trim began, and every clip after a trimmed end moves up
+against it. Cuts are still source-time ranges in the model, the player and the export.
+The ruler reads output time. The view's lowest zoom is still the whole source, so the
+scale does not jump as material goes; the lanes are simply shorter. An edge drag moves
+the edge by the distance dragged (`cut_edge_grab`) instead of to the time under the
+pointer, which shifts as the lanes close; where a cut was closed, the pointer's side of
+the seam picks the left clip's end or the right clip's start, and dragging it out puts
+material back. Gone with the ghost: clicking a removed range and pressing X to restore
+it (`cut_restore`) — undo and the edge drag do that.
+
 ## 2026-12-10 — A held keyframe step shows the keyframes it passes
 
 ⌥← / ⌥→ (and the arrow frame step) held or pressed faster than a seek lands moved

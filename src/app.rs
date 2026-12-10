@@ -378,7 +378,8 @@ pub struct App {
     /// ⌘ was down at the press that `mouse_down` is handling.
     press_cmd: bool,
     press_shift: bool,
-    cut_restore: Option<(f64, f64)>,
+    /// Where an edge drag began: the pointer x and the edge's source time.
+    cut_edge_grab: (f32, f64),
     split_tool: bool,
     /// Hover lift per kept clip, keyed by (start ms, sound lane): 0..1, eased
     /// up while the pointer is over it and back down after it leaves.
@@ -865,7 +866,7 @@ impl App {
             cut_picks: Vec::new(),
             cut_band_base: Vec::new(),
             press_cmd: false, press_shift: false,
-            cut_restore: None,
+            cut_edge_grab: (0.0, 0.0),
             split_tool: false,
             cut_hot: Vec::new(),
             cut_last_t: f64::NAN,
@@ -2027,7 +2028,6 @@ impl App {
         if self.cut.as_ref().is_none_or(|c| c.pipelines().is_empty()) {
             self.cut = None;
         }
-        self.cut_restore = None;
         self.cut_mode = false;
         self.source_status.clear();
         self.source_scroll = 0.0;
@@ -2080,7 +2080,6 @@ impl App {
         self.masks.insert(destination, mask);
         self.segment_dialog = None;
         self.cut = None;
-        self.cut_restore = None;
         // Insertion changes texture slots, including for paused survivors.
         for v in &mut self.videos { v.delivered = false; }
         self.seek_all(self.t, true);
@@ -2112,7 +2111,6 @@ impl App {
         self.masks.remove(idx);
         self.segment_dialog = None;
         self.cut = None;
-        self.cut_restore = None;
         self.cut_mode = false;
         self.cmds.push(Cmd::VideosChanged);
         self.mouse_up();
@@ -4504,8 +4502,9 @@ impl App {
         let Some(c) = &self.cut else { return false };
         if c.frames.is_empty() { return false; }
         let width = self.cut_lanes().video.w;
-        let lo = c.frames.partition_point(|t| *t < c.t0).saturating_sub(1);
-        let hi = c.frames.partition_point(|t| *t <= c.t0 + c.span(width));
+        let (from, to) = (c.source(c.t0), c.source(c.t0 + c.span(width)));
+        let lo = c.frames.partition_point(|t| *t < from).saturating_sub(1);
+        let hi = c.frames.partition_point(|t| *t <= to);
         hi - lo <= (width / 10.0) as usize + 1 && (lo..hi).any(|i|
             (c.frames.get(i+1).copied().unwrap_or(c.duration)-c.frames[i])*c.pps >= 10.0)
     }
@@ -4541,8 +4540,8 @@ impl App {
         if !self.frame_detail() { return Vec::new(); }
         let c = self.cut.as_ref().unwrap();
         let v = self.cut_lanes().video;
-        let end = c.t0 + c.span(v.w);
-        let lo = c.frames.partition_point(|t| *t < c.t0).saturating_sub(1);
+        let (from, end) = (c.source(c.t0), c.source(c.t0 + c.span(v.w)));
+        let lo = c.frames.partition_point(|t| *t < from).saturating_sub(1);
         let hi = c.frames.partition_point(|t| *t < end);
         let segs = c.segments();
         let info=&self.videos[self.active].info;
@@ -4556,7 +4555,7 @@ impl App {
             let key = info.map_or_else(|| c.keys.binary_search_by(|k| k.total_cmp(&t)).is_ok(), |f| f.key);
             let width=(((to-t)*c.pps) as f32-4.0).clamp(7.0,160.0).min(120.0*aspect+6.0);
             Some((i, t, info.map_or('?', |f| f.kind), key, RectPx {
-                x: v.x + ((t-c.t0)*c.pps) as f32 + 2.0, y: v.y + 24.0,
+                x: v.x + ((c.pos(t)-c.t0)*c.pps) as f32 + 2.0, y: v.y + 24.0,
                 w: width, h: (width-6.0)/aspect+26.0 }))
         }).collect()
     }
@@ -6493,7 +6492,6 @@ impl App {
 
     fn set_cut_mode(&mut self, on: bool) {
         if self.editor.is_some() {self.finish_editor(false);}
-        self.cut_restore = None;
         if on == self.cut_mode || !self.ready() {
             return;
         }
@@ -6545,7 +6543,6 @@ impl App {
                     self.delete_picked()
                 };
                 if let Some(last) = removed {
-                    self.cut_restore = None;
                     self.playing = false;
                     if let Some(next) = self.cut.as_ref().and_then(|cut| cut.next_clip(last)) {
                         self.seek_all(next, true);
@@ -6584,7 +6581,6 @@ impl App {
             Key::Escape => {
                 if self.split_tool { self.split_tool = false; return true; }
                 if !self.cut_picks.is_empty() { self.cut_picks.clear(); return true; }
-                if self.cut_restore.take().is_some() { return true; }
                 let cut = self.cut.as_mut().unwrap();
                 if cut.in_req.is_some() || cut.out_req.is_some() {
                     cut.clear_selection();
@@ -6640,7 +6636,6 @@ impl App {
             return;
         }
         if matches!(action, CutAction::In | CutAction::Out | CutAction::Undo | CutAction::ToggleSplit) {
-            self.cut_restore = None;
         }
         if action == CutAction::TogglePosters { self.cut_posters = !self.cut_posters; return; }
         if let CutAction::FrameChanges(changes) = action { self.frame_changes = changes; return; }
@@ -6739,7 +6734,7 @@ impl App {
             }
             CutAction::Play | CutAction::TimeDisplay(_) | CutAction::FrameChanges(_) | CutAction::ToggleSplit | CutAction::TogglePosters => {}
             CutAction::Zoom(zoom_in) => {
-                let px = ((t - cut.t0) * cut.pps) as f32;
+                let px = ((cut.pos(t) - cut.t0) * cut.pps) as f32;
                 cut.zoom(if zoom_in { 1.5 } else { 1.0 / 1.5 }, if px >= 0.0 && px <= lane.w { px } else { lane.w / 2.0 }, lane.w);
             }
             CutAction::In => cut.set_in(t),
@@ -6749,18 +6744,6 @@ impl App {
             }
             CutAction::DeletePicked => { self.delete_picked(); }
             CutAction::Apply => {
-                if let Some((a, b)) = self.cut_restore.take() {
-                    if cut.segments().iter().any(|s| s.cut && (s.start-a).abs() < 1e-6 && (s.end-b).abs() < 1e-6) {
-                        let saved = (cut.in_req, cut.out_req, cut.snap);
-                        cut.in_req = Some(a);
-                        cut.out_req = Some(b);
-                        cut.snap = Snap::Frame;
-                        cut.cut_selection();
-                        (cut.in_req, cut.out_req, cut.snap) = saved;
-                        cut.status = format!("Restored {:.2} s", b-a);
-                    }
-                    return;
-                }
                 let restoring = cut.selection_is_cut();
                 match cut.selection() {
                     Some((a, b)) => {
@@ -6910,18 +6893,19 @@ impl App {
         for g in cut.pending_gops() {
             for s in cut.segments().iter().filter(|s| !s.cut) {
                 let inset = if rail { 2.0 } else { 0.0 };
-                let left = (row.x + ((g.encode_start.max(s.start) - cut.t0) * cut.pps) as f32 + inset).max(row.x);
-                let right = (row.x + ((g.end.min(s.end) - cut.t0) * cut.pps) as f32 - inset).min(row.x + row.w);
+                let left = (row.x + ((cut.pos(g.encode_start.max(s.start)) - cut.t0) * cut.pps) as f32 + inset).max(row.x);
+                let right = (row.x + ((cut.pos(g.end.min(s.end)) - cut.t0) * cut.pps) as f32 - inset).min(row.x + row.w);
                 if right > left { out.push((g.start, RectPx { x: left, y: row.y + inset, w: right-left, h: row.h-2.0*inset })); }
             }
         }
         out
     }
 
-    /// The source time under a pointer x on the lanes.
+    /// The source time under a pointer x on the lanes. The lanes are closed
+    /// up over the cuts (`Cut::pos`), so no x is inside removed material.
     fn cut_time_at(&self, x: f32) -> f64 {
         let lane = self.cut_lanes().video;
-        self.cut.as_ref().map_or(0.0, |c| c.t0 + ((x - lane.x) as f64) / c.pps.max(1e-6))
+        self.cut.as_ref().map_or(0.0, |c| c.source(c.t0 + ((x - lane.x) as f64) / c.pps.max(1e-6)))
     }
 
     /// Shared by the hover playhead and actual scrubbing, including frame cards.
@@ -6944,7 +6928,6 @@ impl App {
         // Only promise a seek where a click really scrubs, not trims, splits,
         // selects a removed range, or activates a timeline control.
         if self.cut_edge_at(x, y).is_some()
-            || self.cut_ghost_at(x, y).is_some()
             || self.controls().iter().any(|c| c.contains(x,y))
             || self.cut_encode_regions().iter().any(|(_, r)| r.w >= 54.0 && contains(Self::encode_button(*r), x, y)) {
             return None;
@@ -6961,10 +6944,16 @@ impl App {
         if self.frame_detail() && contains(v, x, y) { return None; }
         let bottom = lanes.audio.map_or(v.y + v.h, |a| a.y + a.h);
         if y < v.y || y >= bottom || x < v.x - CUT_GRIP || x > v.x + v.w + CUT_GRIP { return None; }
-        let t = self.cut_time_at(x);
-        let reach = CUT_GRIP as f64 / cut.pps.max(1e-6);
-        cut.edges().into_iter().filter(|e| (e - t).abs() <= reach)
-            .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
+        // The ends of the kept clips. Where a cut was closed up, the clip
+        // before it ends and the one after it starts at the same x: the
+        // pointer's side of the seam says which of the two it takes.
+        let at = |t: f64| v.x + ((cut.pos(t) - cut.t0) * cut.pps) as f32;
+        cut.segments().into_iter().filter(|s| !s.cut)
+            .flat_map(|s| [(s.start, false), (s.end, true)])
+            .map(|(t, end)| (t, (at(t) - x).abs(), end != (x < at(t))))
+            .filter(|(_, d, _)| *d <= CUT_GRIP)
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.cmp(&b.2)))
+            .map(|(t, ..)| t)
     }
 
     fn split_target(&self, t: f64) -> f64 {
@@ -7049,8 +7038,8 @@ impl App {
                 if let Some(cut) = &mut self.cut { cut.begin_trim(); }
                 self.playing = false;
                 self.cut_drag = Some(CutDrag::Edge(edge));
+                self.cut_edge_grab = (x, edge);
             } else if let Some((seg, audio)) = self.cut_clip_at(x, y) {
-                self.cut_restore = None;
                 // A picture or sound clip: pick it (outlined), and still take the
                 // playhead there. ⌘ toggles it in the set and leaves the playhead;
                 // ⇧ picks the run of clips from the newest pick through this one,
@@ -7081,30 +7070,21 @@ impl App {
                     self.begin_cut_scrub();
                     self.cut_drag_to(x);
                 }
-            } else if let Some(seg) = self.cut_ghost_at(x, y) {
-                // A removed clip is a selection: X restores it.
-                self.cut_picks.clear();
-                let cut = self.cut.as_mut().unwrap();
-                self.cut_restore = Some((seg.start, seg.end));
-                cut.status.clear();
             } else if let Some(idx) = self.cut_flag_at(x, y).filter(|_| !self.cut_near_playhead(x, y)) {
                 // A chapter flag is a place, as its inspector row is: go to
                 // its start, not to the pixel under the pointer.
-                self.cut_restore = None;
                 self.cut_picks.clear();
                 let start = self.cut.as_ref().unwrap().chapters[idx].start;
                 let end = if self.wrap.is_finite() { (self.wrap - 0.05).max(0.0) } else { f64::MAX };
                 self.seek_all(start.min(end), true);
             } else if self.cut_near_playhead(x, y) {
                 // Grab the playhead through vacant lanes instead of starting a band.
-                self.cut_restore = None;
                 self.begin_cut_scrub();
                 self.cut_drag_to(x);
             } else if self.cut_band_rows().is_some_and(|r| contains(r, x, y)) {
                 // A vacant part of the lanes: a rubber band. ⌘ adds to the
                 // picks; otherwise a plain click here lets go of them and
                 // takes the playhead (`mouse_up`, when the band never grew).
-                self.cut_restore = None;
                 let add = self.press_cmd;
                 if !add { self.cut_picks.clear(); }
                 self.cut_band_base = self.cut_picks.clone();
@@ -7112,7 +7092,6 @@ impl App {
                 self.playing = false;
                 self.cut_drag = Some(CutDrag::Band { x0: x, y0: y, add });
             } else if x >= self.cut_lanes().video.x - 4.0 {
-                self.cut_restore = None;
                 // Anywhere else on the timeline lets go of the pick.
                 self.cut_picks.clear();
                 self.begin_cut_scrub();
@@ -7183,11 +7162,12 @@ impl App {
     fn build_frame_detail(&self, items: &mut Vec<Item>, column: RectPx) {
         let cut = self.cut.as_ref().unwrap();
         let v = self.cut_lanes().video;
-        let x_of = |t: f64| v.x + ((t - cut.t0) * cut.pps) as f32;
+        let x_of = |t: f64| v.x + ((cut.pos(t) - cut.t0) * cut.pps) as f32;
         items.push(Item::Rect(RectItem::new(v, hex_color(0x0d0f10))));
         let selected: &[(f64, f64, bool)] = if self.cut_gop { &self.cut_picks } else { &[] };
-        let lo = cut.keys.partition_point(|t| *t < cut.t0).saturating_sub(1);
-        let hi = cut.keys.partition_point(|t| *t < cut.t0 + cut.span(v.w));
+        let (from, to) = (cut.source(cut.t0), cut.source(cut.t0 + cut.span(v.w)));
+        let lo = cut.keys.partition_point(|t| *t < from).saturating_sub(1);
+        let hi = cut.keys.partition_point(|t| *t < to);
         for i in lo..hi {
             let a = cut.keys[i];
             let b = cut.keys.get(i+1).copied().unwrap_or(cut.duration);
@@ -7277,7 +7257,7 @@ impl App {
         if !self.cut_posters || self.frame_markers_visible() || self.frame_detail() { return Vec::new(); }
         let v = self.cut_lanes().video;
         let (t0, pps) = (cut.t0, cut.pps.max(1e-6));
-        let x_of = |t: f64| v.x + ((t - t0) * pps) as f32;
+        let x_of = |t: f64| v.x + ((cut.pos(t) - t0) * pps) as f32;
         let h = v.h - 2.0;
         let w = (h * 16.0 / 9.0).round();
         cut.segments().into_iter().filter(|g| !g.cut).filter_map(|g| {
@@ -7451,15 +7431,6 @@ impl App {
         cut.segments().into_iter().find(|g| !g.cut && at >= g.start && at < g.end).map(|g| (g, audio))
     }
 
-    /// The removed clip under the pointer on the picture or sound row.
-    fn cut_ghost_at(&self, x: f32, y: f32) -> Option<crate::cut::Segment> {
-        let lanes = self.cut_lanes();
-        let rows = [Some(lanes.video), lanes.audio].into_iter().flatten();
-        if !rows.into_iter().any(|r| y >= r.y && y < r.y + r.h) { return None; }
-        let at = self.cut_time_at(x);
-        self.cut.as_ref()?.segments().into_iter().find(|g| g.cut && at >= g.start && at < g.end)
-    }
-
     /// The picked clips as the ranges `Cut::join` takes, when they can be
     /// joined: two or more kept pieces (the same range picked on the picture
     /// and the sound row is one piece) running back to back. GOP picks are
@@ -7486,7 +7457,7 @@ impl App {
         let cut = self.cut.as_ref()?;
         if x < v.x || x >= v.x + v.w || y < row.y || y >= row.y + row.h { return None; }
         cut.chapters.iter().rposition(|c| {
-            let fx = v.x + ((c.start - cut.t0) * cut.pps) as f32;
+            let fx = v.x + ((cut.pos(c.start) - cut.t0) * cut.pps) as f32;
             x >= fx - 2.0 && x < fx + 26.0
         })
     }
@@ -7494,7 +7465,7 @@ impl App {
     fn cut_near_playhead(&self, x: f32, y: f32) -> bool {
         let Some(rows) = self.cut_band_rows() else { return false };
         let Some(cut) = &self.cut else { return false };
-        let px = rows.x + ((self.t - cut.t0) * cut.pps) as f32;
+        let px = rows.x + ((cut.pos(self.t) - cut.t0) * cut.pps) as f32;
         contains(rows, x, y) && px >= rows.x && px <= rows.x + rows.w
             && (x - px).abs() <= PLAYHEAD_GRAB
     }
@@ -7571,10 +7542,13 @@ impl App {
     fn cut_drag_to(&mut self, x: f32) {
         let lane = self.cut_lanes().video;
         let zoom = self.cut_zoom_bar();
-        let at = self.cut_time_at(x);
         let scrub_target = self.cut_scrub_target(x);
         let playhead = self.t;
+        let grab = self.cut_edge_grab;
         let Some(cut) = self.cut.as_mut() else { return };
+        // An edge is dragged by distance, not to the time under the pointer:
+        // the lanes close up as the trim is made, so that time moves with it.
+        let at = grab.1 + ((x - grab.0) as f64) / cut.pps.max(1e-6);
         let end = (cut.duration.min(self.wrap) - 0.05).max(0.0);
         match self.cut_drag {
             Some(CutDrag::Scrub) => {
@@ -7605,7 +7579,7 @@ impl App {
             }
             Some(CutDrag::Zoom) => {
                 // About the playhead when it is on screen, the middle if not.
-                let px = ((playhead - cut.t0) * cut.pps) as f32;
+                let px = ((cut.pos(playhead) - cut.t0) * cut.pps) as f32;
                 let anchor = if px >= 0.0 && px <= lane.w { px } else { lane.w / 2.0 };
                 cut.set_zoom_fraction(((x - zoom.x) / zoom.w).clamp(0.0, 1.0) as f64, anchor, lane.w);
             }
@@ -7994,7 +7968,7 @@ impl App {
                 draw_icon(items, if zoom_in { Icon::ZoomIn } else { Icon::ZoomOut }, cx, cy, color);
             }
             _ => {
-                let dead = (action == CutAction::Apply && cut.selection().is_none() && self.cut_picks.is_empty() && self.cut_restore.is_none())
+                let dead = (action == CutAction::Apply && cut.selection().is_none() && self.cut_picks.is_empty())
                     || (matches!(action, CutAction::Keyframe(_)) && cut.all_intra());
                 let selected = action == CutAction::ToggleSplit && self.split_tool;
                 let fill = if selected { hex_color(CUT_TOOL_ON) } else if hovered && !dead { mix(CUT_BAR, 0xffffff, 0.07) } else { [0.0; 4] };
@@ -8257,16 +8231,19 @@ impl App {
 
     /// The scrub panel under the toolbar — the design's variation A,
     /// "clips on tracks": every kept piece is a clip with a grip at each
-    /// end, every removed one a dashed ghost, on one time axis with the
-    /// ruler, chapter flags, subtitle cues and keyframe ticks.
+    /// end, on one time axis with the ruler, chapter flags, subtitle cues
+    /// and keyframe ticks. Removed material takes no room: the axis is
+    /// `Cut::pos`, so each clip sits against the one before it.
     fn build_cut_timeline(&self, items: &mut Vec<Item>) {
         let tl = self.workspace().timeline;
         let lanes = self.cut_lanes();
         let cut = self.cut.as_ref().unwrap();
         let v = lanes.video;
         let (t0, pps) = (cut.t0, cut.pps.max(1e-6));
-        let (a, b) = (t0, t0 + cut.span(v.w));
-        let x_of = |t: f64| v.x + ((t - t0) * pps) as f32;
+        // The lanes show timeline time: source time with the cuts closed up.
+        let (ua, ub) = (t0, t0 + cut.span(v.w));
+        let (a, b) = (cut.source(ua), cut.source(ub));
+        let x_of = |t: f64| v.x + ((cut.pos(t) - t0) * pps) as f32;
         let faint = mix(CUT_TL, 0xffffff, 0.25);
         let ruler_ink = if self.header_theme == crate::config::HeaderTheme::Light {
             hex_color(0xdeddd7)
@@ -8293,9 +8270,9 @@ impl App {
         items.push(Item::Clip(Some(column)));
         let step = [1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0]
             .into_iter().find(|s| s * pps >= 96.0).unwrap_or(7200.0);
-        let mut t = (a / step).ceil() * step;
-        while t < b {
-            let x = x_of(t);
+        let mut t = (ua / step).ceil() * step;
+        while t < ub {
+            let x = v.x + ((t - t0) * pps) as f32;
             line(items, x, lanes.ruler.y, 14.0, 1.0, mix(CUT_TL, 0xffffff, 0.2));
             let s = t.round() as u64;
             let label = if cut.duration >= 3600.0 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{:02}:{:02}", s / 60, s % 60) };
@@ -8382,18 +8359,13 @@ impl App {
         };
         for (lane, audio) in [(Some(v), false), (lanes.audio, true)] {
             let Some(row) = lane else { continue };
-            for (i, g) in segments.iter().enumerate().filter(|(_, g)| g.end > a && g.start < b) {
+            for (i, g) in segments.iter().enumerate().filter(|(_, g)| !g.cut && g.end > a && g.start < b) {
                 let r = RectPx { x: x_of(g.start) + 1.0, y: row.y, w: (x_of(g.end) - x_of(g.start) - 2.0).max(1.0), h: row.h };
                 // No audio: the sound lane stays, as dashes where the clips would be.
                 if audio && no_audio {
                     // The missing track: a faint blue ground inside the dashes, like a sound clip's.
                     items.push(Item::Rect(RectItem { radius: 7.0, ..RectItem::new(r, mix(CUT_TL, 0x1580de, 0.07)) }));
                     dashes(items, r, mix(CUT_TL, 0x1580de, 0.2));
-                } else if g.cut {
-                    dashes(items, r, mix(CUT_TL, 0xffffff, 0.3));
-                    if self.cut_restore.is_some_and(|(a,b)| (a-g.start).abs() < 1e-6 && (b-g.end).abs() < 1e-6) {
-                        picked.push(r);
-                    }
                 } else if audio {
                     let hot = ease(self.cut_hot_level(g.start, true));
                     let ground = hex_color(if i % 2 == 1 { CUT_SOUND_ALT } else { CUT_SOUND });
@@ -8456,7 +8428,7 @@ impl App {
                         }
                     }
                 }
-                if !audio && !g.cut {
+                if !audio {
                     let key = (g.start * 1000.0).round() as i64;
                     if let (Some((_, _, tr)), Some(slot)) = (thumbs.iter().find(|t| t.0 == key), self.cut_thumb.slot_of(key)) {
                         items.push(Item::Thumb { r: *tr, slot, radius: 6.0, alpha: 1.0, cover: true, clip_poster: true });
@@ -8472,16 +8444,16 @@ impl App {
                     let (from, to) = ((r.x + 12.0).max(v.x), (r.x + r.w - 12.0).min(v.x + v.w));
                     let mut x = from;
                     while x < to {
-                        let ta = t0 + ((x - v.x) as f64) / pps;
-                        let Some(e) = cut.peak(ta, ta + 3.0 / pps) else { break };
+                        let ta = g.start + ((x - x_of(g.start)) as f64) / pps;
+                        let Some(e) = cut.peak(ta, (ta + 3.0 / pps).min(g.end)) else { break };
                         let h = (e.sqrt() * (r.h - 10.0)).max(6.0).min(r.h - 10.0).round();
                         items.push(Item::Rect(RectItem { radius: 1.0, ..RectItem::new(
                             RectPx { x, y: r.y + ((r.h - h) / 2.0).round(), w: 2.0, h },
-                            mix(if g.cut { CUT_TL } else { CUT_SOUND }, CUT_WAVE, if g.cut { 0.22 } else { 0.95 })) }));
+                            mix(CUT_SOUND, CUT_WAVE, 0.95)) }));
                         x += 3.0;
                     }
                 }
-                if !g.cut && !(audio && no_audio) { grips(items, r, if audio { 6.0 } else { 9.0 }); }
+                if !(audio && no_audio) { grips(items, r, if audio { 6.0 } else { 9.0 }); }
             }
             if audio && cut.wave.is_empty() && cut.reading_wave() {
                 ui_label(items, row.x + 16.0, row.y + row.h / 2.0, 10.0, mix(CUT_SOUND, 0xffffff, 0.4), "reading audio…", Align::Left, row.w);
@@ -8529,15 +8501,18 @@ impl App {
         // ---- subtitles: a bar per cue ----
         let s = lanes.subs;
         for c in cut.cues.iter().filter(|c| c.end > a && c.start < b) {
+            // A cue wholly inside a cut has no place on the closed-up lanes.
+            let w = x_of(c.end) - x_of(c.start);
+            if w <= 0.0 { continue; }
             items.push(Item::Rect(RectItem { radius: 2.0,
-                ..RectItem::new(RectPx { x: x_of(c.start), y: s.y + 4.0, w: (((c.end - c.start) * pps) as f32).max(3.0), h: 4.0 }, hex_color(CUT_CUE)) }));
+                ..RectItem::new(RectPx { x: x_of(c.start), y: s.y + 4.0, w: w.max(3.0), h: 4.0 }, hex_color(CUT_CUE)) }));
         }
 
         // ---- keyframes: a tick each; the two the selection snapped to stand tall ----
         let k = lanes.keys;
         let snapped = [cut.in_snapped(), cut.out_snapped()];
         let mut last = f32::MIN;
-        for key in cut.keys_in(a, b) {
+        for key in cut.keys_in(a, b).iter().filter(|k| cut.skip(**k).is_none()) {
             let x = x_of(*key);
             let tall = cut.snap == Snap::Keyframe && snapped.iter().flatten().any(|t| (t - key).abs() < 1e-3);
             // Denser than the lane can show: thin them, never smear.
@@ -12638,7 +12613,7 @@ mod tests {
             Item::Text(t) if t.y >= footer_y => Some(t.text.as_str()),
             Item::Label(t) if t.rect.y >= footer_y && !matches!(t.string.as_str(), "􀤂" | "􀆿") => Some(t.string.as_str()), _ => None,
         }).collect();
-        assert_eq!(footer_text[..6], ["Join", "J", "Save", "⌘S", "Delete", "Repair GOPs"]);
+        assert_eq!(footer_text[..6], ["Join", "J", "Save Changes", "⌘S", "Delete", "Repair GOPs"]);
         assert!(!footer_text.contains(&"Export"));
         assert!(footer_text.contains(&"Fullscreen"));
         app.mouse_down(join.x + join.w / 2.0, join.y + join.h / 2.0);
@@ -12752,25 +12727,18 @@ mod tests {
         assert!(!app.controls().iter().any(|c| matches!(c.action, Action::Cut(CutAction::Apply))),
             "the transport no longer carries Cut / Delete");
 
-        // A removed clip selects itself on a click, ready for X to restore it.
+        // Removed material leaves nothing on the lanes to click: the clip
+        // after a cut sits against the one before it.
         app.seek_all(1.4, true);
         app.cut_action(CutAction::In);
         app.seek_all(1.7, true);
         app.cut_action(CutAction::Out);
         app.key(Key::Char('x'));
-        assert!(app.cut.as_ref().unwrap().selection().is_none());
         let v = app.cut_lanes().video;
         app.mouse_down(v.x + v.w * 0.375, v.y + 10.0);
         app.mouse_up();
-        assert_eq!(app.cut_restore, Some((1.0, 2.0)));
-        assert_eq!(app.cut.as_ref().unwrap().selection(), None, "blank clip clicks do not set in/out");
-        app.cut.as_mut().unwrap().in_req = Some(2.5);
-        app.cut.as_mut().unwrap().out_req = Some(3.5);
-        app.key(Key::Char('x'));
-        assert!(app.cut.as_ref().unwrap().cuts().is_empty());
-        assert!(app.cut_restore.is_none());
-        assert_eq!(app.cut.as_ref().unwrap().in_req, Some(2.5));
-        assert_eq!(app.cut.as_ref().unwrap().out_req, Some(3.5));
+        assert_eq!(app.cut_picks, vec![(2.0, 4.0, false)], "the clip after the cut is where the cut was");
+        assert!((app.t - 2.5).abs() < 0.1, "{}", app.t);
     }
 
     #[test]
@@ -13039,6 +13007,13 @@ mod tests {
         let start = app.cut.as_ref().unwrap().keeps()[0].0;
         assert!(start > 0.0 && (app.t - start).abs() < 1e-3);
         assert!((app.videos[0].shown_pts - start).abs() < 1e-3);
+        // Neither trim left a gap: the clip starts the lanes, and nothing
+        // lies past its end.
+        let (seg, _) = app.cut_clip_at(lane.x + 2.0, y).expect("the trimmed clip sits at the lanes' start");
+        assert!((seg.start - start).abs() < 1e-6 && (seg.end - end).abs() < 1e-6);
+        let last = lane.x + ((end - start) * pps) as f32;
+        assert!(app.cut_clip_at(last - 4.0, y).is_some());
+        assert!(app.cut_clip_at(last + 4.0, y).is_none());
     }
 
     /// Process and Export take the timeline's OUTPUT: neither rests on
@@ -14022,7 +13997,9 @@ mod tests {
 
         // A press on the lanes scrubs; the header's Undo button undoes.
         let v = app.cut_lanes().video;
-        app.mouse_down(v.x + v.w * 0.75, v.y + 10.0);
+        // The lanes are closed up over the cut, so half way along the 4 s
+        // scale is 2 s of kept material: 3 s of the source.
+        app.mouse_down(v.x + v.w * 0.5, v.y + 10.0);
         app.mouse_up();
         assert!((app.t - 3.0).abs() < 0.1, "{}", app.t);
         app.key(Key::Undo);

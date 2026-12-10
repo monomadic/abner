@@ -205,8 +205,9 @@ pub struct Cut {
     pub in_req: Option<f64>,
     pub out_req: Option<f64>,
     pub snap: Snap,
-    /// Timeline view: the source time at the lanes' left edge, and the
-    /// scale in logical px per second. 0 px/s = not fitted yet.
+    /// Timeline view: the timeline time (`pos`, source time with the cuts
+    /// closed up) at the lanes' left edge, and the scale in logical px per
+    /// second. 0 px/s = not fitted yet.
     pub t0: f64,
     pub pps: f64,
     pub status: String,
@@ -740,12 +741,6 @@ impl Cut {
         if t - a <= b - t { a } else { b }
     }
 
-    /// Every boundary a pointer can take hold of: the ends of the kept
-    /// pieces, which are the clip's own ends, the cuts' edges and the splits.
-    pub fn edges(&self) -> Vec<f64> {
-        self.boundaries()
-    }
-
     /// One undo step for a whole drag: call once when an edge is grabbed.
     pub fn begin_trim(&mut self) {
         self.undo.push(self.edit.clone());
@@ -1003,6 +998,32 @@ impl Cut {
         (at < b).then_some((a, b))
     }
 
+    /// Source time to timeline time. The lanes close up over removed
+    /// material: a cut takes no width, so every kept clip sits against the
+    /// one before it and a time inside a cut is the seam it left.
+    pub fn pos(&self, t: f64) -> f64 {
+        t - self.edit.cuts.iter().map(|c| (t.min(c.1) - c.0).max(0.0)).sum::<f64>()
+    }
+
+    /// Timeline time back to source time. A seam is the start of the clip
+    /// after it; past the last kept frame is that clip's end.
+    pub fn source(&self, u: f64) -> f64 {
+        let (mut at, mut left, mut last) = (0.0, u.max(0.0), 0.0);
+        for c in &self.edit.cuts {
+            let keep = (c.0 - at).max(0.0);
+            if left < keep - EPS { return at + left; }
+            if keep > EPS { last = c.0; }
+            left = (left - keep).max(0.0);
+            at = c.1;
+        }
+        if self.duration - at > EPS { (at + left).min(self.duration) } else { last }
+    }
+
+    /// The timeline's length: what is kept.
+    pub fn extent(&self) -> f64 {
+        self.pos(self.duration)
+    }
+
     /// Seconds the lanes show at the current scale.
     pub fn span(&self, width: f32) -> f64 {
         width as f64 / self.pps.max(1e-6)
@@ -1016,7 +1037,7 @@ impl Cut {
             self.pps = whole.max(18.0);
         }
         self.pps = self.pps.clamp(whole, whole.max(self.frame_zoom_limit));
-        self.t0 = self.t0.clamp(0.0, (self.duration - self.span(width)).max(0.0));
+        self.t0 = self.t0.clamp(0.0, (self.extent() - self.span(width)).max(0.0));
     }
 
     pub fn pan(&mut self, seconds: f64, width: f32) {
@@ -1052,6 +1073,7 @@ impl Cut {
     /// Page the view so `t` is on screen.
     pub fn reveal(&mut self, t: f64, width: f32) {
         let span = self.span(width);
+        let t = self.pos(t);
         if t < self.t0 || t > self.t0 + span {
             self.t0 = t - span * 0.1;
             self.fit_view(width);
@@ -1973,6 +1995,36 @@ mod native_wave_tests {
 
 #[cfg(test)] mod spatial_tests {
     use super::*;
+    /// The lanes close up over removed material: a clip trimmed at its
+    /// start sits where the trim began, and every clip after a trimmed end
+    /// sits against it.
+    #[test]
+    fn the_timeline_closes_up_over_cuts() {
+        let mut cut = Cut::new(Path::new("test.mp4"), 10.);
+        cut.snap = Snap::Frame;
+        cut.split(4.);
+        cut.split(7.);
+        // The middle clip loses its first second, the first clip its last.
+        assert_eq!(cut.trim_clip(5., true), Some((4., 5.)));
+        assert_eq!(cut.trim_clip(3., false), Some((3., 4.)));
+        assert_eq!(cut.cuts(), [(3., 5.)]);
+        assert_eq!(cut.extent(), 8.);
+        // The middle clip starts where the first now ends; the last follows it.
+        assert_eq!((cut.pos(3.), cut.pos(5.), cut.pos(7.), cut.pos(10.)), (3., 3., 5., 8.));
+        assert_eq!(cut.pos(4.2), 3., "removed material is the seam");
+        assert_eq!((cut.source(2.), cut.source(3.), cut.source(4.), cut.source(8.)), (2., 5., 6., 10.));
+        // Trimmed at the very start and the very end: nothing before, nothing after.
+        cut.trim_clip(1., true);
+        cut.trim_clip(9., false);
+        assert_eq!((cut.pos(1.), cut.extent()), (0., 6.));
+        assert_eq!((cut.source(0.), cut.source(6.), cut.source(60.)), (1., 9., 9.));
+        // The view cannot scroll past what is kept.
+        cut.pps = 100.;
+        cut.t0 = 9.;
+        cut.fit_view(200.);
+        assert_eq!(cut.t0, 4.);
+    }
+
     #[test]
     fn pipeline_ranges_follow_split_trim_clear_and_undo() {
         let mut cut = Cut::new(Path::new("test.mp4"), 10.);
