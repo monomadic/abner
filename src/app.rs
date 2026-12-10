@@ -5106,6 +5106,14 @@ impl App {
     }
 
     fn activate(&mut self, action: Action) {
+        // Disabled Save Changes controls must be inert as well as dimmed.
+        // The timeline footer is built as an Action::Cut and does not pass
+        // through the generic disabled-action path used by some inspectors.
+        if matches!(action, Action::SaveChanges | Action::Cut(CutAction::SaveProject))
+            && self.control_dead(&action)
+        {
+            return;
+        }
         self.mouse_up();
         if let Action::Tool(t) = action && self.editor.is_some() && self.guard_leave(Leave::Tool(t)) { return; }
         if matches!(action, Action::Tool(mode) if mode != self.workspace_mode()) {
@@ -9185,8 +9193,8 @@ pub(crate) fn draw_cut_footer_button(items: &mut Vec<Item>, r: RectPx, label: &s
     }
     static JOIN: LazyLock<figleaf::Image> = LazyLock::new(|| crate::render::toolbar_icon_image(include_bytes!("../assets/frame-icons/footer-join.svg")));
     let destructive = label == "Delete";
-    let accent = if destructive { 0x854ae4 } else { 0xffffff };
-    let ink = hex_color(if destructive { accent } else { 0xf4f3ed });
+    let accent = if disabled { 0x66686b } else if destructive { 0x854ae4 } else { 0xffffff };
+    let ink = hex_color(if disabled { 0x85878a } else if destructive { accent } else { 0xf4f3ed });
     let opacity = if disabled { 0.48 } else { 1. };
     let bounds = figleaf::Rect::new(r.x, r.y, r.w, r.h);
     items.push(Item::Shape(Shape::rect(bounds).radius(9.)

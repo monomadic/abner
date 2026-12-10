@@ -87,6 +87,12 @@ kept crop spans produce one output per span and open those files in Sources.
 MKV metadata writes remain unavailable, and edits that the selected container
 writer cannot represent must be rendered through Export.
 
+## 2026-12-10 — Disable unavailable metadata saves
+
+The Timeline Save Changes control now uses a muted disabled treatment when the
+current edit cannot be represented in place, and its click action is inert in
+that state. This makes the MP4/MOV limitation clear for MKV sources.
+
 ## 2026-12-08 — Processors return long chunks in parts
 
 A processor that finishes more frames in one call than the host's batch bound allows was refused after it had rendered them: a hundred 1280×720 frames are 553 MB against the export's 512 MiB. `Session::drain` lets it return the first frames from the call and the rest on request. Exports, previews, the CLI and the processor probe ask after every input and every finish until each stage is dry. Each batch is still bounded, and existing processors are unchanged.
