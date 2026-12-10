@@ -287,6 +287,9 @@ impl Cache {
 
 struct Shared {
     animation: std::sync::OnceLock<(Arc<[u64]>, u64)>,
+    /// The reader's frame grid (period in seconds, frame count), once it has opened a
+    /// fixed-rate source: `seek` names its target as a frame of it.
+    grid: std::sync::OnceLock<(f64, u64)>,
     cache: Mutex<Cache>,
     /// Signalled when the position moves, a seek lands in the cache, or
     /// the player closes — anything that changes what the parked reader
@@ -358,6 +361,15 @@ fn us(s: f64) -> i64 {
     (s * 1e6).round() as i64
 }
 
+/// The frame of the reader's fixed-rate grid that shows media time `t`: the inverse of
+/// `fc::request`, which asks for frame `i` a quarter period past `i * frame_s`. A time on
+/// the grid, or a half-period step target, is the same frame as before; a time the
+/// container wrote off the grid (a Matroska keyframe's own timestamp, rounded to 1 ms or
+/// drifted from the header's rate) is the frame that holds it, not a neighbour.
+fn grid_index(t: f64, frame_s: f64) -> u64 {
+    (t.max(0.) / frame_s - 0.25).ceil().max(0.) as u64
+}
+
 impl Player {
     /// Spawn a reader decoding `path` to `w × h` RGBA (the display dims —
     /// rotation applied, so pass probe's display size) into a frame cache
@@ -394,6 +406,7 @@ impl Player {
         let frame_bytes = (w as usize) * (h as usize) * 4;
         let shared = Arc::new(Shared {
             animation: std::sync::OnceLock::new(),
+            grid: std::sync::OnceLock::new(),
             cache: Mutex::new(Cache {
                 seek_tolerance_us: SAME_FRAME_US,
                 frames: BTreeMap::new(),
@@ -451,8 +464,9 @@ impl Player {
         Some(Self { shared, w, h })
     }
 
-    /// Jump playback. `exact` lands on the first frame at or after the
-    /// target — served from the cache at once when that span is resident,
+    /// Jump playback. `exact` lands on the frame that holds the target
+    /// (`grid_index`: one that began up to a quarter period before it, else
+    /// the next) — served from the cache at once when that span is resident,
     /// else decoded forward from the preceding keyframe; otherwise the
     /// landing keyframe is delivered. The last shown frame stays on screen
     /// until the new position delivers.
@@ -464,8 +478,16 @@ impl Player {
     /// first keyframe at or AFTER the target (falling back to the one
     /// before when none follows). Exact seeks ignore the bias.
     pub fn seek_biased(&self, target_s: f64, exact: bool, forward: bool) {
-        let t = self.animation_frame_time(target_s, if !exact && forward { 1 } else { 0 })
+        let mut t = self.animation_frame_time(target_s, if !exact && forward { 1 } else { 0 })
             .unwrap_or_else(|| target_s.max(0.0));
+        // An exact target is a frame of the reader's grid. Left as the caller's time, one
+        // more than the tolerance before its frame (a keyframe time from the container)
+        // matched no cached frame and the seek never landed.
+        if exact && self.shared.animation.get().is_none()
+            && let Some(&(frame_s, frames)) = self.shared.grid.get()
+        {
+            t = grid_index(t, frame_s).min(frames - 1) as f64 * frame_s;
+        }
         let key = us(t);
         let mut c = self.shared.cache.lock().unwrap();
         c.position = key;
@@ -735,9 +757,12 @@ fn reader(shared: &Arc<Shared>, cfg: &ReaderCfg) -> Result<(), String> {
     };
     let (frame_s, nominal_frames) = fc::timing(&src).ok_or_else(|| "no video stream".to_string())?;
     let sync = fc::SyncTable::open(&cfg.path);
-    let frames = starts.as_ref().map_or(nominal_frames, |(starts, _)| starts.len() as u64);
+    let frames = starts.as_ref().map_or(nominal_frames, |(starts, _)| starts.len() as u64).max(1);
+    if starts.is_none() {
+        let _ = shared.grid.set((frame_s, frames));
+    }
     let to_index = |t: f64| {
-        starts.as_ref().map_or_else(|| (t.max(0.) / frame_s).round() as u64,
+        starts.as_ref().map_or_else(|| grid_index(t, frame_s),
             |(starts, _)| starts.partition_point(|&ms| (ms * 1000) < us(t).max(0) as u64) as u64)
             .min(frames - 1)
     };
@@ -790,6 +815,12 @@ fn reader(shared: &Arc<Shared>, cfg: &ReaderCfg) -> Result<(), String> {
                 if !cache.gap_refill && key_of(t_idx) > us(target) {
                     t_idx = t_idx.saturating_sub(1);
                 }
+                if cache.pending == Some(us(target)) {
+                    cache.pending = Some(key_of(t_idx));
+                }
+            } else if exact {
+                // A seek made before the grid was known still carries the caller's time.
+                let mut cache = shared.cache.lock().unwrap();
                 if cache.pending == Some(us(target)) {
                     cache.pending = Some(key_of(t_idx));
                 }
@@ -1160,6 +1191,33 @@ mod tests {
         false
     }
 
+    /// A target the container wrote a little before its frame (Matroska rounds to 1 ms, and
+    /// a header rate can drift from the real one) is still that frame. It used to match no
+    /// cached frame when the frame was a keyframe, and the seek never landed.
+    #[test]
+    fn exact_seek_just_before_a_keyframe_lands_on_it() {
+        assert_eq!(grid_index(2.0, 1.0 / 30.0), 60);
+        assert_eq!(grid_index(2.0 - 0.004, 1.0 / 30.0), 60);
+        assert_eq!(grid_index(2.0 + 0.004, 1.0 / 30.0), 60);
+        // The half-period targets of a frame step: forward of 60, back from 60.
+        assert_eq!(grid_index(60.5 / 30.0, 1.0 / 30.0), 61);
+        assert_eq!(grid_index(58.5 / 30.0, 1.0 / 30.0), 59);
+        let Some(clip) = test_clip("offgrid.mp4", 4) else {
+            return;
+        };
+        let frame = 320 * 180 * 4;
+        let p = Player::spawn(&clip, 320, 180, false, None, frame * 40).unwrap();
+        p.seek(0.5, true);
+        assert!(wait_buffered(&p, 1, Duration::from_secs(5)), "first seek did not land");
+        p.take_next().unwrap();
+        for target in [2.0 - 0.004, 3.0 - 0.012, 1.0 + 0.006] {
+            p.seek(target, true);
+            assert!(wait_buffered(&p, 1, Duration::from_secs(5)), "seek to {target} did not land");
+            let (pts, _) = p.take_next().unwrap();
+            assert!((pts - target.round()).abs() < 1e-4, "asked {target}, landed {pts}");
+        }
+    }
+
     #[test]
     fn pending_seek_uses_its_covered_run_even_with_a_later_cached_run() {
         let mut c = Cache {
@@ -1409,8 +1467,10 @@ mod tests {
             p.seek(target, true);
             let got = p.take_next();
             let (pts, _) = got.unwrap_or_else(|| panic!("{target}: not served from cache"));
+            // The frame that holds the target: one that began up to a quarter period
+            // before it (`grid_index`), else the next.
             assert!(
-                (target - 1e-3..=target + 1.0 / 30.0).contains(&pts),
+                (target - 0.25 / 30.0 - 1e-3..=target + 1.0 / 30.0).contains(&pts),
                 "{target}: landed {pts}"
             );
         }

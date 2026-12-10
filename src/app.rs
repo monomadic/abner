@@ -2733,8 +2733,13 @@ impl App {
     fn step(&mut self, dir: i32) {
         let d = 1.0 / self.fps;
         self.playing = false;
+        // Step from the frame on screen when the clock rests within a frame
+        // of it (a keyframe step leaves the clock on the key's own time).
+        let from = self.videos.get(self.active)
+            .filter(|v| v.delivered && !v.pending && self.queued_seek.is_none() && (v.shown_pts - self.t).abs() < d)
+            .map_or(self.t, |v| v.shown_pts);
         let target = self.videos.get(self.active).and_then(|v| v.player.animation_frame_time(self.t, dir))
-            .unwrap_or_else(|| if dir > 0 { self.t + 0.5 * d } else { (self.t - 1.5 * d).max(0.0) });
+            .unwrap_or_else(|| if dir > 0 { from + 0.5 * d } else { (from - 1.5 * d).max(0.0) });
         self.seek_all(target, true);
         self.step_seek = true;
     }
@@ -2816,6 +2821,8 @@ impl App {
             self.playing = false;
             self.seek_all(to, true);
             self.step_seek = true;
+            // The clock stays on the keyframe's own time (see `cut_key`).
+            self.adopt_seek = false;
         }
     }
 
@@ -6556,6 +6563,12 @@ impl App {
                 self.playing = false;
                 self.seek_all(to.min(end), true);
                 self.step_seek = true;
+                // The clock stays on the keyframe's own time, the timeline's
+                // number. The player names the frame that holds it on its
+                // fixed-rate grid, which a container's timestamps can sit most
+                // of a frame off; adopting that put the playhead just past the
+                // key, where the next ⌥← found the same key again.
+                self.adopt_seek = false;
                 return true;
             }
             Key::Escape => {
@@ -13804,6 +13817,38 @@ mod tests {
         assert!(tick_until(&mut app, Duration::from_secs(10), |a| a.cut.as_ref().is_some_and(|c| !c.scanning())));
         app.key(Key::KeyframeForward);
         assert_eq!(app.t, 3.0);
+    }
+
+    /// A container's keyframe times can sit off the player's frame grid (this
+    /// is a Matroska file whose real rate drifts from its header's). The step
+    /// shows the frame that holds the key and keeps the clock on the key's own
+    /// time, so the next ⌥← leaves it instead of finding the same key again.
+    #[test]
+    fn keyframe_steps_follow_keys_that_sit_off_the_frame_grid() {
+        let Some(clip) = test_clip() else { return };
+        let mut app = mk_app(&clip, 1);
+        assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.started));
+        app.key(Key::Space);
+        app.activate(Action::Tool(WorkspacePage::Timeline));
+        assert!(tick_until(&mut app, Duration::from_secs(10), |a| a.cut.as_ref().is_some_and(|c| !c.scanning())));
+        let landed = |a: &App| a.queued_seek.is_none() && !a.videos.iter().any(|v| v.seeking || v.pending);
+        assert!(tick_until(&mut app, Duration::from_secs(5), landed));
+        // Keys up to a third of a frame before their frames, as that file has them.
+        app.cut.as_mut().unwrap().keys = vec![0.0, 0.988, 1.9986, 2.991];
+        let shows = |a: &App, t: f64, frame: f64| landed(a) && a.t == t && (a.videos[0].shown_pts - frame).abs() < 1e-3;
+        for (key, want, frame) in [(Key::KeyframeForward, 0.988, 1.0), (Key::KeyframeForward, 1.9986, 2.0),
+            (Key::KeyframeForward, 2.991, 3.0), (Key::KeyframeBack, 1.9986, 2.0), (Key::KeyframeBack, 0.988, 1.0)] {
+            app.key(key);
+            assert!(tick_until(&mut app, Duration::from_secs(5), |a| shows(a, want, frame)),
+                "want {want} on frame {frame}: t = {}, shown {}", app.t, app.videos[0].shown_pts);
+        }
+        // A frame step leaves from the frame on screen, not from the key's time.
+        app.key(Key::Right);
+        assert!(tick_until(&mut app, Duration::from_secs(5), |a| landed(a) && (a.videos[0].shown_pts - 31.0 / 30.0).abs() < 1e-3),
+            "shown {}", app.videos[0].shown_pts);
+        app.key(Key::Left);
+        assert!(tick_until(&mut app, Duration::from_secs(5), |a| landed(a) && (a.videos[0].shown_pts - 1.0).abs() < 1e-3),
+            "shown {}", app.videos[0].shown_pts);
     }
 
     /// On the timeline the picture follows ⌥← / ⌥→, not only the playhead.

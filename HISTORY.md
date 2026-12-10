@@ -1,5 +1,30 @@
 # abner — history
 
+## 2026-12-10 — Keyframe steps land on keys that sit off the frame grid
+
+⌥← / ⌥→ on a 4K Matroska clip moved the playhead and left the picture alone, or
+stuck on one keyframe. The player names frames on a fixed-rate grid from the
+header's rate (`index * frame_s`); that file's real rate is 23.98 against a
+header 23.976, so its keyframe timestamps sit up to most of a frame off the grid
+(301 ms adrift by the end of 30 minutes). Two faults followed:
+
+- An exact seek whose target fell more than the 1 ms tolerance BEFORE its
+  keyframe's grid time matched no cached frame, ever: the reader decoded the right
+  frame, but `Cache::pending` still held the caller's time. `Player::seek` now
+  names its target as a grid frame (`grid_index`, the inverse of `fc::request`'s
+  quarter-period offset; the reader publishes the grid in `Shared::grid` and maps
+  times the same way), so a target is the frame that holds it: one that began up
+  to a quarter period before it, else the next.
+- The landed frame's grid time was adopted as the clock, just past the key's own
+  time, so the next ⌥← found the same key. A keyframe step no longer adopts: the
+  clock stays on the key's time, the timeline's number. The arrow frame step
+  leaves from the frame on screen when the clock rests within a frame of it.
+
+Not fixed: the grid itself. On such a file frame labels drift from the container's
+timestamps and about one real frame in 6000 is never shown by a frame step. The
+player needs per-frame timestamps (as animations already have in `starts`) for
+that.
+
 ## 2026-12-10 — No encode lamp in the footer
 
 The status line's STREAM COPY / PARTIAL RE-ENCODE / FULL RE-ENCODE chip beside

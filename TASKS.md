@@ -11,6 +11,14 @@ Effort estimates come from the 2026-09-04 comparison against switchblade.
 1. *(done 2026-09-04 — see HISTORY.md)*
 2. *(done 2026-09-04 — see HISTORY.md)*
 3. *(done 2026-09-16 — see HISTORY.md)*
+24. **The player's frame grid is the header's rate, not the file's.** `player.rs`
+    names frame `i` as `i * frame_s` and asks FilmCraft for it by that time. A file
+    whose real rate differs (a Matroska clip at 23.98 with a 23.976 header: 301 ms
+    adrift after 30 minutes) gets frame times that disagree with the container's,
+    a frame count that is short, and about one real frame in 6000 that a frame step
+    never shows. Keyframe steps were made to survive it (HISTORY 2026-12-10); the fix
+    is per-frame timestamps from the packet table, as animations already carry in
+    `starts`. Sync and frame precision are the product, so this is first.
 
 ## Next
 
