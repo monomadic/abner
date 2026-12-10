@@ -2438,6 +2438,63 @@ impl App {
             .map(|crop| (crate::media_io::MetadataEdit { range: (0., video.info.duration), crop: Some(crop) }, false))
     }
 
+    fn metadata_save_blocker(&self) -> Option<String> {
+        let video = self.videos.get(self.active)?;
+        let path = &video.info.path;
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("file");
+        if !["mp4", "mov", "m4v"].iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+            return Some(format!("In-place metadata Save Changes does not support .{ext} yet. Use Export to write this edit to a new file."));
+        }
+        if !matches!(video.info.codec.as_str(), "h264" | "hevc" | "vp9" | "av1" | "prores" | "dnxhd" | "mpeg-2" | "mjpeg") {
+            return Some("This video codec cannot be copied losslessly into the metadata-edited file. Use Export.".into());
+        }
+        if self.processors.modifies_video() {
+            return Some("Enabled processors change video pixels, so this edit needs Export rendering.".into());
+        }
+        if self.metadata_edit_for_active().is_some() { return None; }
+        if self.cut_mode && self.cut_video == self.active {
+            if let Some(cut) = &self.cut {
+                if cut.has_segment_pipelines() {
+                    return Some("Timeline pipeline edits need Export rendering.".into());
+                }
+                if cut.keeps().len() > 1 {
+                    return Some("This trim creates multiple clips. Export writes them as separate files.".into());
+                }
+                if cut.crops().iter().any(|c| c.end > 0. && c.start < video.info.duration
+                    && cut.crop_at((c.start.max(0.) + c.end.min(video.info.duration)) * 0.5) != cut.crop_at(video.info.duration * 0.5)) {
+                    return Some("This timeline uses more than one crop. Export the clips as separate files.".into());
+                }
+                if cut.crops().iter().any(|c| c.crop != crate::mask::Crop::full(video.info.width, video.info.height))
+                    && video.info.rotation.unwrap_or(0.).rem_euclid(360.) != 0. {
+                    return Some("A crop on rotated footage cannot be written as container metadata. Use Export.".into());
+                }
+                if cut.cuts().is_empty() && cut.crops().is_empty() {
+                    return Some("There are no trim or crop changes to save.".into());
+                }
+            }
+        } else if video.input_crop.is_none() {
+            return Some("There is no source crop to save.".into());
+        } else if video.info.rotation.unwrap_or(0.).rem_euclid(360.) != 0. {
+            return Some("A crop on rotated footage cannot be written as container metadata. Use Export.".into());
+        }
+        Some("This edit cannot be represented by the current container metadata writer. Use Export.".into())
+    }
+
+    fn draw_disabled_save_tooltip(&self, items: &mut Vec<Item>, control: &Control, below: bool) {
+        if !self.cursor_inside || !contains(control.r, self.cursor.0, self.cursor.1) { return; }
+        let Some(reason) = self.metadata_save_blocker() else { return; };
+        let right = control.r.x + control.r.w / 2. > self.vp.0 - 220.;
+        let x = if right { control.r.x + control.r.w - 8. } else { control.r.x + 8. };
+        items.push(Item::Text(TextItem {
+            tooltip: true,
+            align: if right { Align::Right } else { Align::Left },
+            valign: VAlign::Middle,
+            bg: Some(TextBg { radius: 5., pad_x: 8., pad_y: 5., ..TextBg::new(hex_color(0x26282b)) }),
+            max_width: Some((self.vp.0 - 32.).max(160.)),
+            ..TextItem::new(x, if below { control.r.y + control.r.h + 12. } else { control.r.y - 18. }, 10.5, hex_color(CUT_INK), reason)
+        }));
+    }
+
     fn save_metadata_changes(&mut self) {
         if self.source_copy.is_some() { return; }
         let Some((edit, timeline)) = self.metadata_edit_for_active() else {
@@ -5563,6 +5620,9 @@ impl App {
             ui_label(items, control.r.x + control.r.w / 2.0, control.r.y + control.r.h / 2.0,
                 11.0, color, &control.label, Align::Center, control.r.w - 8.0);
         }
+        if sources && let Some(control) = self.controls().into_iter().find(|c| matches!(c.action, Action::SaveChanges)) {
+            self.draw_disabled_save_tooltip(items, &control, true);
+        }
         if self.mask_mode {
             let context=self.editor.as_ref().map(|e|match &e.owner {crate::spatial::Owner::Source=>"Source",crate::spatial::Owner::Timeline{..}=>"Clip",crate::spatial::Owner::Plugin{..}=>"Input"}).unwrap_or("Source");
             let label = if let Some(c) = self.crop {
@@ -7856,6 +7916,9 @@ impl App {
             if control.r.y < vp.1 - CUT_STATUS_H {
                 self.draw_cut_control(items, control);
             }
+        }
+        if let Some(control) = controls.iter().find(|c| matches!(c.action, Action::Cut(CutAction::SaveProject))) {
+            self.draw_disabled_save_tooltip(items, control, false);
         }
         // Icon buttons carry no words, so the hovered one names itself.
         if let Some(c) = controls.iter().find(|c| matches!(c.action, Action::Cut(a) if !matches!(a, CutAction::Undo | CutAction::Export | CutAction::Split | CutAction::Join | CutAction::DeletePicked | CutAction::SaveProject))

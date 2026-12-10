@@ -90,8 +90,9 @@ writer cannot represent must be rendered through Export.
 ## 2026-12-10 — Disable unavailable metadata saves
 
 The Timeline Save Changes control now uses a muted disabled treatment when the
-current edit cannot be represented in place, and its click action is inert in
-that state. This makes the MP4/MOV limitation clear for MKV sources.
+current edit cannot be represented in place, shows a hover explanation, and its
+click action is inert in that state. This makes the MP4/MOV limitation clear
+for MKV sources.
 
 ## 2026-12-08 — Processors return long chunks in parts
 
