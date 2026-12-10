@@ -1,5 +1,11 @@
 # abner — history
 
+## 2026-12-10 — No encode lamp in the footer
+
+The status line's STREAM COPY / PARTIAL RE-ENCODE / FULL RE-ENCODE chip beside
+Fullscreen is gone: the rail's clip card carries that status now (and the timeline
+inspector's foot still does). `encode_status` is unchanged and still feeds both.
+
 ## 2026-12-10 — Chapters and cues stay on their frames; lossless exports reach the packet copy again
 
 On the closed-up lanes a chapter flag and a subtitle cue are placed with `Cut::pos`, the

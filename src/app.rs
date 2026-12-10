@@ -4375,11 +4375,6 @@ impl App {
             let after_header = items.len();
             if !self.export_page.open && !self.processors.open { self.build_status_line(&mut items, vp); }
             if self.ready() {
-                let chip = self.status_chip();
-                if chip.x + chip.w <= vp.0 - 16. - status_build_width() {
-                    let (text, lamp) = self.encode_status();
-                    draw_status_chip(&mut items, chip, lamp, text, hex_color(0xc8c8c8));
-                }
                 if self.footer_fullscreen().x + 116. <= vp.0 - 16.0 - status_build_width() {
                     status_build_label(&mut items, vp, vp.1 - STATUS_H / 2.0);
                 }
@@ -5390,14 +5385,8 @@ impl App {
         }
     }
 
-    /// Persistent encode requirement for the focused video's current edits.
-    fn status_chip(&self) -> RectPx {
-        let (text, _) = self.encode_status();
-        let w = 34.0 + text.chars().count() as f32 * (MONO_ADV * 10.0 + 0.5);
-        let previous = self.footer_fullscreen();
-        RectPx { x: previous.x + previous.w + FOOTER_GAP, w, ..previous }
-    }
-
+    /// The encode requirement of the focused video's current edits: the
+    /// rail's clip card and the timeline inspector show it.
     fn encode_status(&self) -> (&'static str, u32) {
         // Pixel processing takes precedence over temporal edits, even while
         // viewing another page. Bypassed processors do not affect the result.
@@ -6430,17 +6419,6 @@ impl ModeSelector {
             }
         }
     }
-}
-
-/// The footer's encode status chip: a white/9%
-/// pill on the panel, a 6px lamp 10px in and mono 10px text 22px in.
-fn draw_status_chip(items: &mut Vec<Item>, r: RectPx, lamp: u32, text: &str, color: [f32; 4]) {
-    let cy = r.y + r.h / 2.0;
-    items.push(Item::Rect(RectItem { radius: 4.0, ..RectItem::new(r, mix(0x050506, 0xffffff, 0.09)) }));
-    items.push(Item::Rect(RectItem { radius: 3.0,
-        ..RectItem::new(RectPx { x: r.x + 10.0, y: cy - 3.0, w: 6.0, h: 6.0 }, hex_color(lamp)) }));
-    items.push(Item::Text(TextItem { valign: VAlign::Middle, tracking: 0.5, max_width: Some(r.w - 34.0),
-        ..TextItem::new(r.x + 22.0, cy, 10.0, color, text) }));
 }
 
 struct CutSide {
@@ -13148,7 +13126,9 @@ mod tests {
         assert_eq!(app.encode_status().0, "FULL RE-ENCODE");
         app.export_page.lossless = true;
         let frame = app.tick(0.0, (1280.0, 800.0), 1.0);
-        assert!(frame.items.iter().any(|item| matches!(item, Item::Text(t) if t.text == "STREAM COPY")));
+        assert_eq!(app.encode_status().0, "STREAM COPY");
+        assert!(!frame.items.iter().any(|item| matches!(item, Item::Text(t) if t.text == "STREAM COPY")),
+            "the footer carries no status lamp: the rail's clip card shows it");
         assert!(!frame.items.iter().any(|item| matches!(item, Item::Text(t) if t.text == "READY")));
         app.export_page.open = false;
         for width in [720.0, 900.0, 1280.0] {
