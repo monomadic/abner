@@ -333,6 +333,11 @@ pub struct App {
     cut_tab: usize,
     /// Only discrete seeks/framesteps adopt a decoded timestamp; pointer seeks stay pinned.
     adopt_seek: bool,
+    /// The newest seek is a key's step (a frame, a keyframe): while presses
+    /// outrun the decoder, each seek that lands is shown on the way to the
+    /// newest target, as an edge drag's are. Without it a held key moves the
+    /// playhead and leaves the picture where it was until the key is let go.
+    step_seek: bool,
     /// Where a timeline scrub was pressed, while the pointer is still within
     /// `CUT_SCRUB_SLOP` of it (`NEG_INFINITY` once it has left). None = the
     /// next `cut_drag_to` is the press itself.
@@ -841,6 +846,7 @@ impl App {
             cut_drag: None,
             cut_tab: 1,
             adopt_seek: false,
+            step_seek: false,
             cut_scrub_press: None,
             cut_hover_at: None,
             cut_prefetch: None,
@@ -2615,6 +2621,7 @@ impl App {
     /// so a burst of targets costs one restart, not one per target.
     fn seek_all(&mut self, target: f64, exact: bool) {
         self.adopt_seek = true;
+        self.step_seek = false;
         self.t = target;
         if self.seek_in_flight() {
             self.queued_seek = Some((target, exact));
@@ -2731,6 +2738,7 @@ impl App {
         let target = self.videos.get(self.active).and_then(|v| v.player.animation_frame_time(self.t, dir))
             .unwrap_or_else(|| if dir > 0 { self.t + 0.5 * d } else { (self.t - 1.5 * d).max(0.0) });
         self.seek_all(target, true);
+        self.step_seek = true;
     }
 
     /// ⌥← / ⌥→: move to the focused clip's keyframe before / after the
@@ -2809,6 +2817,7 @@ impl App {
         } else {
             self.playing = false;
             self.seek_all(to, true);
+            self.step_seek = true;
         }
     }
 
@@ -4045,7 +4054,9 @@ impl App {
         // on the way, like a processor scrub, instead of waiting for the
         // pointer to rest: a right edge's seeks are cold (nothing decodes
         // ahead into removed material), so they queue behind one another.
-        let edge_drag = matches!(self.cut_drag, Some(CutDrag::Edge(_)));
+        // A key's steps are discrete too: held on footage whose seeks land
+        // slower than the key repeats, every landing would be superseded.
+        let edge_drag = matches!(self.cut_drag, Some(CutDrag::Edge(_))) || self.step_seek;
         let superseded_seek = self.queued_seek.is_some();
         let mut adopt = None;
         let shown: Vec<bool> = (0..self.videos.len()).map(|i| self.on_screen(i)).collect();
@@ -6567,6 +6578,7 @@ impl App {
                 let end = if self.wrap.is_finite() { (self.wrap - 0.05).max(0.0) } else { f64::MAX };
                 self.playing = false;
                 self.seek_all(to.min(end), true);
+                self.step_seek = true;
                 return true;
             }
             Key::Escape => {
@@ -13815,6 +13827,67 @@ mod tests {
         assert!(tick_until(&mut app, Duration::from_secs(10), |a| a.cut.as_ref().is_some_and(|c| !c.scanning())));
         app.key(Key::KeyframeForward);
         assert_eq!(app.t, 3.0);
+    }
+
+    /// On the timeline the picture follows ⌥← / ⌥→, not only the playhead.
+    #[test]
+    fn timeline_keyframe_steps_show_the_keyframe() {
+        let Some(clip) = test_clip() else { return };
+        let mut app = mk_app(&clip, 1);
+        assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.started));
+        app.key(Key::Space);
+        app.activate(Action::Tool(WorkspacePage::Timeline));
+        assert!(app.cut_mode && !app.playing);
+        assert!(tick_until(&mut app, Duration::from_secs(10), |a| a.cut.as_ref().is_some_and(|c| !c.scanning())));
+        let landed = |a: &App| a.queued_seek.is_none() && !a.videos.iter().any(|v| v.seeking || v.pending);
+        assert!(tick_until(&mut app, Duration::from_secs(5), landed));
+        let shows = |a: &App, t: f64| landed(a) && a.t == t && (a.videos[0].shown_pts - t).abs() < 1e-3;
+        for (key, want) in [(Key::KeyframeForward, 1.0), (Key::KeyframeForward, 2.0), (Key::KeyframeForward, 3.0),
+            (Key::KeyframeBack, 2.0), (Key::KeyframeBack, 1.0), (Key::KeyframeBack, 0.0)] {
+            app.key(key);
+            assert!(tick_until(&mut app, Duration::from_secs(5), |a| shows(a, want)),
+                "want {want}: t = {}, shown {}", app.t, app.videos[0].shown_pts);
+        }
+        // With the pointer resting on the lanes (the hover prefetch running).
+        let v = app.cut_lanes().video;
+        app.cursor_moved(v.x + v.w * 0.6, v.y - 10.0);
+        for _ in 0..40 { app.tick(0.01, (1280.0, 800.0), 2.0); std::thread::sleep(Duration::from_millis(10)); }
+        for (key, want) in [(Key::KeyframeForward, 1.0), (Key::KeyframeForward, 2.0), (Key::KeyframeBack, 1.0)] {
+            app.key(key);
+            assert!(tick_until(&mut app, Duration::from_secs(5), |a| shows(a, want)),
+                "hover, want {want}: t = {}, shown {}", app.t, app.videos[0].shown_pts);
+        }
+        // Held down: presses arrive faster than seeks land.
+        for _ in 0..2 { app.key(Key::KeyframeForward); app.tick(0.01, (1280.0, 800.0), 2.0); }
+        assert!(tick_until(&mut app, Duration::from_secs(5), |a| shows(a, 3.0)),
+            "burst: t = {}, shown {}", app.t, app.videos[0].shown_pts);
+    }
+
+    /// A held ⌥→ shows the keyframes it passes: a seek that lands while a
+    /// newer press waits is drawn, not dropped, so footage whose landings are
+    /// slower than the key repeat doesn't sit on one picture until release.
+    #[test]
+    fn superseded_key_steps_still_show_their_landings() {
+        let Some(clip) = test_clip() else { return };
+        let mut app = mk_app(&clip, 1);
+        assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.started));
+        app.key(Key::Space);
+        app.activate(Action::Tool(WorkspacePage::Timeline));
+        assert!(tick_until(&mut app, Duration::from_secs(10), |a| a.cut.as_ref().is_some_and(|c| !c.scanning())));
+        let landed = |a: &App| a.queued_seek.is_none() && !a.videos.iter().any(|v| v.seeking || v.pending);
+        assert!(tick_until(&mut app, Duration::from_secs(5), landed));
+        // Two presses with no frame drawn between: the second waits on the first.
+        app.key(Key::KeyframeForward);
+        app.key(Key::KeyframeForward);
+        assert_eq!(app.queued_seek, Some((2.0, true)));
+        assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.videos[0].shown_pts > 0.0));
+        assert!((app.videos[0].shown_pts - 1.0).abs() < 1e-3, "the first landing is shown, got {}", app.videos[0].shown_pts);
+        assert_eq!(app.t, 2.0, "the clock stays on the newest target");
+        assert!(tick_until(&mut app, Duration::from_secs(5), |a| landed(a) && (a.videos[0].shown_pts - 2.0).abs() < 1e-3));
+        assert_eq!(app.t, 2.0);
+        // A pointer seek still drops what it supersedes.
+        app.seek_all(3.0, true);
+        assert!(!app.step_seek);
     }
 
     /// The timeline's clip keys: B / E trim the clip under the playhead to

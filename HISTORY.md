@@ -1,5 +1,16 @@
 # abner — history
 
+## 2026-12-10 — A held keyframe step shows the keyframes it passes
+
+⌥← / ⌥→ (and the arrow frame step) held or pressed faster than a seek lands moved
+the playhead and left the picture where it was until the key was let go: each
+landing was dropped because a newer press was already queued (`superseded_seek`
+in `tick`), and on heavy footage every landing is superseded. A 4K HEVC clip
+showed 1 of 10 keyframes. A key's step now sets `App::step_seek`, and `tick`
+draws such a landing on the way to the newest target, as an edge drag's are; the
+clock stays on the newest target and only the last landing is adopted. Pointer
+seeks still drop what they supersede (`seek_all` clears the flag).
+
 ## 2026-12-10 — Lossless metadata Save Changes and copy exports
 
 Sources crop edits and single-range Timeline trims/crops can now be written into
