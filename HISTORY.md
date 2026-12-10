@@ -15,6 +15,10 @@ for an MP4/MOV destination with a trim or a crop to write; everything else is th
 checkpointed packet copy. Three tests predated that feature or the delete-then-seek and
 were brought up to date (an upright MP4's crop is metadata, a rotated one's needs rendering).
 
+The status lamp follows the same rule: a saved crop that `metadata_edit_for_active` can
+write reads STREAM COPY, as `source_copy_blocker` already allowed, instead of FULL
+RE-ENCODE. A crop still being drawn (the marquee) reads FULL RE-ENCODE until it is applied.
+
 ## 2026-12-10 — The timeline closes up over cuts
 
 A trim or a delete used to leave a dashed ghost where the material had been, with the

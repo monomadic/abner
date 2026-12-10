@@ -5404,7 +5404,9 @@ impl App {
         if self.crop.is_some() || self.processors.modifies_video()
             || self.export_page.crop.is_some() || self.export_page.prores
             || (self.export_page.open && !self.export_page.lossless)
-            || (self.ready() && !self.crop_schedule().is_empty()) {
+            // A saved crop the container can carry as metadata encodes nothing:
+            // the same exemption `source_copy_blocker` makes.
+            || (self.ready() && !self.crop_schedule().is_empty() && self.metadata_edit_for_active().is_none()) {
             return ("FULL RE-ENCODE", 0xf08566);
         }
         if let Some(cut) = self.cut.as_ref().filter(|_| self.active == self.cut_video) {
@@ -10981,7 +10983,9 @@ mod tests {
         app.finish_editor(false);assert!(app.videos[0].input_crop.is_none());
         app.begin_editor(true,None);app.crop=Some(crop);app.finish_editor(true);
         assert_eq!(app.videos[0].input_crop,Some(crop));assert!(app.videos[1].input_crop.is_none());
-        assert_eq!(app.encode_status().0,"FULL RE-ENCODE");
+        // An upright MP4 carries the crop as metadata; a rotated one renders.
+        assert_eq!(app.encode_status().0,"STREAM COPY");
+        app.videos[0].info.rotation=Some(90.);assert_eq!(app.encode_status().0,"FULL RE-ENCODE");app.videos[0].info.rotation=None;
         app.set_cut_mode(true);assert_eq!(app.cut.as_ref().unwrap().crop_at(0.),Some(crop));
         app.activate(Action::Tool(WorkspacePage::Sources));app.begin_editor(true,None);app.crop=Some(Crop::full(320,180));app.finish_editor(true);
         assert!(app.videos[0].input_crop.is_none());assert_eq!(app.cut.as_ref().unwrap().crop_at(0.),Some(crop));
@@ -13129,10 +13133,11 @@ mod tests {
         app.active = 1;
         assert_eq!(app.encode_status().0, "STREAM COPY", "another source has no timeline edits");
         app.videos[1].input_crop = Some(Crop { x: 0., y: 0., w: 160., h: 90. });
-        assert_eq!(app.encode_status().0, "FULL RE-ENCODE", "saved source crop survives leaving its editor");
-        assert!(app.source_copy_blocker(1).is_none(), "an upright MP4's crop is container metadata");
+        assert_eq!(app.encode_status().0, "STREAM COPY", "an upright MP4's saved crop is container metadata");
+        assert!(app.source_copy_blocker(1).is_none());
         app.videos[1].info.rotation = Some(90.);
-        assert!(app.source_copy_blocker(1).is_some(), "a rotated picture's crop needs rendering");
+        assert_eq!(app.encode_status().0, "FULL RE-ENCODE", "a rotated picture's saved crop survives leaving its editor and needs rendering");
+        assert!(app.source_copy_blocker(1).is_some());
         app.videos[1].info.rotation = None;
         app.videos[1].input_crop = None;
         app.export_page.prores = true;
