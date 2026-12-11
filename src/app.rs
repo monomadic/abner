@@ -3750,7 +3750,11 @@ impl App {
         self.drag = None;
         self.scrubbing = false;
         self.crop_drag = None;
-        self.cut_drag = None;
+        // The lanes held open what the edge drag removed; close it up now,
+        // tweened, so the clips are seen moving to where they end up.
+        if matches!(self.cut_drag.take(), Some(CutDrag::Edge(_))) && let Some(cut) = &mut self.cut {
+            cut.settle_layout();
+        }
     }
 
     /// Leaving mask mode drops the marquee and the frames it was holding
@@ -4265,6 +4269,7 @@ impl App {
         self.detail_slide = if self.detail_slide < target { (self.detail_slide + step).min(target) } else { (self.detail_slide - step).max(target) };
         if self.source_scroll > 0. { self.source_scroll = self.source_rail().scroll; }
         self.tick_cut_hot(dt);
+        if let Some(cut) = &mut self.cut { cut.advance_settle(dt as f64); }
 
         // ---- draw list ----
         let light = self.show_ui && self.header_theme == crate::config::HeaderTheme::Light;
@@ -4512,6 +4517,7 @@ impl App {
             || !self.started
             || self.cut_thumb.play.is_some()
             || self.cut_hot_animating()
+            || self.cut.as_ref().is_some_and(|c| c.settling())
             || self.rail_sliding();
         FrameDesc {
             badge_pointer: (self.cursor_inside && !self.dropdown_open() && !self.processors.modal_open()
@@ -7125,7 +7131,7 @@ impl App {
                 return true;
             }
             if let Some(edge) = self.cut_edge_at(x, y) {
-                if let Some(cut) = &mut self.cut { cut.begin_trim(); }
+                if let Some(cut) = &mut self.cut { cut.begin_trim(); cut.hold_layout(); }
                 self.playing = false;
                 self.cut_drag = Some(CutDrag::Edge(edge));
                 self.cut_edge_grab = (x, edge);
@@ -13111,8 +13117,15 @@ mod tests {
         assert!((app.videos[0].shown_pts - app.t).abs() < 1e-3);
         // The clip's start: the first kept frame, at the edge itself.
         drag(&mut app, 0.0, dur * 0.2);
+        // Until the release, what the drag removed is open space: the clip's
+        // start is under the pointer, not snapped to the lanes' start.
+        assert!(app.cut_clip_at(lane.x + 2.0, y).is_none(), "the gap stays open while the edge is held");
         app.mouse_released();
+        app.tick(0.016, vp, 1.0);
+        assert!(app.cut.as_ref().unwrap().settling(), "released, the gap closes over a tween");
+        assert!(app.cut_clip_at(lane.x + 2.0, y).is_none(), "not in one jump");
         settle(&mut app);
+        assert!(!app.cut.as_ref().unwrap().settling());
         let start = app.cut.as_ref().unwrap().keeps()[0].0;
         assert!(start > 0.0 && (app.t - start).abs() < 1e-3);
         assert!((app.videos[0].shown_pts - start).abs() < 1e-3);

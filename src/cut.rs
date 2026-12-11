@@ -26,6 +26,8 @@ pub const WAVE_HZ: f64 = 20.0;
 const WAVE_RATE: usize = 4000;
 /// Two times closer than this are the same boundary.
 const EPS: f64 = 1e-3;
+/// How long the gaps an edge drag opened take to close after the release.
+pub const SETTLE_S: f64 = 0.25;
 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +215,14 @@ pub struct Cut {
     pub status: String,
     edit: Edit,
     undo: Vec<Edit>,
+    /// The removed ranges as they stood when an edge was grabbed. While it
+    /// is set, the lanes close up only over material that was ALREADY gone
+    /// then: what the drag removes stays open as empty space until the
+    /// gesture ends (`hold_layout` / `settle_layout`).
+    held: Option<Vec<(f64, f64)>>,
+    /// After the release: how far (0..1, `SETTLE_S`) the gaps the drag
+    /// opened have closed, and the cuts it settles (another edit ends it).
+    settle: Option<(f64, Vec<(f64, f64)>)>,
     scan: Option<Receiver<Result<Scan, String>>>,
     cue_rx: Option<Receiver<Vec<Cue>>>,
     wave_rx: Option<Receiver<Vec<u8>>>,
@@ -252,6 +262,8 @@ impl Cut {
             status: String::new(),
             edit: Edit::default(),
             undo: Vec::new(),
+            held: None,
+            settle: None,
             scan: None,
             cue_rx: None,
             wave_rx: None,
@@ -998,23 +1010,92 @@ impl Cut {
         (at < b).then_some((a, b))
     }
 
+    /// Grabbing an edge: from now until `settle_layout`, the lanes keep
+    /// open whatever the drag removes, so nothing jumps under the pointer.
+    pub fn hold_layout(&mut self) {
+        self.held = Some(self.edit.cuts.clone());
+        self.settle = None;
+    }
+
+    /// The gesture ended: the gaps it opened close over `SETTLE_S`
+    /// (`advance_settle`), showing which clips move where.
+    pub fn settle_layout(&mut self) {
+        if self.held.is_some() { self.settle = Some((0.0, self.edit.cuts.clone())); }
+    }
+
+    /// Step the closing gaps by `dt` seconds; true while they are moving.
+    pub fn advance_settle(&mut self, dt: f64) -> bool {
+        let Some((p, cuts)) = &mut self.settle else { return false };
+        *p += dt / SETTLE_S;
+        if *p >= 1.0 || *cuts != self.edit.cuts {
+            self.settle = None;
+            self.held = None;
+            return false;
+        }
+        true
+    }
+
+    /// The gaps are closing (the window needs frames until they have).
+    pub fn settling(&self) -> bool {
+        self.settle.is_some()
+    }
+
+    /// The removed ranges the axis closes up over, each with how far it is
+    /// closed (1 = takes no width). `None` = every cut, fully closed.
+    fn layout(&self) -> Option<Vec<(f64, f64, f64)>> {
+        let held = self.held.as_ref()?;
+        let closing = match &self.settle {
+            Some((_, cuts)) if *cuts != self.edit.cuts => return None,
+            Some((p, _)) => { let t = p.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+            None => 0.0,
+        };
+        let mut out = Vec::new();
+        for &(a, b) in &self.edit.cuts {
+            // What of this cut was already gone at the grab stays closed;
+            // the rest is the drag's, open (or closing).
+            let mut at = a;
+            let mut old: Vec<(f64, f64)> = held.iter().map(|h| (h.0.max(a), h.1.min(b))).filter(|h| h.1 - h.0 > 1e-9).collect();
+            old.sort_by(|x, y| x.0.total_cmp(&y.0));
+            for (ha, hb) in old {
+                if ha - at > 1e-9 { out.push((at, ha, closing)); }
+                out.push((ha, hb, 1.0));
+                at = hb;
+            }
+            if b - at > 1e-9 { out.push((at, b, closing)); }
+        }
+        out.retain(|r| r.2 > 1e-9);
+        Some(out)
+    }
+
     /// Source time to timeline time. The lanes close up over removed
     /// material: a cut takes no width, so every kept clip sits against the
-    /// one before it and a time inside a cut is the seam it left.
+    /// one before it and a time inside a cut is the seam it left. While an
+    /// edge is held, what the drag removed is still open (`layout`).
     pub fn pos(&self, t: f64) -> f64 {
-        t - self.edit.cuts.iter().map(|c| (t.min(c.1) - c.0).max(0.0)).sum::<f64>()
+        match self.layout() {
+            None => t - self.edit.cuts.iter().map(|c| (t.min(c.1) - c.0).max(0.0)).sum::<f64>(),
+            Some(l) => t - l.iter().map(|c| (t.min(c.1) - c.0).max(0.0) * c.2).sum::<f64>(),
+        }
     }
 
     /// Timeline time back to source time. A seam is the start of the clip
     /// after it; past the last kept frame is that clip's end.
     pub fn source(&self, u: f64) -> f64 {
+        let ranges = self.layout().unwrap_or_else(|| self.edit.cuts.iter().map(|c| (c.0, c.1, 1.0)).collect());
         let (mut at, mut left, mut last) = (0.0, u.max(0.0), 0.0);
-        for c in &self.edit.cuts {
-            let keep = (c.0 - at).max(0.0);
+        for &(a, b, closed) in &ranges {
+            let keep = (a - at).max(0.0);
             if left < keep - EPS { return at + left; }
-            if keep > EPS { last = c.0; }
+            if keep > EPS { last = a; }
             left = (left - keep).max(0.0);
-            at = c.1;
+            // A range still partly open takes its share of width.
+            let open = (b - a) * (1.0 - closed);
+            if open > EPS {
+                if left < open { return a + left / (1.0 - closed); }
+                left -= open;
+                last = b;
+            }
+            at = b;
         }
         if self.duration - at > EPS { (at + left).min(self.duration) } else { last }
     }
@@ -2062,6 +2143,46 @@ mod native_wave_tests {
         cut.t0 = 9.;
         cut.fit_view(200.);
         assert_eq!(cut.t0, 4.);
+    }
+
+    /// An edge drag leaves what it removes as open space until the release,
+    /// then the gap closes over SETTLE_S; material already gone at the grab
+    /// stays closed throughout, and regained material opens at once.
+    #[test]
+    fn an_edge_drag_holds_its_gap_open_until_the_release() {
+        let mut cut = Cut::new(Path::new("test.mp4"), 10.);
+        cut.snap = Snap::Frame;
+        cut.split(4.);
+        cut.split(7.);
+        assert_eq!(cut.trim_clip(3., false), Some((3., 4.)));
+        // Grab the middle clip's start (4) and trim it to 5.
+        cut.begin_trim();
+        cut.hold_layout();
+        assert_eq!(cut.move_edge(4., 5.), 5.);
+        assert_eq!(cut.cuts(), [(3., 5.)]);
+        // The old cut (3..4) is still closed; the drag's second (4..5) is open.
+        assert_eq!((cut.pos(4.), cut.pos(5.), cut.pos(10.)), (3., 4., 9.));
+        assert_eq!((cut.source(3.5), cut.source(4.)), (4.5, 5.));
+        assert!(!cut.settling(), "nothing moves while the edge is held");
+        // Released: half-way it is half closed (smoothstep), then gone.
+        cut.settle_layout();
+        assert!(cut.advance_settle(SETTLE_S / 2.));
+        assert!((cut.pos(5.) - 3.5).abs() < 1e-9);
+        assert!((cut.source(cut.pos(4.5)) - 4.5).abs() < 1e-9, "a partly open range inverts");
+        assert!(!cut.advance_settle(SETTLE_S));
+        assert_eq!((cut.pos(5.), cut.pos(10.)), (3., 8.));
+        // Dragging back out regains material: it opens at once.
+        cut.begin_trim();
+        cut.hold_layout();
+        assert_eq!(cut.move_edge(5., 4.5), 4.5);
+        assert_eq!((cut.pos(4.5), cut.pos(5.)), (3., 3.5));
+        // Another edit mid-settle ends the tween: the axis is the edit's.
+        cut.settle_layout();
+        assert!(cut.advance_settle(0.01));
+        cut.split(8.);
+        cut.trim_clip(9., true);
+        assert!(!cut.advance_settle(0.01));
+        assert_eq!(cut.pos(4.5), 3.);
     }
 
     #[test]

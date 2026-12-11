@@ -1,5 +1,19 @@
 # abner — history
 
+## 2026-12-11 — Timeline edge drags close up on release, tweened
+
+Since the lanes close up over removed material (2026-12-10), an edge drag
+re-laid the timeline on every pointer move: a clip trimmed at its start stayed
+pinned to the seam while the pointer walked away, and the clips after a trimmed
+end slid under the pointer mid-gesture. Now the grab freezes the layout
+(`Cut::hold_layout`): material already gone stays closed, material the drag
+removes stays OPEN as empty space (the edge follows the pointer), and material it
+regains opens at once. On mouse-up (`settle_layout`) the gaps the drag opened
+close over `SETTLE_S` (250 ms, smoothstep), so the clips after it are seen moving
+to where they land. `pos`/`source` take a weighted layout (each removed range
+with how far it is closed), so drawing and hit testing follow the tween with no
+second path. Any other edit to the cuts ends the tween at once.
+
 ## 2026-12-10 — Keyframe steps land on keys that sit off the frame grid
 
 ⌥← / ⌥→ on a 4K Matroska clip moved the playhead and left the picture alone, or

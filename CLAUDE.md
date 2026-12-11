@@ -308,6 +308,9 @@ from one to the other, keeping its number.
   trimmed end sits against it. Never write `(t - t0) * pps` for a source time. An edge is
   dragged by distance from the grab (`cut_edge_grab`), since the time under the pointer
   moves as the lanes close; at a seam the pointer's side picks the edge (`cut_edge_at`).
+  The close-up waits for the release (2026-12-11): the grab holds the layout
+  (`Cut::hold_layout`), so what the drag removes is open space until mouse-up, then
+  `settle_layout` closes it over `SETTLE_S`, tweened (`advance_settle` in `tick`).
   Removed material comes back by dragging that edge out, or undo: there is no ghost to click. Keyframe snap is the default and the whole point: in
   snaps back, out snaps forward, every kept range starts on a keyframe, and the export
   is a native Filmcraft packet copy; frame snap (`K`) re-encodes and the
