@@ -142,7 +142,9 @@ from one to the other, keeping its number.
   `animate`; the hit rect never scales). `App::RecentRow`
   owns the tiles, the atlas-cell bookkeeping and hit testing; the renderer's `thumbs`
   atlas (binding 8, mode 14) holds the frames. See HISTORY 2026-09-30 and 2026-10-20.
-- `src/app/mod.rs` — master clock, modes, input, UI overlay. **Zoom** is photo-style: one
+- `src/app/mod.rs` — master clock, modes, input, UI overlay (page code beside it, each an
+  `impl App` block: `timeline.rs` cut mode, `mask_page.rs`, `crop_page.rs`, `detect.rs`
+  autodetect; `tests.rs` the tests; code two of them call stays in `mod.rs`). **Zoom** is photo-style: one
   shared `(zoom, center)` where `center` is the content point (0..1) held mid-view —
   the default fit leaves a 24-point margin at the nearest canvas edge. New clips
   and workspace changes reset the view to fit. Every video applies the shared

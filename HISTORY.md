@@ -1,5 +1,31 @@
 # abner — history
 
+## 2026-12-13 — R19. Mask, Crop and autodetect code in their own files
+
+Three commits, one file each, every function moved byte for byte into an
+`impl App` block with `use super::*;`:
+- `src/app/mask_page.rs`: 26 functions (painting, strokes, the brush, mask undo
+  and redo, save, import and export, the inspector, the leave prompt) and `Leave`.
+- `src/app/crop_page.rs`: 14 functions (the marquee, `aspect_buttons`,
+  `build_crop_labels`, `export_crop`) and `CropGrab`.
+- `src/app/detect.rs`: 24 functions (the autodetect setup and review,
+  `detect_watermark`, `poll_watermark`, the `detection_*` helpers),
+  `Detection` and `DetectionReview` with its `impl`.
+
+The task's rule that a function used by two of the files stays in `mod.rs` was
+applied with a call graph of the candidates: `ensure_mask`, `record_mask`,
+`inplace_mask`, `full_crop`, `active_marquee`, `draw_aspect_buttons`,
+`build_crop_layer`, `build_marquee`, `detection_panel_rect`,
+`refresh_detection_review` and `autodetect_setup` stay. Left as not these pages
+(leave when unsure): `begin_editor`, the shared editor's entry; `applied_crop` and
+`crop_schedule`, the input crop playback applies; `open_processor_mask`, the
+Process page's; `set_logo_aspect`, the launch logo. The only edits are
+`pub(super)` on what `mod.rs` and `tests.rs` reach, and a `mod` line and an import
+per file. `mod.rs` is now 6,654 lines (from 7,642). No behaviour change: `--mask` and `--crop`
+captures of each commit's build match the R18 build's. The autodetect page cannot
+be reached from the command line without a processor that takes a mask (the
+default build has none), so it rests on the existing autodetect tests.
+
 ## 2026-12-13 — R18. The timeline UI in `src/app/timeline.rs`
 
 The cut-mode `impl App` block (2,187 lines, doc comment included) moved to

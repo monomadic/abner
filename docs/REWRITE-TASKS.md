@@ -531,20 +531,7 @@ uses `self.cut_drag` with no visibility changes.
 
 ### R19. Move the Mask, Crop and autodetect code
 
-**Needs:** R16. Three commits, one file each:
-
-- `src/app/mask_page.rs`: painting, strokes, the brush, mask undo and redo,
-  mask save, mask import and export, the in-place editor and its leave prompt
-  (`guard_leave`, `answer_leave`, `Leave`).
-- `src/app/crop_page.rs`: the marquee, `CropGrab`, `aspect_buttons`,
-  `build_crop_labels`, the crop export.
-- `src/app/detect.rs`: the autodetect setup and review (`Detection`,
-  `DetectionReview`, `detect_watermark`, `poll_watermark`, the `detection_*`
-  helpers).
-
-Find candidates by name: `grep -n "    fn .*\(mask\|stroke\|brush\)" src/app/mod.rs`
-and the same for `crop\|aspect\|marquee` and `detect`. A function used by two of
-these files stays in `mod.rs`. Do not split a function in two to make it fit.
+*(done 2026-12-13, see HISTORY.md)*
 
 ### R20. Move the launch window, the rail and the shell
 
