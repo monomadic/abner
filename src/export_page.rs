@@ -749,7 +749,7 @@ impl Page {
     }
     /// A job on this page (shown or queued, whatever its state) writes `path`.
     fn exported(&self, path: &std::path::Path) -> bool {
-        std::iter::once(&*self).chain(self.history.iter()).any(|p| p.record.as_deref() == Some(path))
+        std::iter::once(self).chain(self.history.iter()).any(|p| p.record.as_deref() == Some(path))
     }
     pub fn set_source_status(&mut self, status: crate::processor_gui::ClipStatus) {
         self.source_status = status;
