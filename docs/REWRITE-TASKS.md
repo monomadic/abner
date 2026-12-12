@@ -101,8 +101,8 @@ Structural cleanup is not the goal by itself. A known correctness bug comes
 before restructuring, and the larger structures (hit list, scenarios, crates,
 one text system) have to show a benefit before they spread. Work in this order:
 
-1. **Finish the job work and say what it delivered.** R4, R5, R6, R7, R53, R8,
-   R60.
+1. **Finish the job work and say what it delivered.** R4, R5, R6, R7, R53, R8.
+   Then R60, an owner decision: bring its design, do not implement it.
    R8's HISTORY entry states what `Job` and `Stream` actually changed (one way
    to deliver a result and wake the loop) and what they did not (see R53).
 2. **The frame grid: TASKS.md item 24.** R49, then R54. This is a correctness
@@ -294,9 +294,11 @@ renames over a source that readers may have open, but on the supported local
 filesystems open readers keep the old inode, and `Cmd::RefreshSource` reopens
 afterwards. No case found needs a scheduler, so no task is written for one.
 
-**Owner decision (2026-12-12):** user-requested work is cancelled when its clip
-or its window closes, like the GOP repair and the Export page already are. R60
-does it.
+**Owner decision (2026-12-12), revised the same day:** the first answer was to
+cancel user work when its clip or window closes. Weighing the risks (a stray ⌘W or
+Backspace discarding a long render) led to a better structure instead: the
+process owns long-running jobs, windows only submit them, and only quitting stops
+them. R60 is now that design, for the owner to approve.
 
 ### R8. Wake the loop from jobs and stop keeping it hot for them
 
@@ -324,80 +326,79 @@ job runs, and wakes when it finishes.
 
 **Done when:** jobs wake the loop, the decisions are listed, checks pass.
 
-### R60. Cancel user work when its clip or window closes
+### R60. One job service for the process — **Owner decision**
 
-**Needs:** R8, R53. **This task changes behaviour**, by the owner's decision
-under R53: work the user started stops when the clip it belongs to or the
-window it runs in closes. Today the timeline's GOP repair (`Cut::cancel`) and
-the Export page's job (`Page::drop`) already stop; this brings the rest into line.
+**Needs:** R8, R53. **Owner decision:** do not implement until the owner has
+approved the design below. The implementation is a product change and belongs in
+TASKS.md as numbered items once approved; this task is the design.
 
-The workers, from R53's table, and what each needs:
+**Problem (R53).** Each window owns its long-running work: `App` holds
+`crop_export` and `source_copy`, `Cut` holds its export and GOP repair, each
+window's Export page has its own queue. Dropping the owner means different things
+per worker (some cancel, most run on detached), and ⌘W / Backspace close a clip
+with no confirmation.
 
-| Worker | Owner | Today | Needs |
-| --- | --- | --- | --- |
-| `Cut::start_export` | `Cut` | `export_with_checkpoint` gets `&Default::default()` | pass the Job's `cancel.flag()`, which `Cut`'s drop raises with the `Job` |
-| `App::export_crop` | the active clip, and `App` | `mask::export_prores` → `media_io::export` takes no flag | a cancel parameter down to the encode loop |
-| `copy_source`, pipelines (`Export::render_segments`) | the active clip, and `App` | passes `Default` | pass the Job's flag |
-| `copy_source`, input crop (`Operation::Crop`) | the active clip, and `App` | `run_native` ignores `cancel` for `Crop` | as `export_crop` |
-| `copy_source`, timeline render / plain copy | the active clip, and `App` | `render_timeline_to`, `copy_source_file` take no flag | a cancel parameter (the copy: check between chunks) |
-| `export_timeline_metadata_clips` | the timeline clip, and `App` | `export_metadata_copy` uses `AtomicBool::new(false)` | a cancel parameter, checked between spans too |
-| `save_metadata_changes` | the edited clip, and `App` | `save_metadata_edit_in_place` uses `AtomicBool::new(false)` | a cancel parameter; must stop BEFORE the final rename, never after it |
-| `save_mask_to` | the clip, and `App` | no flag; milliseconds | check the flag before each rename only |
+**Design.**
 
-Steps:
+1. **Ownership.** A `Jobs` service owned by `Desktop` (`lib.rs`, which already
+   holds every `Runner` and the shared processor `registry`). Windows submit a
+   `Recipe` (`encode_recovery`: source, destination, operation, already
+   serialisable and free of window state) and get back a job id. Closing a clip
+   or a window never touches a submitted job.
+2. **One queue.** One job runs at a time across all windows, in submission order,
+   as the Export page's queue does now per window. The preview releases its
+   processor sessions before a job starts (`release_sessions`), as today.
+3. **Persistence is unchanged in kind.** The recipe is saved before work starts
+   (`Record::save`), so a crash or power loss is covered, not only a quit. Quitting
+   with jobs queued or running asks first: quit and offer them next launch, or wait.
+   Recovery on launch moves from each `Runner` (`recover_encodes`) to `Desktop`, so
+   it is offered once, not per window.
+4. **Resume means restart**, except the Matroska remux step that already
+   continues from its checkpoint. Continuing a half-done encode (writing it in
+   segments joined at keyframes) is a separate feature; name it in TASKS.md, do not
+   fold it in here.
+5. **Results go back to whoever asked, if still there.** A job that opens its
+   output as a source (`OpenExportAsSource`, "take as source") or that changed the
+   source in place (the metadata save's `RefreshSource`) sends that command to the
+   window that submitted it if it is still open, keyed by the window, not by
+   position. If it is gone, the result stays in the job list.
+6. **The UI.** First: the shared queue shown on every window's Export page, and
+   a Window-menu entry listing jobs with progress. A dedicated Jobs window later
+   only if the queue view is too cramped; it costs another `Runner` and GPU surface.
+7. **What stays inline.** The mask save (milliseconds, and its pixels live with
+   the clip) and Copy Frame as PNG stay window-owned `Job`s. So do the background
+   reads (scans, thumbnails, waveform, frame info): those should stop with their
+   owner, and R53's question 1 lists the change that lets them (`fc::deadlined`
+   taking the caller's `Cancel`).
 
-1. A job that belongs to a clip remembers which (its path, as `KeyIndex`
-   does). `close_active`, `add_videos` and `duplicate_source`, wherever they drop
-   the `Cut` or remove a clip, drop the `App` jobs that name a clip no longer
-   loaded. Dropping the `Job` raises its flag (R1). Window close drops `App`,
-   which drops them all.
-2. Thread the flag as the table says. Where a function already takes `cancel:
-   &AtomicBool`, pass `job_cancel.flag()`; where it needs an `Arc` (Filmcraft's
-   `with_cancel`), stop and report, as R5 and R7 did.
-3. A cancelled export behaves as the Export page's does today: the working file
-   and its recovery record stay (`NativeJob::run` keeps the record when
-   `cancel` is raised), and no partial file appears at the destination. Say in
-   HISTORY that a cancelled export can therefore be offered for recovery at the
-   next launch, if that is what happens.
-4. Status: when the window closes nothing is shown. When only the clip closes,
-   the slot's existing failure text is shown with the error the worker returns
-   (for example "Export failed: Encoding cancelled"); do not add new strings
-   unless a test shows the existing ones read wrongly.
-5. Tests: for each row, start the work on a generated clip, drop the owner,
-   and assert that the worker ends early (it returns before the clip's full
-   encode would) and that the destination does not exist. The metadata save
-   test asserts the source is byte-identical afterwards.
+**Which workers move** (R53's table): the timeline's export and GOP repair
+(`Cut::start_export`, `start_encode`), the crop export (`App::export_crop`), every
+`source_copy` path (`export_timeline_metadata_clips`, the three in `copy_source`,
+`save_metadata_changes`), and the Export page's queue itself. R53's
+inconsistency resolves toward "runs to the end": nothing a window owns is
+user-requested long work any more.
 
-**Risks found before starting (2026-12-12).** Cancelling is cooperative (the
-worker returns at its next check), so nothing is torn mid-write, and no source
-file is ever at risk: exports and the metadata save stage to a working file
-and publish by rename at the end. What can go wrong:
+**Risks to keep in the implementation** (found while weighing the first answer):
 
-- **Losing a result to a stray key.** ⌘W closes the focused clip and Backspace
-  closes the active clip outside the timeline and mask modes, with no
-  confirmation (`close_active`). Today a crop export or a source render
-  survives that; after R60 one keystroke discards it. This is the main cost.
-- **The mask save.** It takes milliseconds, so cancelling it saves nothing, but
-  if the user presses `S` and closes at once, the PNG is not written and the
-  mask, which lived with the clip, is gone.
-- **The plain source copy writes in place.** `copy_sibling` copies straight to
-  its final `…-copy` name and removes it only on an I/O error. A cancel check
-  between chunks must remove that file too, or a truncated copy is left under a
-  normal-looking name.
-- **Never check the flag inside publishing.** `publish_by_rename` claims the
-  destination name with an empty file before renaming. A cancel between those
-  two steps would leave an empty file at the destination. The metadata save's
-  final `rename` over the source must likewise never be interrupted.
-- **Leftovers.** A cancelled export keeps its working file and recovery record
-  by design, so deliberately closed work may be offered back at the next launch
-  and takes disk space until then.
+- `copy_sibling` copies straight to its final `…-copy` name and removes it only
+  on an I/O error. If the queue ever cancels it (quit choosing "cancel", a
+  Stop button), the partial file must be removed too.
+- Never check a cancel flag inside publishing: `publish_by_rename` claims the
+  destination with an empty file before renaming, and the metadata save's final
+  `rename` replaces the source.
+- A cancelled or interrupted export keeps its working file and recovery record by
+  design; the job list is where the user discards them.
+- The metadata save rewrites a file other windows may have open. On the
+  supported local filesystems open readers keep the old inode; every window
+  showing that path should get the refresh, not only the submitter.
 
-Open question for the owner before starting: guard ⌘W / Backspace / window
-close with a confirmation while user work is running (as the in-place mask
-editor does with `guard_leave`), and exempt the mask save?
+**To bring the owner:** this section, plus answers to: one job at a time, or
+one per kind (a packet copy beside an encode)? Is "quit asks first" right when
+the only job is queued, not running? Should a window's own Export page show
+other windows' jobs, or only its own with a link to the full list?
 
-**Done when:** every row stops on owner drop, the tests pass, and R53's table
-in this file is updated to say so.
+**Done when:** the owner has approved or amended the design and the approved
+parts are numbered items in TASKS.md.
 
 ---
 
