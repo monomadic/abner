@@ -180,37 +180,7 @@ The fields, as of `e88e059`:
 
 ### R5. Add a streaming job and convert `frame_rx` and `wave_rx`
 
-**Needs:** R4.
-
-1. Add to `job.rs`:
-
-   ```rust
-   pub(crate) struct Stream<T> { rx: Receiver<T>, cancel: Cancel }
-   impl<T: Send + 'static> Stream<T> {
-       /// `f` gets a sender; each `send` also calls `wake`. `send` returns false
-       /// once the receiving side is gone, so the worker can stop.
-       pub(crate) fn spawn(wake: &Notify, f: impl FnOnce(&Cancel, &dyn Fn(T) -> bool) + Send + 'static) -> Stream<T>;
-       /// Everything that has arrived, and whether the worker has ended.
-       pub(crate) fn drain(&mut self, each: impl FnMut(T)) -> bool;
-   }
-   impl<T> Drop for Stream<T> { /* raises cancel */ }
-   ```
-
-   Test it: messages arrive in order; `drain` returns `true` only after the
-   worker ends; drop raises the flag.
-2. Convert `frame_rx` and `wave_rx`. The batch handling inside the loops
-   (sorting `frame_info`, appending `wave`) moves into the `each` closure
-   unchanged.
-3. `frame_cancel` and `cancel` exist to stop these two readers. Now that each
-   `Stream` carries a `Cancel`, pass `stream_cancel.flag()` where the reader
-   takes `&AtomicBool`, and remove `frame_cancel` if nothing else reads it.
-   Check with `grep -n "frame_cancel\|\.cancel\b" src/cut.rs`. If `cancel` is
-   still read by the export or encode job, leave `cancel` in place.
-4. `start_frame_reader` restarts the reader. Confirm the old reader is still
-   cancelled on restart (replacing the `Stream` drops the old one, which raises
-   its flag).
-
-**Done when:** both fields are `Option<Stream<…>>` and checks pass.
+*(done 2026-12-12, see HISTORY.md)*
 
 ### R6. Convert the thumbnail workers
 

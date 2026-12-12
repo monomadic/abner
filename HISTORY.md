@@ -1,5 +1,33 @@
 # abner — history
 
+## 2026-12-12 — R5. `job::Stream`; the timeline's frame and wave readers use it
+
+`job.rs` gains `Stream<T>`: `spawn(wake, f)` hands the worker a `send` that
+returns false once the receiver is gone and calls `wake` after each message it
+delivers; `drain(each)` takes what has arrived and says whether the worker has
+ended; dropping it raises its `Cancel`. Like `Job`, it wakes once more when the
+worker returns or panics, after its sender is dropped, so the end is seen (an
+addition to the task's sketch). Four tests: order, ended only after return, one
+wake per send plus the end, drop raises the flag and fails later sends.
+
+`Cut::frame_rx` and `Cut::wave_rx` are `Option<Stream<…>>`. In `Cut::poll` the
+batch handling (sorting `frame_info`, appending `wave`) moved into `drain`'s
+closure unchanged. `frame_cancel` is gone: the frame reader polls its stream's
+flag (`cancel.flag()`), and `start_frame_reader` drops the old `Stream` before
+starting the next, which raises the old reader's flag as the explicit store did.
+
+Differences from the task file: `read_frames` and `read_wave` took a `Sender`;
+they now take `send: &dyn Fn(Vec<_>) -> bool`, and the five test calls that
+passed a channel wrap it as `&|b| tx.send(b).is_ok()`. `read_wave` still reads
+`Cut::cancel`, not its stream's flag: it hands the flag to Filmcraft's
+`with_cancel`, which wants an `&Arc<AtomicBool>` that `Cancel::flag()` cannot give.
+`Cut::cancel` stays anyway for the encode job, and is raised in `Drop` as before.
+
+Pre-existing, not touched: `app::tests::processor_drag_shows_landings_and_settles_without_release`
+fails when run on its own ("resident target bypasses the obsolete seek
+immediately", `app.rs` line 12919), every time on `main` as well. It passes in
+the full suite.
+
 ## 2026-12-12 — R4. `Cut`'s one-shot receivers are `Job`s
 
 `scan`, `cue_rx`, `encode` and `export` in `Cut` are `Option<Job<…>>`, spawned

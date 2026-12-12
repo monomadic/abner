@@ -17,8 +17,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use crate::job::{Job, take};
+#[cfg(test)]
+use std::sync::mpsc::channel;
+use crate::job::{Job, Stream, take};
 use crate::player::Notify;
 use serde::{Deserialize, Serialize};
 
@@ -153,8 +154,8 @@ fn parse_frame(line: &str) -> Option<FrameInfo> {
 }
 
 /// Decode and stream native metadata in small batches, checking cancellation between packets.
-fn read_frames(path: &Path, cancel: &AtomicBool, tx: std::sync::mpsc::Sender<Vec<FrameInfo>>) {
-    if let Err(e) = crate::media_io::inspect(path, cancel, |batch| tx.send(batch).is_ok()) {
+fn read_frames(path: &Path, cancel: &AtomicBool, send: &dyn Fn(Vec<FrameInfo>) -> bool) {
+    if let Err(e) = crate::media_io::inspect(path, cancel, send) {
         log::warn!("frame inspection: {e}");
     }
 }
@@ -193,8 +194,7 @@ pub struct Cut {
     pub gops: Vec<Gop>,
     pub frames: Vec<f64>,
     pub frame_info: Vec<FrameInfo>,
-    frame_rx: Option<Receiver<Vec<FrameInfo>>>,
-    frame_cancel: Arc<AtomicBool>,
+    frame_rx: Option<Stream<Vec<FrameInfo>>>,
     frame_zoom_limit: f64,
     encode: Option<Job<Result<PathBuf, String>>>,
     pub reload: Option<PathBuf>,
@@ -227,7 +227,7 @@ pub struct Cut {
     settle: Option<(f64, Vec<(f64, f64)>)>,
     scan: Option<Job<Result<Scan, String>>>,
     cue_rx: Option<Job<Vec<Cue>>>,
-    wave_rx: Option<Receiver<Vec<u8>>>,
+    wave_rx: Option<Stream<Vec<u8>>>,
     export: Option<Job<Result<Vec<PathBuf>, String>>>,
     pub exported: Vec<PathBuf>,
     /// Cancels Filmcraft waveform decoding when the mode is dropped.
@@ -239,7 +239,6 @@ pub struct Cut {
 impl Drop for Cut {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
-        self.frame_cancel.store(true, Ordering::Relaxed);
     }
 }
 
@@ -251,7 +250,7 @@ impl Cut {
             duration,
             keys: Vec::new(),
             gops: Vec::new(),
-            frame_info: Vec::new(), frame_rx: None, frame_cancel: Arc::new(AtomicBool::new(false)),
+            frame_info: Vec::new(), frame_rx: None,
             frames: Vec::new(), frame_zoom_limit: 600.0, encode: None, reload: None,
             chapters: Vec::new(),
             chapters_edited: false,
@@ -292,13 +291,11 @@ impl Cut {
         cut.cue_rx = Some(Job::spawn(&cut.wake, move |_cancel| {
             read_cues(&p)
         }));
-        let (tx, rx) = channel();
         let p = path.to_path_buf();
         let cancel = cut.cancel.clone();
-        std::thread::spawn(move || {
-            read_wave(&p, &cancel, &tx);
-        });
-        cut.wave_rx = Some(rx);
+        cut.wave_rx = Some(Stream::spawn(&cut.wake, move |_stream_cancel, send| {
+            read_wave(&p, &cancel, send);
+        }));
         cut.start_frame_reader();
         cut
     }
@@ -367,12 +364,11 @@ impl Cut {
     }
 
     fn start_frame_reader(&mut self) {
-        self.frame_cancel.store(true, Ordering::Relaxed);
-        self.frame_cancel = Arc::new(AtomicBool::new(false));
+        // Dropping the old reader's `Stream` raises its flag.
+        self.frame_rx = None;
         self.frame_info.clear();
-        let (tx, rx) = channel(); self.frame_rx = Some(rx);
-        let path = self.path.clone(); let cancel = self.frame_cancel.clone();
-        std::thread::spawn(move || read_frames(&path, &cancel, tx));
+        let path = self.path.clone();
+        self.frame_rx = Some(Stream::spawn(&self.wake, move |cancel, send| read_frames(&path, cancel.flag(), send)));
     }
 
     pub fn scanning(&self) -> bool {
@@ -405,19 +401,14 @@ impl Cut {
             Some(None) => self.status = "Keyframe scan failed: worker stopped".into(),
             None => {}
         }
-        if let Some(rx) = &self.frame_rx {
-            loop {
-                match rx.try_recv() {
-                    Ok(mut batch) => {
+        if let Some(stream) = &mut self.frame_rx {
+            let ended = stream.drain(|mut batch| {
                         batch.sort_by(|a,b| a.pts.total_cmp(&b.pts));
                         let reordered = self.frame_info.last().zip(batch.first()).is_some_and(|(a,b)| a.pts > b.pts);
                         self.frame_info.append(&mut batch);
                         if reordered { self.frame_info.sort_by(|a,b| a.pts.total_cmp(&b.pts)); }
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => { self.frame_rx = None; break; }
-                }
-            }
+            });
+            if ended { self.frame_rx = None; }
         }
         if let Some(Some(cues)) = take(&mut self.cue_rx) {
             self.cues = cues;
@@ -425,14 +416,9 @@ impl Cut {
         // The waveform arrives in batches, so it fills in left to right while
         // a long file's audio is still being decoded. The lane says "reading"
         // only until the worker ends.
-        if let Some(rx) = &self.wave_rx {
-            loop {
-                match rx.try_recv() {
-                    Ok(mut batch) => self.wave.append(&mut batch),
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => { self.wave_rx = None; break; }
-                }
-            }
+        if let Some(stream) = &mut self.wave_rx {
+            let ended = stream.drain(|mut batch| self.wave.append(&mut batch));
+            if ended { self.wave_rx = None; }
         }
         match take(&mut self.encode) {
             Some(Some(Ok(path))) => {
@@ -1475,7 +1461,7 @@ fn parse_srt(text: &str) -> Vec<Cue> {
 
 /// Filmcraft's first audio stream on the presentation clock, mixed to mono at 4 kHz.
 /// Bounded requests retain streaming memory use; cancellation is checked between packets/blocks.
-fn read_wave(path: &Path, cancel: &Arc<AtomicBool>, tx: &std::sync::mpsc::Sender<Vec<u8>>) {
+fn read_wave(path: &Path, cancel: &Arc<AtomicBool>, send: &dyn Fn(Vec<u8>) -> bool) {
     if cancel.load(Ordering::Relaxed) {
         return;
     }
@@ -1529,13 +1515,13 @@ fn read_wave(path: &Path, cancel: &Arc<AtomicBool>, tx: &std::sync::mpsc::Sender
                     count = 0;
                 }
             }
-            if peaks.len() >= WAVE_HZ as usize * 10 && tx.send(std::mem::take(&mut peaks)).is_err()
+            if peaks.len() >= WAVE_HZ as usize * 10 && !send(std::mem::take(&mut peaks))
             {
                 return;
             }
         }
         if !cancel.load(Ordering::Relaxed) && !peaks.is_empty() {
-            let _ = tx.send(peaks);
+            send(peaks);
         }
     });
 }
@@ -1656,7 +1642,8 @@ mod tests {
             "testsrc2=size=160x90:rate=1:duration=8", "-c:v", "libx264", "-g", "4", "-bf", "2",
             "-sc_threshold", "0"]).arg(&path).status().unwrap().success());
         let (tx, rx) = channel();
-        read_frames(&path, &AtomicBool::new(false), tx);
+        read_frames(&path, &AtomicBool::new(false), &|b| tx.send(b).is_ok());
+        drop(tx);
         let frames: Vec<_> = rx.into_iter().flatten().collect();
         assert_eq!(frames.len(), 8);
         assert!(frames.windows(2).all(|p| p[0].pts < p[1].pts));
@@ -1666,7 +1653,7 @@ mod tests {
         assert!(parse_frame("best_effort_timestamp_time=N/A|pict_type=B").is_none());
         let cancel = AtomicBool::new(true);
         let (tx, _rx) = channel();
-        read_frames(&path, &cancel, tx);
+        read_frames(&path, &cancel, &|b| tx.send(b).is_ok());
     }
 
     use super::*;
@@ -1955,7 +1942,7 @@ mod tests {
         let mut cut = Cut::new(&clip, 6.0, std::sync::Arc::new(|| {}));
         cut.set_keys(found.keys);
         let (tx, rx) = channel();
-        read_wave(&clip, &Arc::new(AtomicBool::new(false)), &tx);
+        read_wave(&clip, &Arc::new(AtomicBool::new(false)), &|b| tx.send(b).is_ok());
         drop(tx);
         let wave: Vec<u8> = rx.iter().flatten().collect();
         assert!((wave.len() as f64 - 6.0 * WAVE_HZ).abs() <= 4.0, "{} peaks", wave.len());
@@ -2058,8 +2045,8 @@ mod native_wave_tests {
         let a=mux.add_track(TrackConfig::new(SampleEntry::pcm(PcmConfig{bits:16,float:false,big_endian:false,signed:true,channels:2,sample_rate:4000.}),4000)).unwrap();
         let mut data=Vec::new();for (left,right,count) in [(8192i16,8192i16,200),(16384,16384,200),(32767,-32767,200),(1000,1000,100)]{for _ in 0..count{data.extend_from_slice(&left.to_le_bytes());data.extend_from_slice(&right.to_le_bytes());}}
         mux.write_sample(a,WriteSample{data:&data,duration:700,composition_offset:0,is_sync:true}).unwrap();mux.finish().unwrap();
-        let(tx,rx)=channel();read_wave(&path,&Arc::new(AtomicBool::new(false)),&tx);drop(tx);let peaks:Vec<_>=rx.iter().flatten().collect();assert_eq!(peaks,vec![64,128,0]);
-        let(tx,rx)=channel();read_wave(Path::new("missing"),&Arc::new(AtomicBool::new(true)),&tx);drop(tx);assert!(rx.iter().next().is_none());std::fs::remove_file(path).unwrap();
+        let(tx,rx)=channel();read_wave(&path,&Arc::new(AtomicBool::new(false)),&|b|tx.send(b).is_ok());drop(tx);let peaks:Vec<_>=rx.iter().flatten().collect();assert_eq!(peaks,vec![64,128,0]);
+        let(tx,rx)=channel();read_wave(Path::new("missing"),&Arc::new(AtomicBool::new(true)),&|b|tx.send(b).is_ok());drop(tx);assert!(rx.iter().next().is_none());std::fs::remove_file(path).unwrap();
     }
 }
 

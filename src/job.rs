@@ -4,6 +4,7 @@
 //! calls the wake function. `poll` (or `take`, for an `Option<Job<T>>` slot)
 //! reads the result without blocking. Dropping a `Job` raises its `Cancel`
 //! flag; a worker that never reads the flag still runs to the end.
+//! `Stream` is the same for a worker that sends many messages.
 //! See docs/REWRITE-NOTES.md §5.
 
 use std::sync::{
@@ -97,6 +98,53 @@ impl<T> Job<T> {
 }
 
 impl<T> Drop for Job<T> {
+    fn drop(&mut self) {
+        self.cancel.raise();
+    }
+}
+
+/// A worker that sends many messages, then ends.
+pub(crate) struct Stream<T> {
+    rx: Receiver<T>,
+    cancel: Cancel,
+}
+
+impl<T: Send + 'static> Stream<T> {
+    /// `f` gets a sender; each `send` also calls `wake`. `send` returns false
+    /// once the receiving side is gone, so the worker can stop. When `f`
+    /// returns (or unwinds), `wake` is called once more so the end is seen.
+    pub(crate) fn spawn(wake: &Notify, f: impl FnOnce(&Cancel, &dyn Fn(T) -> bool) + Send + 'static) -> Stream<T> {
+        let (tx, rx) = channel();
+        let cancel = Cancel::default();
+        let worker = cancel.clone();
+        let done = Done { tx: Some(tx), wake: wake.clone() };
+        std::thread::spawn(move || {
+            let send = |value: T| {
+                let sent = done.tx.as_ref().is_some_and(|tx| tx.send(value).is_ok());
+                if sent { (done.wake)(); }
+                sent
+            };
+            f(&worker, &send);
+            // `done` drops here (or during an unwind): sender gone, then one wake.
+        });
+        Stream { rx, cancel }
+    }
+}
+
+impl<T> Stream<T> {
+    /// Everything that has arrived, and whether the worker has ended.
+    pub(crate) fn drain(&mut self, mut each: impl FnMut(T)) -> bool {
+        loop {
+            match self.rx.try_recv() {
+                Ok(v) => each(v),
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => return true,
+            }
+        }
+    }
+}
+
+impl<T> Drop for Stream<T> {
     fn drop(&mut self) {
         self.cancel.raise();
     }
@@ -209,6 +257,77 @@ mod tests {
         let mut slot: Option<Job<u32>> = Some(Job::spawn(&no_wake(), |_| panic!("worker failed on purpose")));
         settle_slot(&mut slot, None);
         assert!(slot.is_none());
+    }
+
+    /// Drain until the stream ends, or fail after two seconds.
+    fn drain_all<T>(stream: &mut Stream<T>) -> Vec<T> {
+        let end = Instant::now() + Duration::from_secs(2);
+        let mut got = Vec::new();
+        while !stream.drain(|v| got.push(v)) {
+            assert!(Instant::now() < end, "stream still running after 2 s");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        got
+    }
+
+    #[test]
+    fn a_stream_delivers_in_order() {
+        let mut stream = Stream::spawn(&no_wake(), |_, send| {
+            for i in 0..100 { assert!(send(i)); }
+        });
+        assert_eq!(drain_all(&mut stream), (0..100).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_stream_has_ended_only_once_the_worker_returns() {
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let (sent_tx, sent_rx) = mpsc::channel::<()>();
+        let mut stream = Stream::spawn(&no_wake(), move |_, send| {
+            send(1);
+            sent_tx.send(()).unwrap();
+            go_rx.recv().unwrap();
+            send(2);
+        });
+        sent_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let mut got = Vec::new();
+        assert!(!stream.drain(|v| got.push(v)));
+        assert_eq!(got, [1]);
+        go_tx.send(()).unwrap();
+        assert_eq!(drain_all(&mut stream), [2]);
+    }
+
+    #[test]
+    fn each_send_and_the_end_wake() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let c = count.clone();
+        let wake: Notify = Arc::new(move || { c.fetch_add(1, Ordering::SeqCst); });
+        let mut stream = Stream::spawn(&wake, |_, send| { send(1); send(2); });
+        drain_all(&mut stream);
+        // The end wake follows the sender's drop, which `drain` may see first.
+        let end = Instant::now() + Duration::from_secs(2);
+        while count.load(Ordering::SeqCst) < 3 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(count.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn dropping_a_stream_raises_its_flag_and_fails_sends() {
+        let (flag_tx, flag_rx) = mpsc::channel::<Cancel>();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let (out_tx, out_rx) = mpsc::channel::<(bool, bool)>();
+        let stream = Stream::spawn(&no_wake(), move |cancel, send| {
+            flag_tx.send(cancel.clone()).unwrap();
+            go_rx.recv().unwrap();
+            out_tx.send((cancel.raised(), send(1))).unwrap();
+        });
+        let flag = flag_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(!flag.raised());
+        drop(stream);
+        assert!(flag.raised());
+        go_tx.send(()).unwrap();
+        assert_eq!(out_rx.recv_timeout(Duration::from_secs(2)).unwrap(), (true, false));
     }
 
     fn settle_slot<T: PartialEq + std::fmt::Debug>(slot: &mut Option<Job<T>>, want: Option<T>) {
