@@ -239,12 +239,15 @@ impl Panel {
         });
         let custom = preset.is_some_and(|p| self.user_presets.contains_key(&p.id));
         let [field, buttons @ ..] = rects;
-        items.push(Item::Shape(ui_shape(field, hex_color(0x0a0a0a))));
-        for y in [field.y, field.y + field.h - 1.0] {
-            items.push(Item::Shape(ui_shape(
-                RectPx { y, h: 1.0, ..field },
-                hex_color(0x303234),
-            )));
+        let inspector = self.picker.is_none();
+        if inspector {
+            items.push(Item::Shape(ui_shape(field, hex_color(0x0a0a0a)).radius(5.)
+                .stroke(1., hex_color(0xffffff), figleaf::StrokeAlign::Inside)));
+        } else {
+            items.push(Item::Shape(ui_shape(field, hex_color(0x0a0a0a))));
+            for y in [field.y, field.y + field.h - 1.] {
+                items.push(Item::Shape(ui_shape(RectPx { y, h: 1., ..field }, hex_color(0x303234))));
+            }
         }
         if self.preset_name.is_some() {
             items.push(Item::Text(TextItem {
@@ -262,10 +265,15 @@ impl Panel {
             }));
             set_caret(items, &self.text_cursor);
         } else {
-            let label = self.dropdown_trigger(items, field, DropdownTarget::Preset);
-            interface_center(items, label, name, 10.0, 0xc8c8c8);
+            let label = if inspector {
+                items.push(Item::FrameIcon { x: field.x + field.w - 14., y: field.y + 9.5, index: 32 });
+                RectPx { w: field.w - 14., ..field }
+            } else { self.dropdown_trigger(items, field, DropdownTarget::Preset) };
+            interface_center(items, label, name, if inspector { 11. } else { 10. }, if inspector { 0xffffff } else { 0xc8c8c8 });
         }
-        for (button, index) in buttons.into_iter().zip(PRESET_ICONS) {
+        let icons = if inspector { [0, 0, 30, 31] } else { PRESET_ICONS };
+        for (button, index) in buttons.into_iter().zip(icons) {
+            if button.w == 0. { continue; }
             items.push(Item::FrameIcon { x: button.x, y: button.y, index });
         }
         if !custom {
@@ -527,7 +535,7 @@ impl Panel {
         let selected = self.selected;
         if let Some(p) = &mut self.picker { p.description = Some((selected, width, height)); }
     }
-    fn picker_description(&self) -> Option<&str> {
+    pub(super) fn picker_description(&self) -> Option<&str> {
         let d = self.descriptors.get(self.selected)?;
         match d.id.as_str() {
             "bytedance.seedvr2-research" => Some(
@@ -610,7 +618,7 @@ impl Panel {
             return self.picker_layout(vp).fields;
         }
         let preset = self.preset_panel(vp);
-        let y = preset.y + preset.h + 24.;
+        let y = preset.y + preset.h + 47.;
         RectPx {
             x: self.side_rect(vp).x,
             y,
@@ -1297,7 +1305,7 @@ fn text_center(items: &mut Vec<Item>, r: RectPx, label: &str, size: f32, color: 
         )
     }));
 }
-const MONO_FONT: usize = 3;
+pub(super) const MONO_FONT: usize = 3;
 /// The dialog's description: wrapped, and measured by the renderer in the
 /// same face, size and line height it is drawn in.
 pub(crate) const DESCRIPTION_FONT: usize = INTERFACE_FONT;
@@ -1315,7 +1323,7 @@ pub(super) fn ui_shape(r: RectPx, fill: [f32; 4]) -> figleaf::Shape {
     figleaf::Shape::rect(figleaf_rect(r)).fill(fill)
 }
 
-fn label(value: impl Into<String>, r: RectPx, size: f32, color: [f32; 4], font: usize) -> Text {
+pub(super) fn label(value: impl Into<String>, r: RectPx, size: f32, color: [f32; 4], font: usize) -> Text {
     Text::new(value, figleaf_rect(r))
         .font(font)
         .size(size, (size + 4.0).min(r.h.max(1.0)))
@@ -1351,7 +1359,6 @@ pub(super) fn field_title(
     row: RectPx,
     value: &str,
     ink: [f32; 4],
-    in_picker: bool,
 ) {
     let r = RectPx {
         w: row.w - 48.0,
@@ -1362,7 +1369,7 @@ pub(super) fn field_title(
         label(
             value,
             r,
-            if in_picker { 10.0 } else { 11.0 },
+            10.0,
             ink,
             MONO_FONT,
         )
@@ -1375,7 +1382,6 @@ pub(super) fn field_label(
     r: RectPx,
     value: &str,
     ink: [f32; 4],
-    in_picker: bool,
 ) {
     items.push(Item::Label(
         label(
@@ -1383,7 +1389,7 @@ pub(super) fn field_label(
             r,
             10.0,
             ink,
-            if in_picker { MONO_FONT } else { INTERFACE_FONT },
+            MONO_FONT,
         )
         .align(Place::Center, Place::Center),
     ));

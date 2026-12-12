@@ -132,7 +132,7 @@ fn decode_logo() -> Logo {
 pub(crate) const PROCESSOR_GLYPH: usize = 17;
 
 // Original Figma card-instance exports, including their intrinsic view boxes.
-const FRAME_ICON_SVGS: [&[u8]; 30] = [
+const FRAME_ICON_SVGS: [&[u8]; 33] = [
     include_bytes!("../assets/frame-icons/key.svg"), include_bytes!("../assets/frame-icons/i.svg"),
     include_bytes!("../assets/frame-icons/p.svg"), include_bytes!("../assets/frame-icons/b.svg"),
     include_bytes!("../assets/spatial-icons/mask.svg"), include_bytes!("../assets/spatial-icons/crop.svg"),
@@ -162,6 +162,9 @@ const FRAME_ICON_SVGS: [&[u8]; 30] = [
     include_bytes!("../assets/process-icons/picker-star-fill.svg"),
     include_bytes!("../assets/process-icons/picker-checked-idle.svg"),
     include_bytes!("../assets/process-icons/picker-favorite.svg"),
+    include_bytes!("../assets/process-icons/inspector-save.svg"),
+    include_bytes!("../assets/process-icons/inspector-delete.svg"),
+    include_bytes!("../assets/process-icons/inspector-arrow.svg"),
 ];
 /// The Process page's render snapshots: `RENDER_THUMBS` atlas cells after the
 /// frame icons, so the recent row and the timeline strip never share them.

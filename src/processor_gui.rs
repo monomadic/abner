@@ -13,7 +13,7 @@ use crate::canvas::{ BarPosition, CanvasVideo, Canvas, ButtonBar, PreviewButton,
 use abner_processor_api::{VideoFrame, FramePixels, PixelFormat};
 use crate::{
     app::{
-        ACCENT, CUT_HEADER_BLUE, CUT_STATUS_H, HEADER_H,
+        ACCENT, CUT_STATUS_H, HEADER_H,
         INSPECTOR_PATH, Icon, Key, RAIL_GRIP_H,
         RAIL_INSPECTOR_H, SECTION_HEAD_H, SOURCE_INK, SOURCE_RING,
         SOURCE_SUBTLE, WORKSPACE_DIM,
@@ -188,8 +188,8 @@ const LENGTHS: [(&str, &str, u32, u32); 4] = [
     ("5s", "5 seconds", 0, 5),
 ];
 /// Processor identity above the presets. Taller windows also show its description.
-const INFO_H: f32 = 90.0;
-const INFO_DESCRIPTION_H: f32 = 56.0;
+const INFO_H: f32 = 76.0;
+const INFO_DESCRIPTION_H: f32 = 75.0;
 /// The default processor icon's index among the renderer's bundled SVGs.
 const PROCESSOR_ICON: usize = 12;
 const RENDER_ROW: f32 = 44.0;
@@ -2847,8 +2847,13 @@ impl Panel {
             let preset = self.preset_panel(vp);
             preset.y + preset.h + 100.
         } else { HEADER_H };
+        let preferred = if self.added.iter().any(|v| *v) && self.visible_renders().next().is_none() {
+            SECTION_HEAD_H
+        } else {
+            (vp.1 * 0.25).max(110.)
+        };
         let height = ((bottom - top - RAIL_GRIP_H).max(0.) * self.detail_fold.fraction()).min(
-            (vp.1 * 0.25).max(110.) * self.detail_fold.fraction());
+            preferred * self.detail_fold.fraction());
         let pane = RectPx { x: side.x + RAIL_PAD_X, y: bottom - height,
             w: (side.w - 2. * RAIL_PAD_X).max(0.), h: height };
         let grip = RectPx { x: side.x, w: side.w, y: pane.y - RAIL_GRIP_H, h: RAIL_GRIP_H };
@@ -3075,7 +3080,7 @@ impl Panel {
 
     fn preset_panel(&self, vp: (f32, f32)) -> RectPx {
         let info = self.info(vp);
-        RectPx { x: info.x + 16., y: info.y + info.h + 20., w: info.w - 32., h: 60. }
+        RectPx { x: info.x + 20., y: info.y + info.h + 20., w: info.w - 40., h: 37. }
     }
     /// The renders pane's rows, under its heading strip.
     fn renders_list(&self, viewport: PageViewport) -> RectPx {
@@ -3109,10 +3114,6 @@ impl Panel {
         let width = (attachment.w - 3. * gap - 50. - 40.).min(PreviewTransport::WIDTH);
         PreviewTransport { x: attachment.x + gap, y: attachment.y + 18., width }
     }
-    fn settings_switch(&self, vp: (f32, f32)) -> RectPx {
-        let pane = self.side_rect(vp);
-        RectPx { x: pane.x + pane.w - 78.0, y: HEADER_H + 4.0, w: 61.0, h: 27.0 }
-    }
     /// Preset controls use the same bounds for drawing and pointer input.
     fn preset_buttons(&self, vp: (f32, f32)) -> [RectPx; 5] {
         if self.picker.is_some() {
@@ -3120,7 +3121,11 @@ impl Panel {
             return picker::preset_rects(settings.x, settings.y + 23.0, settings.w);
         }
         let panel = self.preset_panel(vp);
-        picker::preset_rects(panel.x + 10., panel.y + 25., panel.w - 20.)
+        let field = RectPx { x: panel.x, y: panel.y + 14., w: panel.w - 52., h: 23. };
+        let save = RectPx { x: field.x + field.w + 1., w: 25., ..field };
+        let delete = RectPx { x: save.x + 26., ..save };
+        let absent = RectPx { w: 0., ..field };
+        [field, absent, absent, save, delete]
     }
     fn begin_save_preset(&mut self) {
         if let Some((i, value)) = &self.editing {
@@ -3272,11 +3277,31 @@ impl Panel {
         if !self.added.iter().any(|v| *v) { return; }
         self.draw_info(items, vp);
         let preset = self.preset_panel(vp);
-        items.push(Item::Rect(RectItem { radius: 14., border_w: 2., border_color: hex_color(0x787878),
-            ..RectItem::new(preset, hex_color(0x000000)) }));
-        text(items, preset.x + 10., preset.y + 9., 8., "PRESETS", WORKSPACE_DIM, preset.w - 20.);
+        for (name, y, width) in [("PRESETS", preset.y, 44.), ("SETTINGS", preset.y + preset.h + 25., 50.)] {
+            items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(
+                RectPx { x: preset.x, y, w: width, h: 11. }, hex_color(0xffd400)) }));
+            items.push(Item::Text(TextItem { regular: true, tracking: 0.6,
+                ..TextItem::new(preset.x + 3., y, 8., hex_color(0), name) }));
+        }
         self.draw_preset_controls(items, self.preset_buttons(vp));
-        self.draw_fields(items, viewport, self.fields_clip(vp));
+        let clip = self.fields_clip(vp);
+        items.push(Item::Clip(Some(clip)));
+        for (i, r) in self.inspector_actions(vp).into_iter().enumerate() {
+            let enabled = self.modifies_video() || (i == 0 && self.busy);
+            let ink = hex_color(if enabled { 0xffffff } else { 0x777777 });
+            let label = if i == 1 { "Render Clip" } else if self.busy { "Cancel" } else { "Preview Frame" };
+            items.push(Item::Rect(RectItem { radius: 7., border_w: 1., border_color: ink,
+                ..RectItem::new(r, hex_color(if enabled && self.hovered(r) { 0x1a1a1a } else { 0 })) }));
+            items.push(Item::Label(picker::label(label, r, 11., ink, picker::MONO_FONT)
+                .align(figleaf::paint::Align::Center, figleaf::paint::Align::Center)));
+        }
+        items.push(Item::Clip(None));
+        self.draw_fields(items, viewport, clip);
+    }
+    fn inspector_actions(&self, vp: (f32, f32)) -> [RectPx; 2] {
+        let panel = self.preset_panel(vp);
+        let top = self.fields_clip(vp).y + self.settings_height(vp) - self.scroll;
+        std::array::from_fn(|i| RectPx { x: panel.x, y: top + i as f32 * 46., w: panel.w, h: 32. })
     }
     fn slider_fraction(&self, row: RectPx, x: f32) -> f64 {
         let (start, width) = slider_span(row);
@@ -3292,8 +3317,8 @@ impl Panel {
             return;
         };
         let in_picker = self.picker.is_some();
-        let ink = hex_color(if in_picker { 0xd1d1d1 } else { 0xe6e6e6 });
-        let blue = hex_color(if in_picker { 0x0059ff } else { 0x007be5 });
+        let ink = hex_color(0xd1d1d1);
+        let blue = hex_color(0x0059ff);
         items.push(Item::Clip(Some(clip)));
         for (i, f) in self.fields.iter().enumerate() {
             let row = if self.picker.is_some() {
@@ -3321,7 +3346,7 @@ impl Panel {
                     items,
                     row.x,
                     row.y + if in_picker { 3.0 } else { 0.0 },
-                    if in_picker { 10.0 } else { 11.0 },
+                    10.0,
                     &f.title,
                     ink,
                     if in_picker && matches!(f.kind, Kind::Enum(_)) {
@@ -3366,7 +3391,7 @@ impl Panel {
                 let value_rect = slider_value(row);
                 let hovered = self.hovered(row);
                 let focused = editing.is_some();
-                field_title(items, row, &f.title, ink, in_picker);
+                field_title(items, row, &f.title, ink);
                 let mut value_box = ui_shape(
                     value_rect,
                     hex_color(if focused || hovered {
@@ -3376,13 +3401,13 @@ impl Panel {
                     }),
                 )
                 .radius(4.0);
-                if focused || !hovered {
+                if !in_picker || focused || !hovered {
                     value_box = value_box.stroke(
                         1.0,
                         if focused {
                             blue
                         } else {
-                            hex_color(if in_picker { 0x303234 } else { 0x4e4e4e })
+                            hex_color(if in_picker { 0x303234 } else { 0xffffff })
                         },
                         StrokeAlign::Inside,
                     );
@@ -3391,61 +3416,11 @@ impl Panel {
                 self.draw_field_value(items, value_rect, &shown, ink, 2.0, focused);
                 let amount =
                     ((value.as_f64().unwrap_or(min) - min) / (max - min)).clamp(0., 1.) as f32;
-                let track_height = if in_picker { 8.0 } else { 4.0 };
-                let track = RectPx {
-                    x: row.x,
-                    y: row.y + 28.0 - track_height / 2.0,
-                    w: row.w,
-                    h: track_height,
-                };
-                items.push(Item::Shape(
-                    ui_shape(track, hex_color(0x303234)).radius(2.0),
-                ));
+                let track = RectPx { x: row.x, y: row.y + 24., w: row.w, h: 8. };
+                items.push(Item::Shape(ui_shape(track, hex_color(0x303132)).radius(2.)));
                 let (start, width) = slider_span(row);
-                let cx = start + width * amount;
-                if in_picker {
-                    let thumb = RectPx { x: cx - 7., w: 14., ..track };
-                    items.push(Item::Shape(ui_shape(thumb, blue).radius(2.)));
-                    continue;
-                }
-                if hovered || focused || self.dragging == Some(i) {
-                    items.push(Item::Shape(
-                        ui_shape(
-                            RectPx {
-                                x: cx - SLIDER_HOVER_RADIUS,
-                                y: row.y + 28.0 - SLIDER_HOVER_RADIUS,
-                                w: 2.0 * SLIDER_HOVER_RADIUS,
-                                h: 2.0 * SLIDER_HOVER_RADIUS,
-                            },
-                            blue,
-                        )
-                        .radius(SLIDER_HOVER_RADIUS),
-                    ));
-                }
-                if amount > 0.0 {
-                    items.push(Item::Shape(
-                        ui_shape(
-                            RectPx {
-                                w: cx - track.x,
-                                ..track
-                            },
-                            blue,
-                        )
-                        .radius(2.0),
-                    ));
-                }
-                items.push(Item::Shape(
-                    ui_shape(
-                        RectPx {
-                            x: cx - 6.0,
-                            y: row.y + 22.0,
-                            w: 12.0,
-                            h: 12.0,
-                        },
-                        if in_picker { hex_color(0xf0f0f0) } else { ink },
-                    )
-                    .radius(6.0),
-                ));
+                let thumb = RectPx { x: start + width * amount - 7., w: 14., ..track };
+                items.push(Item::Shape(ui_shape(thumb, blue).radius(2.)));
             } else if let Kind::Spatial { key, crop } = &f.kind {
                 let wide = !*crop;
                 let r = if wide { mask_tile(row) } else { spatial_button(row) };
@@ -3552,7 +3527,7 @@ impl Panel {
                     }
                 }
             } else if matches!(f.kind, Kind::Bool) {
-                field_title(items, row, &f.title, ink, in_picker);
+                field_title(items, row, &f.title, ink);
                 let on = value.as_bool().unwrap_or(false);
                 draw_rail_switch(
                     items,
@@ -3581,7 +3556,7 @@ impl Panel {
                     .radius(4.0)
                     .stroke(
                         1.0,
-                        if focused { blue } else { hex_color(0x303234) },
+                        if focused { blue } else { hex_color(if in_picker { 0x303234 } else { 0xffffff }) },
                         StrokeAlign::Inside,
                     ),
                 ));
@@ -3662,7 +3637,6 @@ impl Panel {
                 },
                 value,
                 ink,
-                self.picker.is_some(),
             );
         }
     }
@@ -3693,16 +3667,20 @@ impl Panel {
         masks as f32*mask_pitch(w)+(self.spatial_count()-masks).div_ceil(2) as f32*104.
     }
     fn field_pitch(&self,i:usize)->f32 {
-        if matches!(self.fields[i].kind,Kind::Spatial{..}){104.}else{44.}
+        match self.fields[i].kind {
+            Kind::Spatial { .. } => 104.,
+            Kind::Number { .. } => 45.,
+            _ => 50.,
+        }
     }
     fn settings_height(&self,vp:(f32,f32))->f32 {
         let spatial=self.spatial_count();
-        self.spatial_height(self.right(vp)-32.)+(spatial..self.fields.len()).map(|i|self.field_pitch(i)).sum::<f32>()
+        self.spatial_height(self.right(vp)-40.)+(spatial..self.fields.len()).map(|i|self.field_pitch(i)).sum::<f32>()
     }
     fn row(&self, i: usize, vp: (f32, f32)) -> RectPx {
         if self.picker.is_some() { return self.picker_row(i, vp); }
         let spatial=self.spatial_count();let masks=self.mask_count();
-        let width=self.right(vp)-32.;
+        let width=self.right(vp)-40.;
         let paired=i>=masks&&i<spatial;
         let column=if paired {(i-masks)%2}else{0};
         let offset=if i<masks {i as f32*mask_pitch(width)}
@@ -3710,7 +3688,7 @@ impl Panel {
             else {self.spatial_height(width)+(spatial..i).map(|j|self.field_pitch(j)).sum::<f32>()};
         let w=if paired {(width-12.)/2.}else{width};
         RectPx {
-            x: self.side_rect(vp).x + 16.0 + column as f32*(w+12.),
+            x: self.side_rect(vp).x + 20.0 + column as f32*(w+12.),
             y: self.fields_clip(vp).y + offset - self.scroll,
             w,
             h: if i<masks {mask_pitch(width)-8.} else if paired {96.} else {36.},
@@ -3752,7 +3730,7 @@ impl Panel {
             }
             self.scroll = (self.scroll - dy).clamp(
                 0.0,
-                (self.settings_height(vp) - self.fields_clip(vp).h).max(0.0),
+                (self.settings_height(vp) + 78. - self.fields_clip(vp).h).max(0.0),
             );
             return true;
         }
@@ -3833,8 +3811,6 @@ impl Panel {
                         self.open_render(id);
                     }
                 }
-            } else if self.added.iter().any(|v| *v) && hit(self.settings_switch(vp), x, y) {
-                self.toggle_enabled(self.selected);
             } else { return self.added.iter().any(|v| *v) && self.settings_click(x, y, vp); }
             return true;
         }
@@ -3908,6 +3884,18 @@ impl Panel {
             return true;
         }
         if hit(self.fields_clip(vp), x, y) {
+            if self.picker.is_none() {
+                let [preview, render] = self.inspector_actions(vp);
+                if hit(preview, x, y) {
+                    if self.busy { self.cancel_preview(); }
+                    else if self.modifies_video() { self.queue_preview(1, "frame"); }
+                    return true;
+                }
+                if hit(render, x, y) {
+                    if self.modifies_video() { self.request_segment(); }
+                    return true;
+                }
+            }
             self.preset_name=None;
             for i in 0..self.fields.len() {
                 let row = self.row(i, vp);
@@ -4372,7 +4360,7 @@ impl Panel {
                 crate::app::draw_sidebar_clear(items, r, "clear", over(r), !self.clearable_renders().is_empty());
             }
             items.push(Item::Clip(Some(list)));
-            if self.visible_renders().next().is_none() {
+            if list.h > 0. && self.visible_renders().next().is_none() {
                 items.push(Item::Text(TextItem { regular: true, wrap: Some(pane.w - 32.0),
                     ..TextItem::new(pane.x + 16.0, list.y + 20.0, 11.0, WORKSPACE_DIM,
                         "Nothing rendered for this source yet. Click a render to return to its frame, chain and settings.") }));
@@ -4462,29 +4450,28 @@ impl Panel {
         }
         let i = self.selected;
         let d = &self.descriptors[i];
-        let x = pane.x + 10.;
+        let x = pane.x + 20.;
         let tx = x + 32.;
-        let width = pane.x + pane.w - tx - 10.;
+        let width = pane.x + pane.w - tx - 20.;
         items.push(Item::Clip(Some(pane)));
-        let tag = RectPx { x, y: pane.y + 10., w: 107., h: 12. };
-        items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(tag, hex_color(0xffcf00)) }));
-        ui_label(items, x + 3., tag.y + 6., 9., hex_color(0x141414), "PROCESSOR SETTINGS", Align::Left, tag.w - 6.);
-        let switch = self.settings_switch(vp);
-        draw_processor_switch(items, switch, self.enabled[i], self.switch_position(i, Instant::now()));
-        items.push(Item::FrameIcon { x, y: pane.y + 28., index: PROCESSOR_ICON });
-        text(items, tx, pane.y + 33., 13., &d.name, hex_color(SOURCE_INK), width);
-        text(items, tx, pane.y + 52., 11., &category_label(&self.categories[i]), hex_color(0xff9d00), width);
+        items.push(Item::FrameIcon { x, y: pane.y + 20., index: PROCESSOR_ICON });
+        text(items, tx, pane.y + 24., 13., &d.name, hex_color(SOURCE_INK), width);
+        text(items, tx, pane.y + 42., 11., &category_label(&self.categories[i]), hex_color(0xff8d28), width);
         if pane.h > INFO_H {
             let description = self.info_description().map(str::to_owned)
+                .or_else(|| self.picker_description().map(|text| {
+                    // The catalog carries the full explanation. Its opening sentence
+                    // supplies a summary when the plugin declares no description.
+                    text.split_inclusive(". ").next().unwrap_or(text).trim().to_owned()
+                }))
                 .unwrap_or_else(|| input_label(self.capabilities[i]));
-            let area = RectPx { x: tx, y: pane.y + 75., w: width, h: 44. };
+            let area = RectPx { x: tx, y: pane.y + 70., w: width, h: pane.h - 101. };
             items.push(Item::Clip(Some(area)));
-            items.push(Item::Text(TextItem { regular: true, wrap: Some(width),
-                ..TextItem::new(tx, area.y, 11., WORKSPACE_DIM, description) }));
+            items.push(Item::Label(picker::label(description, area, 11., hex_color(0xa3a5a8), picker::MONO_FONT)
+                .size(11., 14.).wrap()));
             items.push(Item::Clip(Some(pane)));
         }
-        text(items, tx, pane.y + pane.h - 19., 10., &d.id, hex_color(INSPECTOR_PATH), width);
-        items.push(Item::Rect(RectItem::new(RectPx { y: pane.y + pane.h - 1., h: 1., ..pane }, hex_color(0x303030))));
+        text(items, tx, pane.y + pane.h - if pane.h > INFO_H { 31. } else { 18. }, 10.5, &d.id, hex_color(INSPECTOR_PATH), width);
         items.push(Item::Clip(None));
     }
     fn preview_area(&self, viewport: PageViewport, show_ui: bool) -> RectPx {
@@ -4782,27 +4769,6 @@ impl Drop for Panel {
         }
     }
 }
-/// Figma Process Switch (103:2651), drawn by figleaf from Figma's own values:
-/// a 61x27 frame, fill 0A0A0A, a 1.5 stroke inside, radius 8; a 28x21 thumb,
-/// radius 5, blue when on and grey with a hairline when off; the label in
-/// EDEDED 12 / 12.5 with Figma's inner shadow (black 41%, Y 1, blur 2.8).
-/// The thumb and its label travel together. Figma sets the label in Bold;
-/// the bundled header face is Medium. The off hairline is Figma's white at
-/// 20% written as the opaque grey it makes on the thumb.
-fn draw_processor_switch(items: &mut Vec<Item>, r: RectPx, on: bool, position: f32) {
-    use figleaf::{Rect, Shape, StrokeAlign, Text, paint::Align as Place};
-    items.push(Item::Shape(Shape::rect(Rect::new(r.x, r.y, r.w, r.h)).radius(8.0)
-        .fill(hex_color(0x0a0a0a))
-        .stroke(1.5, hex_color(0xa4a7ad), StrokeAlign::Inside)));
-    let thumb = Rect::new(r.x + 3.0 + (r.w - 34.0) * position, r.y + 3.0, 28.0, 21.0);
-    let shape = Shape::rect(thumb).radius(5.0).fill(mix(0x535353, CUT_HEADER_BLUE, position));
-    items.push(Item::Shape(if on { shape } else { shape.stroke(0.5, hex_color(0x757575), StrokeAlign::Inside) }));
-    items.push(Item::Label(Text::new(if on { "ON" } else { "OFF" }, thumb)
-        .size(12.0, 12.5)
-        .color(hex_color(0xededed))
-        .inner_shadow([0.0, 0.0, 0.0, 0.41], [0.0, 1.0], 2.8)
-        .align(Place::Center, Place::Center)));
-}
 /// The rail's pill switch, Figma "Processor card · toggle" Switch (143:5040),
 /// based on Figma's values: a 32x16 pill, fill FF9D00, a 1px white stroke
 /// placed inside the allocated bounds; a 12px white thumb 2px in, with a drop shadow (Y 4,
@@ -5092,8 +5058,7 @@ mod tests {
         let previous = p.switch_slides[0].unwrap();
         let before = previous.position(true, half + Duration::from_secs_f32(SWITCH_SLIDE_S / 2.0));
         assert!(before > 0.5 && before < 1.0);
-        let right = p.settings_switch(vp);
-        p.click(right.x + 5.0, right.y + 5.0, viewport);
+        p.click(card.x + 5.0, card.y + 5.0, viewport);
         assert!(!p.enabled[0]);
         let reversed = p.switch_slides[0].unwrap();
         assert_eq!(reversed.from, previous.position(true, reversed.at));
@@ -5381,7 +5346,7 @@ mod tests {
         assert!(p.current.is_none());
         let mut items=vec![];
         p.draw_renders(&mut items,viewport);
-        assert!(items.iter().any(|i|matches!(i,Item::Text(t) if t.text.starts_with("Nothing rendered for this source"))));
+        assert_eq!(p.renders_list(viewport).h, 0., "empty history leaves the inspector room for its settings");
         p.input_owner(10);
         p.open_render(first);
         p.time=p.take_seek().unwrap();
@@ -6186,13 +6151,13 @@ mod tests {
             let vp=(width,800.);let a=p.row(0,vp);let b=p.row(1,vp);let next=p.row(2,vp);
             // The mask leads at full width: tile, then Paint mask | Autodetect.
             let tile=mask_tile(a);let [paint,detect]=mask_buttons(a);
-            assert_eq!(tile.w,p.right(vp)-32.);
+            assert_eq!(tile.w,p.right(vp)-40.);
             assert!(tile.y+tile.h<paint.y && paint.x+paint.w<detect.x);
-            assert!(detect.x+detect.w<=width-16.+0.01);
+            assert!(detect.x+detect.w<=width-20.+0.01);
             assert!(paint.y+paint.h<=a.y+a.h && a.y+a.h<b.y,"the crop tile starts below the mask's buttons");
             let crop=spatial_button(b);
             assert!(crop.y+crop.h<next.y);
-            assert_eq!(next.w,p.right(vp)-32.);
+            assert_eq!(next.w,p.right(vp)-40.);
         }
         assert_eq!(p.settings_rows(),3);
         assert_eq!(p.mask_count(),1);
@@ -6456,7 +6421,7 @@ mod tests {
         panel.edit_text(crate::text_edit::Edit::SelectAll);panel.text_input("0.25");panel.key(Key::Enter);
         assert_eq!(panel.settings["strength"],json!(0.25));
         assert_eq!(row.h,36.);
-        assert_eq!(panel.settings_height((1280.,800.)),132.,"all regular settings share the compact pitch");
+        assert_eq!(panel.settings_height((1280.,800.)),145.);
         let i = panel.fields.iter().position(|f| f.key == "mode").unwrap();
         let row = panel.row(i, vp);
         panel.click(row.x + 20.0, row.y + 25.0, viewport);
@@ -7677,11 +7642,35 @@ mod tests {
     }
 
     #[test]
+    fn inspector_actions_scroll_into_view_and_target_the_frame_or_clip() {
+        let vp = (720., 480.);
+        let viewport = PageViewport::new(vp, true);
+        let mut p = populated(registry());
+        p.enter();
+        p.toggle_enabled(0);
+        p.length = LENGTHS.len() - 1;
+        p.segment_start = 2.;
+        let clip = p.fields_clip(vp);
+        p.scroll(-1000., (clip.x + 24., clip.y + 8.), viewport);
+        let [preview, render] = p.inspector_actions(vp);
+        assert!(preview.y >= clip.y && render.y + render.h <= clip.y + clip.h);
+        p.click(preview.x + 5., preview.y + 5., viewport);
+        assert_eq!(p.pending_preview.take(), Some((1, "frame")));
+        p.click(render.x + 5., render.y + 5., viewport);
+        assert_eq!(p.pending_preview.take(), Some((0, "segment")));
+        assert_eq!(p.take_seek(), Some(2.));
+    }
+
+    #[test]
     fn custom_presets_save_reload_update_delete_and_keep_builtins() {
         let root=std::env::temp_dir().join(format!("abner-preset-panel-{}",std::process::id()));
         let _=std::fs::remove_dir_all(&root);
         let vp=(1280.,900.);
         let click=|panel:&mut Panel,index:usize|{let r=panel.preset_buttons(vp)[index];assert!(panel.click(r.x+r.w/2.,r.y+r.h/2.,PageViewport::new(vp, true)));};
+        let choose_first = |panel: &mut Panel| {
+            click(panel, 0);
+            panel.choose_dropdown_row(1);
+        };
         let mut panel=Panel::with_presets(registry(),Some(root.clone()));panel.open=true;panel.added.fill(true);
         panel.settings["strength"]=json!(0.75);
         click(&mut panel,3);assert_eq!(panel.preset_name.as_deref(),Some("Custom 1"));
@@ -7694,13 +7683,13 @@ mod tests {
         let file=panel.user_presets.values().next().unwrap().clone();assert!(file.is_file());
         let mut reloaded=Panel::with_presets(registry(),Some(root.clone()));reloaded.open=true;reloaded.added.fill(true);
         assert_eq!(reloaded.settings["strength"],json!(0.5));
-        click(&mut reloaded,2);assert_eq!(reloaded.settings["strength"],json!(0.75));assert!(!reloaded.enabled[0]);
+        choose_first(&mut reloaded);assert_eq!(reloaded.settings["strength"],json!(0.75));assert!(!reloaded.enabled[0]);
         reloaded.settings["strength"]=json!(0.9);click(&mut reloaded,3);reloaded.key(Key::Enter);
         assert_eq!(reloaded.user_presets.len(),1);assert_eq!(crate::processor_presets::load(&root,"example.buffered").0[0].1.settings["strength"],json!(0.9));
         // A description written into the file by hand survives a save over the preset.
         std::fs::write(&file,std::fs::read_to_string(&file).unwrap().replace("\"settings\"","\"description\": \"Gentle.\",\n  \"settings\"")).unwrap();
         let mut kept=Panel::with_presets(registry(),Some(root.clone()));kept.open=true;kept.added.fill(true);
-        click(&mut kept,2);let field=kept.preset_buttons(vp)[0];kept.cursor=(field.x+field.w/2.,field.y+field.h/2.);
+        choose_first(&mut kept);let field=kept.preset_buttons(vp)[0];kept.cursor=(field.x+field.w/2.,field.y+field.h/2.);
         assert_eq!(kept.preset_tip(vp).map(|t|t.0),Some("Gentle."));
         click(&mut kept,3);assert_eq!(kept.preset_tip(vp),None,"no tooltip over the name being typed");kept.key(Key::Enter);
         assert_eq!(crate::processor_presets::load(&root,"example.buffered").0[0].1.description,"Gentle.");
@@ -7708,11 +7697,12 @@ mod tests {
         kept.cursor=(0.,0.);assert_eq!(kept.preset_tip(vp),None);
         click(&mut reloaded,4);assert!(!file.exists());assert_eq!(reloaded.settings["strength"],json!(0.5));
         reloaded.descriptors[0].presets.push(abner_processor_api::Preset{id:"builtin".into(),name:"Built-in".into(),description:"A quarter strength.".into(),settings:json!({"strength":0.25})});
-        click(&mut reloaded,2);click(&mut reloaded,4);assert_eq!(reloaded.descriptors[0].presets.len(),1);assert!(reloaded.status.contains("Built-in presets cannot"));
+        choose_first(&mut reloaded);click(&mut reloaded,4);assert_eq!(reloaded.descriptors[0].presets.len(),1);assert!(reloaded.status.contains("Built-in presets cannot"));
         for vp in [(720., 480.), (1280., 800.), (1440., 900.)] {
             let [name, previous, next, save, delete] = reloaded.preset_buttons(vp);
             assert!(name.w > 0.0);
-            for pair in [previous, name, next, save, delete].windows(2) {
+            assert_eq!((previous.w, next.w), (0., 0.));
+            for pair in [name, save, delete].windows(2) {
                 assert!(pair[0].x + pair[0].w <= pair[1].x);
             }
             assert!(delete.x + delete.w <= vp.0 - 15.0);

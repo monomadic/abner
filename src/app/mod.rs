@@ -4657,7 +4657,6 @@ fn intersect(a: RectPx, b: RectPx) -> RectPx {
 }
 /// Shared workspace header, including its one-point bottom border.
 const CUT_HEADER_H: f32 = 40.0;
-pub(crate) const CUT_HEADER_BLUE: u32 = 0x0074e1;
 pub(crate) const HEADER_H: f32 = CUT_HEADER_H;
 /// Sources sidebar (278:584): 157px cards on a 12px gap, a 100px preview.
 const SOURCE_H: f32 = 169.0;
