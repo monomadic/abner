@@ -1,5 +1,13 @@
 # abner — history
 
+## 2026-12-13 — R17. `App`'s tests in `src/app/tests.rs`
+
+The `#[cfg(test)] mod tests { … }` block at the end of `src/app/mod.rs` (4,662
+lines, from line 9963) moved to `src/app/tests.rs`, byte for byte: the body
+keeps its four-space indentation, since the task forbids reformatting, and
+`use super::*;` still resolves. `mod.rs` keeps `#[cfg(test)] mod tests;` and is
+now 9,964 lines. No behaviour change.
+
 ## 2026-12-13 — R16. `app.rs` is now `src/app/mod.rs`
 
 A `git mv`, the first step of splitting `App` by page (REWRITE-TASKS Phase 3).

@@ -523,12 +523,7 @@ uses `self.cut_drag` with no visibility changes.
 
 ### R17. Move the test module to its own file
 
-**Needs:** R16.
-
-The test module starts at `#[cfg(test)] mod tests {` (about line 9984) and runs
-to the end of the file. Move its contents to `src/app/tests.rs` and leave
-`#[cfg(test)] mod tests;` behind. The contents do not change; `use super::*;`
-still works.
+*(done 2026-12-13, see HISTORY.md)*
 
 ### R18. Move the timeline UI to `src/app/timeline.rs`
 
