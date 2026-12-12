@@ -75,6 +75,9 @@ pub(crate) enum Action {
     Keyframe(bool),
     ChooseDirectory,
     Seek(f64),
+    /// Stop the shown export: a waiting one leaves the queue, a running one
+    /// stops at its next frame and keeps the partial file it wrote.
+    Cancel,
     Reveal,
     CloseLog,
 }
@@ -448,6 +451,22 @@ fn export_label(items:&mut Vec<Item>,r:RectPx,value:&str,size:f32,color:[f32;4],
         .align(match align {Align::Left=>Place::Start,Align::Center=>Place::Center,Align::Right=>Place::End},Place::Center).clip(bounds)));
 }
 fn duration_label(time:f64)->String { let s=time.max(0.) as u64;format!("{:02}:{:02}",s/60,s%60) }
+/// `clip.export.mp4` → `clip.export-2.mp4`, `-2` → `-3`: the first name
+/// `taken` refuses neither, so an export never overwrites.
+fn next_free_name(path: &std::path::Path, taken: impl Fn(&std::path::Path) -> bool) -> PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let (base, mut n) = match stem.rsplit_once('-') {
+        Some((base, n)) if !base.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) =>
+            (base.to_owned(), n.parse::<u64>().unwrap_or(1)),
+        _ => (stem, 1),
+    };
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    loop {
+        n += 1;
+        let candidate = path.with_file_name(format!("{base}-{n}{ext}"));
+        if !taken(&candidate) { return candidate; }
+    }
+}
 fn hit(r: RectPx, x: f32, y: f32) -> bool {
     x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
 }
@@ -728,6 +747,10 @@ impl Page {
         self.destination = Some(path);
         Ok(())
     }
+    /// A job on this page (shown or queued, whatever its state) writes `path`.
+    fn exported(&self, path: &std::path::Path) -> bool {
+        std::iter::once(&*self).chain(self.history.iter()).any(|p| p.record.as_deref() == Some(path))
+    }
     pub fn set_source_status(&mut self, status: crate::processor_gui::ClipStatus) {
         self.source_status = status;
         if status.reason().is_some() { self.lossless = false; }
@@ -805,6 +828,12 @@ impl Page {
         let Some(mut dest) = self.destination.clone().or_else(||
             crate::open::export_destination(&self.destination_name(), info.path.parent())) else { return; };
         dest.set_extension(ext);
+        // Export pressed again after changing the chain: the name is the last
+        // export's, so this one takes the next free name beside it instead
+        // of being refused as a duplicate.
+        if self.exported(&dest) {
+            dest = next_free_name(&dest, |p| p.exists() || self.exported(p));
+        }
         self.destination = Some(dest.clone());
         if dest.exists() {
             self.status = "Output already exists. Choose a new filename.".into();
@@ -1365,13 +1394,18 @@ impl Page {
             w: 130.,
             h: if card.h < 110. { 30. } else { 38. },
         };
-        if self.job.as_ref().is_some_and(|j| j.launch.is_some() || !j.pause.queued_only) {
-            let (label, action) = if self.paused_at().is_some() {
-                ("Resume", Action::Resume)
-            } else {
-                ("Pause", Action::Pause)
-            };
-            actions.push(self.control(job_button, label, false, action));
+        if let Some(job) = &self.job {
+            // Pause where the job can wait, and Cancel beside it.
+            let cancel = if job.launch.is_some() || !job.pause.queued_only {
+                let (label, action) = if self.paused_at().is_some() {
+                    ("Resume", Action::Resume)
+                } else {
+                    ("Pause", Action::Pause)
+                };
+                actions.push(self.control(job_button, label, false, action));
+                RectPx { x: job_button.x - 138., ..job_button }
+            } else { job_button };
+            actions.push(self.control(cancel, "Cancel", false, Action::Cancel));
         } else if self.path.is_some() {
             actions.push(self.control(RectPx { x: job_button.x - 138., ..job_button },
                 "Open as source", false, Action::OpenAsSource));
@@ -1467,6 +1501,7 @@ impl Page {
             Action::Pause => {
                 if let Some(job) = &self.job { job.pause.pause(); }
             }
+            Action::Cancel => self.cancel(),
             Action::Resume => {
                 if let Some(job) = &self.job
                     && let Some(paused_at) = job.pause.resume()
@@ -1731,7 +1766,7 @@ impl Page {
                     export_label(items, r, t, 11., if hovered { ink } else { hex_color(0x919191) }, true, Align::Center);
                 }
                 Action::Export => ButtonBar::action(items, r, BarAction::StartExport, t, hovered, disabled),
-                Action::Pause|Action::Resume|Action::Reveal|Action::OpenAsSource=>{
+                Action::Pause|Action::Resume|Action::Reveal|Action::OpenAsSource|Action::Cancel=>{
                     ButtonBar::primary(items,r,t,hovered,false);
                 }
                 // Drawn with its pane.
@@ -2363,6 +2398,50 @@ mod tests {
             }
             assert_eq!(p.click(viewport,l.seek.x+l.seek.w/2.,l.seek.y),Some(Action::Seek(0.5)));
         }
+    }
+    #[test]
+    fn a_repeat_export_takes_the_next_free_name() {
+        let taken = |names: &'static [&'static str]| move |p: &std::path::Path|
+            names.iter().any(|n| p.file_name().is_some_and(|f| f == *n));
+        let first = PathBuf::from("/clips/clip.export.mp4");
+        assert_eq!(next_free_name(&first, taken(&[])), PathBuf::from("/clips/clip.export-2.mp4"));
+        assert_eq!(next_free_name(&first, taken(&["clip.export-2.mp4", "clip.export-3.mp4"])),
+            PathBuf::from("/clips/clip.export-4.mp4"));
+        assert_eq!(next_free_name(&PathBuf::from("/clips/clip.export-2.mov"), taken(&[])),
+            PathBuf::from("/clips/clip.export-3.mov"), "a numbered name counts on, never -2-2");
+        assert_eq!(next_free_name(&PathBuf::from("/clips/take-.mkv"), taken(&[])), PathBuf::from("/clips/take--2.mkv"));
+        let mut p = Page::default();
+        let mut done = Page::default();
+        done.record = Some(first.clone());
+        p.history.push(done);
+        assert!(p.exported(&first) && !p.exported(&PathBuf::from("/clips/other.mp4")));
+    }
+    #[test]
+    fn running_and_waiting_exports_offer_cancel() {
+        let mut p = Page::default();
+        p.record = Some(PathBuf::from("/exports/out.mp4"));
+        let cancel = Cancellation::default();
+        let (_tx, done) = mpsc::channel();
+        p.job = Some(Job { pause: Arc::default(), launch: None, latest: Arc::default(), stage: Arc::default(), frame: Arc::default(), done,
+            cancel: cancel.clone(), active: Arc::default(), copy_cancel: Arc::default() });
+        for vp in [(720.,480.),(1280.,800.)] {
+            let viewport = PageViewport::new(vp, true);
+            let actions = p.actions(viewport);
+            let card = p.layout(viewport).job_card();
+            let button = actions.iter().find(|c| c.action == Action::Cancel).expect("a running export can be cancelled").rect;
+            assert!(hit(card, button.x, button.y));
+            assert_eq!(p.click(viewport, button.x + 1., button.y + 1.), Some(Action::Cancel));
+            assert!(actions.iter().any(|c| c.action == Action::Pause));
+        }
+        p.apply(Action::Cancel);
+        assert!(cancel.check().is_err(), "Cancel stops the running worker");
+        // A job still waiting for the worker simply leaves.
+        let (_tx, done) = mpsc::channel();
+        p.job = Some(Job { pause: Arc::default(), launch: Some(Box::new(|| {})), latest: Arc::default(), stage: Arc::default(),
+            frame: Arc::default(), done, cancel: Cancellation::default(), active: Arc::default(), copy_cancel: Arc::default() });
+        assert!(p.actions(PageViewport::new((1280.,800.), true)).iter().any(|c| c.action == Action::Cancel));
+        p.apply(Action::Cancel);
+        assert!(!p.busy());
     }
     #[test]
     fn reveal_is_in_job_card_and_export_remains_available() {
