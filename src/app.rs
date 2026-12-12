@@ -14401,6 +14401,180 @@ mod tests {
         assert_eq!(app.videos.len(), 2, "mask mode retains speed reset");
     }
 
+    /// R49's test clips (R54 step 4), each a stream whose real frame times the header's
+    /// rate does not describe: `drift.mkv` is 25 fps under a 24 fps `DefaultDuration`
+    /// (needs `mkvpropedit`), `vfr.mp4` is 30 frames at 30 fps then 15 at 15 fps, and
+    /// `offset.mkv` starts its timestamps at 1.5 s. None (skipped) without the tools.
+    fn r54_clip(name: &str) -> Option<PathBuf> {
+        let ffmpeg = |args: &[&str]| Command::new("ffmpeg").args(["-y", "-v", "error"]).args(args)
+            .status().map(|s| s.success()).unwrap_or(false);
+        if !ffmpeg(&["-version"]) {
+            eprintln!("skipping: ffmpeg not on PATH");
+            return None;
+        }
+        let dir = std::env::temp_dir().join("abner_app_test_r54");
+        let _ = std::fs::create_dir_all(&dir);
+        let clip = dir.join(name);
+        if clip.exists() {
+            return Some(clip);
+        }
+        let tmp = dir.join(format!("tmp-{name}"));
+        let tmp_s = tmp.to_str().unwrap();
+        let x264 = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"];
+        let ok = match name {
+            "drift.mkv" => {
+                if Command::new("mkvpropedit").arg("--version").output().is_err() {
+                    eprintln!("skipping: mkvpropedit not on PATH");
+                    return None;
+                }
+                ffmpeg(&[&["-f", "lavfi", "-i", "testsrc2=duration=2:size=160x90:rate=25"][..], &x264, &["-g", "25", tmp_s]].concat())
+                    && Command::new("mkvpropedit").arg(&tmp)
+                        .args(["--edit", "track:v1", "--set", "default-duration=41666666"])
+                        .output().is_ok_and(|o| o.status.success())
+            }
+            "vfr.mp4" => ffmpeg(&[&["-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30", "-frames:v", "45",
+                "-vf", "setpts='if(lt(N,30),N/30,1+(N-30)/15)/TB'", "-fps_mode", "passthrough"][..], &x264, &["-g", "30", tmp_s]].concat()),
+            "offset.mkv" => {
+                let src = dir.join("offset-src.mp4");
+                ffmpeg(&[&["-f", "lavfi", "-i", "testsrc2=duration=2:size=160x90:rate=30"][..], &x264, &["-g", "30", src.to_str().unwrap()]].concat())
+                    && ffmpeg(&["-i", src.to_str().unwrap(), "-c", "copy", "-output_ts_offset", "1.5", tmp_s])
+            }
+            _ => unreachable!("no such R54 clip: {name}"),
+        };
+        assert!(ok, "failed to generate {name}");
+        std::fs::rename(&tmp, &clip).unwrap();
+        Some(clip)
+    }
+
+    /// The container's video frame times, in presentation order and counted from its
+    /// first frame (FilmCraft rebases Matroska to its media origin; MP4 starts at 0).
+    fn container_times(clip: &std::path::Path) -> Vec<f64> {
+        let out = Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0"])
+            .arg(clip)
+            .output()
+            .expect("ffprobe");
+        let mut t: Vec<f64> = String::from_utf8_lossy(&out.stdout).lines()
+            .filter_map(|l| l.trim().trim_end_matches(',').parse().ok()).collect();
+        t.sort_by(f64::total_cmp);
+        let first = t[0];
+        t.iter().map(|x| x - first).collect()
+    }
+
+    fn paused_app(clips: &[&std::path::Path]) -> App {
+        let mut cfg = crate::config::Config::default();
+        cfg.playback.start_paused = true;
+        let mut app = App::new(clips.iter().map(|c| mk_video(c)).collect(), &cfg);
+        app.playing = false;
+        assert!(tick_until(&mut app, Duration::from_secs(10), |a| a.videos.iter().all(|v| v.delivered && !v.pending)),
+            "the clips never showed a first frame");
+        app
+    }
+
+    fn settle(app: &mut App) {
+        assert!(tick_until(app, Duration::from_secs(5), |a| !a.seek_in_flight() && a.videos.iter().all(|v| !v.pending)),
+            "a seek never landed");
+    }
+
+    /// Stepping from the first frame to the last visits every frame the container holds,
+    /// once each and in order, and after N steps the clock is the container's time for
+    /// frame N. A grid built from the header's rate skips or repeats frames on all three.
+    #[test]
+    fn stepping_visits_every_real_frame_once_at_its_own_time() {
+        for name in ["drift.mkv", "vfr.mp4", "offset.mkv"] {
+            let Some(clip) = r54_clip(name) else { continue };
+            let want = container_times(&clip);
+            let mut app = paused_app(&[&clip]);
+            app.seek_all(0.0, true);
+            settle(&mut app);
+            let mut got = vec![app.videos[0].shown_pts];
+            for _ in 1..want.len() {
+                app.step(1);
+                settle(&mut app);
+                got.push(app.t);
+                assert!((app.videos[0].shown_pts - app.t).abs() < 1e-9, "{name}: the clock adopts the shown frame");
+            }
+            assert_eq!(got.len(), want.len());
+            for (n, (g, w)) in got.iter().zip(&want).enumerate() {
+                assert!((g - w).abs() < 2e-6, "{name}: after {n} steps t = {g:.6}, the container's frame {n} is at {w:.6}");
+            }
+            // Past the last frame, a step stays on it.
+            app.step(1);
+            settle(&mut app);
+            assert!((app.t - want[want.len() - 1]).abs() < 2e-6, "{name}: stepping past the end");
+        }
+    }
+
+    /// The player's frame count is the container's, not duration × header rate: at open
+    /// for MP4, whose sample table is read whole; for a lazily opened Matroska file once its
+    /// end has been read (the piecewise grid, R49: before that the count is the header's
+    /// estimate, and stepping and seeking are exact wherever the reader has been).
+    #[test]
+    fn frame_count_is_the_containers() {
+        for name in ["drift.mkv", "vfr.mp4", "offset.mkv"] {
+            let Some(clip) = r54_clip(name) else { continue };
+            let want = container_times(&clip);
+            let mut app = paused_app(&[&clip]);
+            if name.ends_with(".mp4") {
+                assert_eq!(app.videos[0].player.frame_count(), Some(want.len() as u64), "{name} at open");
+            }
+            app.seek_all(want[want.len() - 1], true);
+            settle(&mut app);
+            assert_eq!(app.videos[0].player.frame_count(), Some(want.len() as u64), "{name} once its end is read");
+        }
+    }
+
+    /// An exact seek lands on the same frame whether or not that part of the file has been
+    /// read: on a lazily indexed Matroska file, the first seek into an unread part must not
+    /// be named on the header rate's guess (it landed a frame off).
+    #[test]
+    fn exact_seeks_land_alike_cold_and_warm() {
+        for name in ["drift.mkv", "vfr.mp4", "offset.mkv"] {
+            let Some(clip) = r54_clip(name) else { continue };
+            let want = container_times(&clip);
+            for target in [0.5, 1.0, 1.43, 1.85, 1.93, 1.97] {
+                let mut app = paused_app(&[&clip]);
+                app.seek_all(target, true);
+                settle(&mut app);
+                let cold = app.videos[0].shown_pts;
+                app.seek_all(0.0, true);
+                settle(&mut app);
+                app.seek_all(target, true);
+                settle(&mut app);
+                let warm = app.videos[0].shown_pts;
+                assert!((cold - warm).abs() < 2e-6, "{name} at {target}: cold {cold:.6}, warm {warm:.6}");
+                // The first frame at or after the target, less a quarter period.
+                let k = want.iter().position(|&x| x >= target - 0.25 * (want[1] - want[0]).min(want[want.len() - 1] - want[want.len() - 2]) - 1e-6)
+                    .unwrap_or(want.len() - 1);
+                assert!((cold - want[k]).abs() < 2e-6, "{name} at {target}: landed {cold:.6}, want {:.6}", want[k]);
+            }
+        }
+    }
+
+    /// Two clips whose real rates differ (25 fps under a 24 fps header, and 30 then 15
+    /// fps) stay within a frame of each other at the same clock: each shows one of its own
+    /// frames, no more than its own period from the clock.
+    #[test]
+    fn clips_of_different_real_rates_stay_within_a_frame() {
+        let (Some(drift), Some(vfr)) = (r54_clip("drift.mkv"), r54_clip("vfr.mp4")) else { return };
+        let times = [container_times(&drift), container_times(&vfr)];
+        let mut app = paused_app(&[&drift, &vfr]);
+        for target in [0.3, 0.97, 1.0, 1.21, 1.5, 1.79, 1.9] {
+            app.seek_all(target, true);
+            settle(&mut app);
+            let t = app.t;
+            for (i, v) in app.videos.iter().enumerate() {
+                let own = &times[i];
+                let k = own.iter().position(|&x| (x - v.shown_pts).abs() < 2e-6)
+                    .unwrap_or_else(|| panic!("clip {i} at {t:.4} shows {:.6}, not one of its frames", v.shown_pts));
+                let period = own.get(k + 1).map_or(own[k] - own[k - 1], |next| next - own[k]);
+                assert!((v.shown_pts - t).abs() <= period + 1e-6, "clip {i} at {t:.4} shows {:.6}, more than a frame away", v.shown_pts);
+            }
+            let (a, b) = (app.videos[0].shown_pts, app.videos[1].shown_pts);
+            assert!((a - b).abs() < 1.0 / 15.0 + 1e-6, "at {t:.4}: {a:.4} vs {b:.4}");
+        }
+    }
+
     /// Pause, framestep forward twice and back once: the master clock must
     /// land one frame period over from where it started, adopted from the
     /// decoder's true pts (not accumulated float targets).

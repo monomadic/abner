@@ -488,7 +488,13 @@ impl Player {
         if exact && self.shared.animation.get().is_none()
             && let Some(grid) = self.shared.grid.lock().unwrap().clone()
         {
-            t = grid.time_of(grid.frame_from(SourceTime(us(t)))).0 as f64 / 1e6;
+            // Snap only where the frame is known: in a part of a lazily indexed source the
+            // reader has not read yet, the rate's guess can name a neighbour, and the
+            // reader snaps the raw target once it has indexed that part.
+            let frame = grid.frame_from(SourceTime(us(t)));
+            if !grid.has_spans() || grid.is_exact(frame) {
+                t = grid.time_of(frame).0 as f64 / 1e6;
+            }
         }
         let key = us(t);
         let mut c = self.shared.cache.lock().unwrap();
@@ -527,6 +533,13 @@ impl Player {
         let grid = self.shared.grid.lock().unwrap().clone()?;
         let index = grid.frame_at(SourceTime(us(time))).0.saturating_add_signed(step as i64).min(grid.len() - 1);
         Some(grid.time_of(FrameIndex(index)).0 as f64 / 1e6)
+    }
+
+    /// How many frames this clip's grid holds. None until the reader has opened the source,
+    /// and for animations.
+    #[cfg(test)]
+    pub(crate) fn frame_count(&self) -> Option<u64> {
+        Some(self.shared.grid.lock().unwrap().as_ref()?.len())
     }
 
     /// `time` snapped to the nearer of the shown frame's start and the next frame's, on
