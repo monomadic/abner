@@ -26,6 +26,7 @@ mod watermark;
 mod spatial;
 mod open;
 mod fc;
+mod grid;
 mod job;
 mod player;
 #[cfg(test)]
