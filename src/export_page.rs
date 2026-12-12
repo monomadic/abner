@@ -2481,7 +2481,9 @@ mod tests {
                 "yuv420p",
                 "-c:a",
                 "aac",
-                "-shortest",
+                // No -shortest: it cuts the video packets but leaves frames missing
+                // mid-stream (333 ms, then 458 ms), and a processed export refuses a
+                // source with gaps (R54).
             ])
             .arg(&input)
             .status()

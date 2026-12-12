@@ -3549,7 +3549,10 @@ pub(crate) fn pipeline_export_with_inputs(
                         previous_end = Some(source_pts + duration);
                         if let Some(expected) = expected_duration {
                             ensure!(
-                                segment_jobs || webp || (expected - duration).abs() < 0.00001,
+                                // 2 ms, as the contiguity check above: frames carry the
+                                // container's own times (R54), and Matroska's 1 ms makes
+                                // 30 fps frames 33 or 34 ms long.
+                                segment_jobs || webp || (expected - duration).abs() < 0.002,
                                 "Export currently requires constant-rate output"
                             );
                         } else {
