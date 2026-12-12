@@ -192,34 +192,106 @@ The fields, as of `e88e059`:
 
 ### R53. Survey: what happens to a worker whose owner is gone
 
-**Needs:** R4 to R6. **Survey task.** Added by the review.
+*(done 2026-12-12, see HISTORY.md)* Findings, read from the tree at `96fe8b4`:
 
-`Job` and `Stream` raise a flag on drop, but a worker stops only if its code
-reads the flag. For every worker thread the UI starts
-(`grep -rn "thread::spawn\|Builder::new()\|Job::spawn\|Stream::spawn" src/ | grep -v test`;
-there were 22 spawn sites before this phase), write one table row:
+Production spawn sites only. Test-only spawns are left out: all of
+`waker.rs`, `player.rs`'s test reader, `probe::run_deadlined` and
+`smart::run` (both `#[cfg(test)]`), and test drains in `processor_gui.rs` and
+`export_page.rs`. Scoped threads inside one export (`media_io` audio, chain and
+writer; `processor_gui`'s render reader) live and die with their export and are
+covered by its row. "Job flag" is the `job::Cancel` raised when the `Job` or
+`Stream` is dropped; no Job flag is read anywhere except the frame reader's.
 
-| Column | What to record |
-| --- | --- |
-| Worker | spawn site and what it does |
-| Reads a cancel flag? | which flag, and how often (per packet, per frame, never) |
-| Safe to stop early? | yes, or why not (a half-written file: `mask_save`, `crop_export`, exports that publish by rename) |
-| Longest it can run | bounded by what (clip length, a deadline, nothing) |
-| Owner dropped when | clip list changes, page left, window closed, app quit |
-| Holds what while running | a decoder, a file handle, a registry lock |
+How outputs are written decides "safe to stop": exports stage to a working
+file and publish by hard link or `publish_by_rename` (`media_io::ExportOutput`);
+the metadata save stages `*.metadata-<pid>.partial.*` and renames over the source
+last; mask PNGs write a temp and rename (`mask::save`). Nothing leaves a
+half-written file at its destination, so "not safe" below means a result the
+user asked for would be lost, not that a file would be corrupted.
 
-Then answer three questions in this section:
+| Worker | Reads a cancel flag? | Safe to stop early? | Longest it can run | Owner dropped when | Holds while running |
+| --- | --- | --- | --- | --- | --- |
+| `Cut::open` scan (`cut.rs`, `scan` → `media_metadata::timeline` in `fc::deadlined`) | No Job flag. `deadlined`'s own flag is raised only when its 30 s deadline passes; Filmcraft polls it between samples | Yes (read only) | Job thread: 30 s deadline. The deadlined helper: until it sees the flag, or forever in a stuck kernel read | `Cut` dropped: `add_videos`, `duplicate_source`, `close_active`, `refresh_source_after_metadata_write`; App dropped (window closed) | demuxer + file handle |
+| re-scan after an encode (`Cut::poll`) | as above | Yes | as above | as above | as above |
+| `Cut::open` cues (`media_io::cues`) | Never | Yes | subtitle track length; no deadline | `Cut` dropped | demuxer + file handle |
+| `Cut::open` waveform (`read_wave`, a `Stream`) | `Cut::cancel` (not its Job flag), per 1 s audio block, and Filmcraft via `with_cancel` | Yes | audio length | `Cut` dropped (its `Drop` raises `cancel`) | audio decoder |
+| `start_frame_reader` frame info (`read_frames`, a `Stream`) | Its Job flag, per packet (`media_io::inspect`) | Yes | file length | reader restarted (`start_frame_reader`), `Cut` dropped | demuxer + decoder |
+| `Cut::start_encode` GOP repair (`Recipe::run` → `smart_work`) | `Cut::cancel`, between regions/steps | Mechanically yes (staged), but it is user work | regions × encode time | `Cut` dropped: the repair is CANCELLED | decoder + encoder, recovery record |
+| `Cut::start_export` (`export_with_checkpoint`, one per kept clip) | Never: `&Default::default()` | Mechanically yes; user work | clip length × clips | `Cut` dropped: export runs to the end | decoder (+ encoder for frame snap), recovery record |
+| `App::save_mask_to` (`mask::save`, `save_rgba`) | Never | No: user's save | ms (PNG encode + write) | App dropped | file handle |
+| `App::export_crop` (`mask::export_prores` → `media_io::export`) | Never (no cancel parameter on that path) | Mechanically yes; user work | clip length (full ProRes encode) | App dropped: runs to the end | decoder + ProRes encoder |
+| `App::export_timeline_metadata_clips` (`export_metadata_copy` per span) | Never (`AtomicBool::new(false)` inside) | Mechanically yes; user work | packet copy of each span | App dropped: runs to the end | demuxer/muxer |
+| `copy_source`, pipelines (`Export::render_segments`) | Never (`Default` passed) | Mechanically yes; user work | clip length × chain cost | App dropped: runs to the end | decoder, encoder, processor sessions, the registry `Mutex` while it builds sessions |
+| `copy_source`, input crop (`Recipe::run`, `Operation::Crop`) | Passed `Default`; `Crop` ignores it anyway | Mechanically yes; user work | clip length | App dropped: runs to the end | decoder + encoder |
+| `copy_source`, timeline render / plain copy (`render_timeline_to`, `copy_source_file`) | Never | Mechanically yes; user work | file length (copy or packet render) | App dropped: runs to the end | file handles |
+| `App::save_metadata_changes` (`save_metadata_edit_in_place`) | Never | No: replaces the source at its last step; stopping loses the user's save (the source stays intact) | packet copy of the whole file | App dropped: runs to the end | demuxer/muxer, the staged file |
+| `App::copy_frame` (PNG encode in memory) | Never | Yes | ms | App dropped | one RGBA frame |
+| `App::keyframe_step` key index (`cut::keyframes` → `scan`) | as the scan row | Yes | as the scan row | another clip stepped (`key_index` replaced), App dropped | as the scan row |
+| `recent::spawn_thumbs`, one per file (`thumb`: probe + `frame`) | No Job flag; `fc::deadlined` per step | Yes | `probe`'s deadline + `THUMB_DEADLINE` (20 s) per decode | never before it finishes (`RecentRow` lives with the App); App dropped | demuxer + decoder |
+| `tick_cut_thumbs`, `cut-thumb` (`recent::frame` / `timeline_frame`) | No Job flag; `fc::deadlined` per decode | Yes | 20 s per decode; `timeline_frame` decodes twice, so 40 s | active clip changes (`CutThumbs::reset` clears `jobs` and `pending`), App dropped | demuxer + decoder |
+| `fc::deadlined` helper (behind probe, scan, thumbnails) | Its own flag, raised at the deadline; Filmcraft polls it between samples | Yes | until the flag is seen; forever if stuck in a kernel read (documented: abandoned, not joined) | its caller gives up at the deadline | file handle (+ decoder) |
+| `Player` reader (`player.rs`) | `Shared::cancel` and `closed`, between samples and in its park loop | Yes | parks at EOF until a seek; exits on `closed` | `Video` dropped (close, clip list change), backdrop player dropped when a clip loads | decoder (VideoToolbox session), frame cache up to `frame_cache_mb` |
+| Process preview worker (`processor_gui.rs`, `Worker`) | Each render's `Cancellation` (in `active`); `Mailbox::stop` between renders | Yes | lives as long as the `Panel`; one render at a time | `Panel` dropped (App dropped): `Drop` cancels the render, `Worker::drop` sets `stop` | kept processor sessions (models), host decoder (`Kept`), preview cache |
+| Export page job (`launch`, `export_page.rs`) | Its `Cancellation` and `copy_cancel`, per frame / per packet | Mechanically yes; user work | clip length × chain cost | `Page` dropped (App dropped): `Drop` calls `cancel()`, so the export STOPS | decoder, chain sessions, encoder, muxer, recovery record |
+| Watermark detection (`watermark::Task::spawn`) | `Task::cancel` per sampled frame (`Progress::checkpoint`) and Filmcraft via `with_cancel`; a stall watchdog (`STALL_SECONDS`) also ends it | Yes | sample count × decode; the watchdog bounds a stall | `watermark_task` set to `None` (mask changed, Stop, mode left, many more), App dropped | decoder |
 
-1. Which workers that are safe to stop do not read a flag today? Each is a
-   candidate for a one-line follow-up task (pass `cancel.flag()` to the reader
-   it already calls); list them, do not fix them here.
-2. Can detached work pile up? Find a sequence that starts a worker repeatedly
-   while earlier ones still run (closing and reopening a clip while a keyframe
-   scan runs; closing a window during an export; scrubbing while thumbnails
-   decode) and say how many threads can be alive at once and what bounds it.
-3. Does anything need ordering between workers beyond the existing thumbnail
-   guard? If yes, describe the case. Only then is a scheduler worth a task;
-   write none speculatively.
+**1. Safe to stop, flag not read today.** Background reads whose result is
+dropped with their owner:
+
+- the timeline scan and its re-scan, the key index scan: the Job flag is not
+  passed in, and `fc::deadlined` makes its own flag;
+- both thumbnail workers (`recent-thumb`, `cut-thumb`): same, through
+  `recent::decoded`;
+- `Cut::open`'s cue read: `media_io::cues` takes no flag.
+
+None is the one-line change the task hoped for: the reader they call takes no
+flag. A single follow-up covers four of them: let `fc::deadlined` take the
+caller's `&Cancel` and raise its own flag when that one is raised (or watch both),
+then pass `cancel` from `scan`, `keyframes` and `recent::decoded`. The cue read
+would need a flag parameter on `media_io::cues`. `copy_frame` is safe too, but it
+runs for milliseconds.
+
+The user-requested workers are not candidates, but they disagree on what
+dropping the owner means, which is worth an owner decision rather than a fix:
+the timeline's GOP repair (`Cut::cancel`) and the Export page's job (`Page::drop`)
+are cancelled when their owner goes, while the timeline's own export, the crop
+export, every `source_copy` render or copy, the mask save and the metadata save
+run to the end.
+
+**2. Can detached work pile up?** Yes, in three ways, none bounded by a count:
+
+- Closing and reopening the clip (or duplicating or adding sources, all of which
+  drop the `Cut`) while a scan runs: each `Cut::open` starts a scan Job thread
+  plus its `deadlined` helper and a cue thread. The waveform and frame readers of
+  the old `Cut` stop at their next block or packet; the scan and cues do not.
+  Alive at once: about 3 threads per open in the last 30 s (scan deadline), plus
+  cue reads for as long as their subtitle track takes. Nothing caps the opens.
+- Stepping keyframes (⌥←/⌥→) across different clips: each new clip replaces
+  `key_index` and starts another scan; up to 2 threads per clip stepped in the
+  last 30 s.
+- Switching the active clip in the timeline while posters decode:
+  `CutThumbs::reset` clears `pending`, which is what limits `cut-thumb` to 2, so
+  each switch allows 2 more. Each is bounded by 20 s per decode (40 s for a
+  changed-pixels poster), with a `deadlined` helper beside it: up to 4 threads
+  per switch in the last 40 s. Scrubbing does not add any: the seek guard holds
+  new starts while a seek is landing.
+
+Exports do not pile up within a window (each slot refuses a second start:
+`source_copy`, `crop_export`, `Cut::export`, the export queue's one worker), but
+closing a window does not stop the timeline export, crop export or
+`source_copy`. With `Desktop` opening a new `Runner` per window, each closed
+window can leave one of each running to the end of its clip. And on storage that
+hangs in the kernel, every `deadlined` miss leaves one thread behind for good, as
+`fc.rs` already documents.
+
+**3. Ordering beyond the thumbnail guard?** None needed. What exists is already
+enforced at the call sites: `Cut::start_encode` / `start_export` refuse while a
+scan, encode or export is running, and a finished encode starts the re-scan from
+`Cut::poll`; one `source_copy` at a time; the export page runs one job at a time
+and releases the preview's sessions first (`release_sessions`). The metadata save
+renames over a source that readers may have open, but on the supported local
+filesystems open readers keep the old inode, and `Cmd::RefreshSource` reopens
+afterwards. No case found needs a scheduler, so no task is written for one.
 
 ### R8. Wake the loop from jobs and stop keeping it hot for them
 

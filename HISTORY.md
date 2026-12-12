@@ -1,5 +1,26 @@
 # abner — history
 
+## 2026-12-12 — R53. Survey: what happens to a worker whose owner is gone
+
+A survey task; no code changed. The table (one row per production spawn site)
+and the three answers are in docs/REWRITE-TASKS.md under R53, as the task asks.
+In short:
+
+- No background read uses its Job flag except the frame reader. The scan, key
+  index and both thumbnail workers go through `fc::deadlined`, which makes its own
+  flag, so the follow-up is one change there (take the caller's `Cancel`), not a
+  one-liner per site. The cue read takes no flag at all.
+- Dropping the owner of user-requested work means different things today: the
+  timeline's GOP repair and the Export page's job are cancelled, while the
+  timeline export, crop export, `source_copy` work, mask save and metadata save
+  run to the end. Flagged for an owner decision.
+- Work piles up without a count bound when a clip is closed and reopened during
+  a scan (about 3 threads per open for 30 s), when keyframes are stepped across
+  clips, and when the timeline's active clip changes while posters decode
+  (`CutThumbs::reset` clears the 2-job cap). Deadlines bound each thread, except a
+  read stuck in the kernel.
+- No ordering beyond the existing thumbnail guard is needed; no scheduler task.
+
 ## 2026-12-12 — R7. Survey: the receivers that stay
 
 A survey task (docs/REWRITE-TASKS.md R7); no code changed. Every receiver that
