@@ -188,16 +188,7 @@ The fields, as of `e88e059`:
 
 ### R7. Survey the receivers that stay
 
-**Needs:** nothing. **Survey task.**
-
-For each of `App::movie_warnings`, the Process panel's `rx: Receiver<Event>`,
-the export job's `done`, `watermark::Task::receiver`, and the three receivers in
-`media_io.rs`, write two lines: what sends on it, and whether `Job` or `Stream`
-fits without changing its behaviour. The expected answer for most is "leave it":
-the panel and export page have their own cancel and progress protocols, and the
-`media_io` ones are pipeline stages inside one export. Convert only
-`watermark::Task` if it is a plain one-shot. Put the findings in the HISTORY
-entry.
+*(done 2026-12-12, see HISTORY.md)*
 
 ### R53. Survey: what happens to a worker whose owner is gone
 

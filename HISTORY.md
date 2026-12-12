@@ -1,5 +1,50 @@
 # abner — history
 
+## 2026-12-12 — R7. Survey: the receivers that stay
+
+A survey task (docs/REWRITE-TASKS.md R7); no code changed. Every receiver that
+is not a `Job` or `Stream` after R1 to R6, with what sends on it and whether one
+of those types fits without a behaviour change:
+
+- **`App::movie_warnings`** (`app.rs`). Sent by every export, encode and crop
+  job: the `WarningSender` is cloned into `Recipe::run` and friends, which report
+  a published movie's warnings (`encode_recovery::notify_warnings`). A
+  long-lived, many-sender channel that outlives any one worker. **Leave it.**
+- **Process panel `Worker::rx: Receiver<Event>`** (`processor_gui.rs`). Sent by
+  the one preview worker that lives across renders (fed through a
+  mutex-and-condvar `Mailbox`): `Frame`, `Progress` (`try_send`, dropped when the
+  bounded `sync_channel(FRAMES + 2)` is full), `Archived`, `Done`, each tagged with
+  a generation the UI filters on. Bounded, long-lived, own protocol; a `Stream`
+  ends with its worker and is unbounded. **Leave it.**
+- **Export page `Job::done`** (`export_page.rs`). One result, sent by the export
+  closure, but the thread is not started when the job is made: `launch` holds
+  the closure until the session queue runs it (one export at a time), and the
+  job also carries a pause gate, `Cancellation`, the `active` list and
+  `copy_cancel`. `Job::spawn` starts at once, so it would break the queue; tests
+  also build export jobs around a raw `done` channel. **Leave it.**
+- **`watermark::Task::receiver`** (`watermark.rs`). One result from the
+  "watermark detection" thread, so close to a one-shot, but not a plain one:
+  the task carries a frame-count `Progress` and a stall watchdog (`expired`)
+  that `poll_watermark` reads while it waits, its cancel flag must be an
+  `Arc<AtomicBool>` for Filmcraft's `with_cancel` (which `job::Cancel::flag`
+  cannot give, the same limit R5 met for `read_wave`), the ignored
+  `inspect_detection_clip` test waits on it with `recv_timeout`, which `Job` has
+  no form of, and six tests inject results through `Task::test_pending`'s
+  `Sender`. **Not converted.** Converting would mean adding a blocking wait and an
+  `Arc` accessor to `job.rs` and reshaping those tests; that belongs with R53/R8
+  if anyone wants it.
+- **`media_io.rs`.** The task file says three receivers; there are three
+  channels, met through four types. `AudioFeed::rx` (a `sync_channel(256)` per
+  audio stream, sent by its encoder thread in a `thread::scope`), `Feed::Thread`
+  (the chain's input, a `sync_channel(1)` from the reader thread), and the
+  writer's `frames` (`sync_channel(1)` from the chain thread, taken by
+  `write_frames` or `write_webp`). All are bounded for backpressure, read with a
+  blocking `recv` and fed from scoped threads that borrow the export's data;
+  `Job`/`Stream` are unbounded, non-blocking and detached. **Leave them.**
+
+So R1 to R6 converted every receiver that was a plain UI worker; what is left
+is protocols and pipeline stages, as expected.
+
 ## 2026-12-12 — R6. The thumbnail workers are `Job`s
 
 `Job::spawn_named(name, wake, f)` keeps a worker's thread name (it returns the
