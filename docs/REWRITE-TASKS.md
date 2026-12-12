@@ -102,7 +102,7 @@ before restructuring, and the larger structures (hit list, scenarios, crates,
 one text system) have to show a benefit before they spread. Work in this order:
 
 1. **Finish the job work and say what it delivered.** R4, R5, R6, R7, R53, R8.
-   Then R60, an owner decision: bring its design, do not implement it.
+   R60 (the job-service design) is done: it became TASKS.md items 26 to 31.
    R8's HISTORY entry states what `Job` and `Stream` actually changed (one way
    to deliver a result and wake the loop) and what they did not (see R53).
 2. **The frame grid: TASKS.md item 24.** R49, then R54. This is a correctness
@@ -298,7 +298,8 @@ afterwards. No case found needs a scheduler, so no task is written for one.
 cancel user work when its clip or window closes. Weighing the risks (a stray ⌘W or
 Backspace discarding a long render) led to a better structure instead: the
 process owns long-running jobs, windows only submit them, and only quitting stops
-them. R60 is now that design, for the owner to approve.
+them. R60 wrote that design up; the owner approved it, and it is TASKS.md items 26
+to 31.
 
 ### R8. Wake the loop from jobs and stop keeping it hot for them
 
@@ -328,89 +329,8 @@ job runs, and wakes when it finishes.
 
 ### R60. One job service for the process — **Owner decision**
 
-**Needs:** R8, R53. **Owner decision:** do not implement until the owner has
-approved the design below. The implementation is a product change and belongs in
-TASKS.md as numbered items once approved; this task is the design.
-
-**Problem (R53).** Each window owns its long-running work: `App` holds
-`crop_export` and `source_copy`, `Cut` holds its export and GOP repair, each
-window's Export page has its own queue. Dropping the owner means different things
-per worker (some cancel, most run on detached), and ⌘W / Backspace close a clip
-with no confirmation.
-
-**Design.**
-
-1. **Ownership.** A `Jobs` service owned by `Desktop` (`lib.rs`, which already
-   holds every `Runner` and the shared processor `registry`). Windows submit a
-   `Recipe` (`encode_recovery`: source, destination, operation, already
-   serialisable and free of window state) and get back a job id. Closing a clip
-   or a window never touches a submitted job.
-2. **One queue.** One job runs at a time across all windows, in submission order,
-   as the Export page's queue does now per window. The preview releases its
-   processor sessions before a job starts (`release_sessions`), as today.
-3. **Persistence is unchanged in kind.** The recipe is saved before work starts
-   (`Record::save`), so a crash or power loss is covered, not only a quit. Quitting
-   with jobs queued or running asks first: quit and offer them next launch, or wait.
-   Recovery on launch moves from each `Runner` (`recover_encodes`) to `Desktop`, so
-   it is offered once, not per window.
-4. **Resume means restart**, except the Matroska remux step that already
-   continues from its checkpoint. Continuing a half-done encode (writing it in
-   segments joined at keyframes) is a separate feature; name it in TASKS.md, do not
-   fold it in here.
-5. **Results go back to whoever asked, if still there.** A job that opens its
-   output as a source (`OpenExportAsSource`, "take as source") or that changed the
-   source in place (the metadata save's `RefreshSource`) sends that command to the
-   window that submitted it if it is still open, keyed by the window, not by
-   position. If it is gone, the result stays in the job list.
-6. **The UI.** First: the shared queue shown on every window's Export page, and
-   a Window-menu entry listing jobs with progress. A dedicated Jobs window later
-   only if the queue view is too cramped; it costs another `Runner` and GPU surface.
-7. **What stays inline.** The mask save (milliseconds, and its pixels live with
-   the clip) and Copy Frame as PNG stay window-owned `Job`s. So do the background
-   reads (scans, thumbnails, waveform, frame info): those should stop with their
-   owner, and R53's question 1 lists the change that lets them (`fc::deadlined`
-   taking the caller's `Cancel`).
-
-**Which workers move** (R53's table): the timeline's export and GOP repair
-(`Cut::start_export`, `start_encode`), the crop export (`App::export_crop`), every
-`source_copy` path (`export_timeline_metadata_clips`, the three in `copy_source`,
-`save_metadata_changes`), and the Export page's queue itself. R53's
-inconsistency resolves toward "runs to the end": nothing a window owns is
-user-requested long work any more.
-
-**Risks to keep in the implementation** (found while weighing the first answer):
-
-- `copy_sibling` copies straight to its final `…-copy` name and removes it only
-  on an I/O error. If the queue ever cancels it (quit choosing "cancel", a
-  Stop button), the partial file must be removed too.
-- Never check a cancel flag inside publishing: `publish_by_rename` claims the
-  destination with an empty file before renaming, and the metadata save's final
-  `rename` replaces the source.
-- A cancelled or interrupted export keeps its working file and recovery record by
-  design; the job list is where the user discards them.
-- The metadata save rewrites a file other windows may have open. On the
-  supported local filesystems open readers keep the old inode; every window
-  showing that path should get the refresh, not only the submitter.
-
-**Owner's answers (2026-12-12):**
-
-- **How many run at once: a user-set limit.** A new config key, `[jobs]
-  parallel` in `abner.default.toml` with its field in `config.rs` and a range
-  check (CLAUDE.md: "a new setting = a key in the default file + a field in the
-  struct"). Default 1, today's behaviour; the queue starts the next job whenever
-  fewer than `parallel` are running. Memory and decoder contention grow with it,
-  so the preview still releases its sessions before any job starts, and the
-  bound's upper limit should be small (say 1 to 8).
-- **Quit asks only if a job is running.** Jobs that are only queued are already
-  saved (`Record::save` happens on submit) and are offered at the next launch
-  without a prompt. A running job raises the question: quit and offer it next
-  launch, or wait.
-- **Every Export page shows the whole queue,** in order, with the jobs this
-  window submitted marked, so a waiting job's reason is visible.
-
-**Done when:** the owner has approved the design as a whole (the three
-questions are answered above) and the approved parts are numbered items in
-TASKS.md.
+*(done 2026-12-12, see HISTORY.md. The owner approved the design with answers to
+its three questions; it is TASKS.md items 26 to 31.)*
 
 ---
 

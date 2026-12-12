@@ -1,5 +1,26 @@
 # abner — history
 
+## 2026-12-12 — R60. A job service for the process: approved, now TASKS.md 26 to 31
+
+The owner's answer to R53 was first to cancel user work when its clip or window
+closes. Weighing the risks (⌘W and Backspace close a clip with no confirmation,
+so one stray key would discard a long render) led to a different structure,
+which the owner approved: long-running user work belongs to a process-level job
+service under `Desktop`, windows submit `Recipe`s, closing a clip or window never
+stops a job, and only quitting does (the recipe is already on disk from submit,
+so it is offered at the next launch). Answers to the design's questions: a
+user-set limit on concurrent jobs (`[jobs] parallel`, default 1), quitting asks
+only when a job is running, and every Export page shows the whole queue with its
+own jobs marked. The owner also gave a longer-range reason: Abner is meant to
+serve other Abner instances over the network one day, and a peer can only submit
+work described by data, so the service's boundary stays data only.
+
+The work is TASKS.md items 26 (the service and its limit), 27 (moving the
+window-owned work onto it, with the publishing and partial-file cautions), 28
+(quit and launch recovery at the process level), 29 (the Window-menu job list),
+30 (background reads stop with their owner, R53's question 1) and 31 (resuming
+an encode mid-way, later). TASKS.md item 25 now says R1 to R7 and R53 are done.
+
 ## 2026-12-12 — R53. Survey: what happens to a worker whose owner is gone
 
 A survey task; no code changed. The table (one row per production spawn site)
