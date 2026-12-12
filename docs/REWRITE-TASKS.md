@@ -1351,9 +1351,11 @@ MP4 and MKV from the same stream:
   `VideoSamples` (`count`, `pts`, `sample_at`) in its own request coordinates,
   but `MediaSource` does not expose it. Matroska opens LAZILY (Cues-driven, the
   fork's change): only the first span is indexed, and the full table needs the
-  cluster walk FilmCraft does on demand (`indexed()`). On the small 2-hour file
-  that walk is the 15 ms above; on a large 4K file it is I/O over every cluster
-  and was not measured.
+  cluster walk FilmCraft does on demand (`indexed()`). The 15 ms above was a
+  19 MB file already in the page cache, so it says nothing about I/O. The walk is
+  exactly what fork commit `11ebe47d` removed from the open: "a 2 GB, 27-minute
+  MKV not in the page cache took 3.7 s to its first picture (about 0.17 s once
+  cached), and on a network volume far longer".
 
 **3. Design.**
 
@@ -1380,11 +1382,22 @@ impl Grid {
 - **Fallback:** `None` (a source FilmCraft cannot index, or a failed walk) gives
   `Grid::from_rate`, today's behaviour behind the same type.
 - **When it is built:** by the reader before its first decode, published as
-  `Shared::grid: OnceLock<Grid>` (replacing the `(f64, u64)` pair) and read by
-  `App` through `Player::grid()`. For lazily opened Matroska this adds the
-  cluster walk to the open. **Owner question:** accept that, or start on the rate
-  grid and swap once the walk lands (which changes every cached frame's key and
-  means a flush mid-session)? Measure a large 4K MKV in R54 step 2 first.
+  `Shared::grid` (replacing the `(f64, u64)` pair) and read by `App` through
+  `Player::grid()`. For MP4 the table is in the header (`moov`), already read.
+  For lazily opened Matroska a whole table at open is NOT an option: it brings
+  back the cluster walk `11ebe47d` removed (3.7 s to first picture on a cold
+  2 GB file). **Owner question**, between:
+  - *Piecewise grid* (recommended): FilmCraft's lazy window already indexes the
+    spans around the frames asked for. `video_times` returns what is indexed so
+    far, and `Grid` is exact inside indexed spans and rate-based between them,
+    growing as the window grows. Steps and seeks always happen where the window
+    is, so they are exact; only a global frame NUMBER far from anything indexed
+    stays an estimate. The open stays as fast as now.
+  - *Rate grid, then swap:* walk the clusters on a background thread and swap
+    to the full table when it lands. The swap changes every cached frame's key
+    (a flush mid-session), and the walk competes with playback for the disk;
+    on a network volume that is the slow part.
+  Either way, measure a cold large 4K MKV in R54 step 2.
 - **Requests:** frame `i` is asked for at `time_of(i)` exactly (FilmCraft's
   nearest rounding lands on it); the quarter-period offset and `grid_index` go.
   Cache keys are `time_of(i)` in µs, so `shown_pts` is the container's time.
