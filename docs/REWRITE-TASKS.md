@@ -1302,6 +1302,129 @@ first.
    from its header (the item names a Matroska clip at 23.98 with a 23.976
    header) and a variable-frame-rate one, small enough for the suite.
 
+#### Findings (2026-12-12, at `f38d3cc`)
+
+**1. Every use of the rate.** "Bug path": the answer is wrong when the real rate
+differs from the header's. "Origin": correct timestamps, but in the container's
+own coordinates, which FilmCraft does not always use (see 2).
+
+| Place | What it does | Verdict |
+| --- | --- | --- |
+| `fc::timing` | period and count from the header rate × duration | bug path (count) |
+| `fc::request(index, frame_s)` | asks for frame `i` at `(i + 0.25) · frame_s` | bug path |
+| `player.rs` `grid_index`, `Shared::grid`, the clamp in `Player::seek` | target → grid frame | bug path |
+| reader `to_index` / `key_of` / `decode` | cache keys and requests on the grid | bug path: cached frames carry grid times, so `shown_pts` drifts |
+| reader `keyframe_before` | sync times mapped through `to_index` | bug path |
+| `Shared::animation` (`starts`), `animation_frame_time`, `animation_frame_duration` | real per-frame times for animated WebP | correct; folds into `Grid` |
+| `App::quantize` | seek-bar target to `round(t · fps) / fps` | bug path |
+| `App::step` | `from ± 0.5 / 1.5 periods`, then adopts the grid pts | bug path |
+| `App::fps_of` / `self.fps` | the FIRST clip's rate, used for every clip's steps | bug path with two clips of different rates |
+| resume target (`duration − 1/fps`), the shell's last-frame clamp, the cut edge's "last frame" (`now − 1/fps`) | "the frame before" by subtraction | bug path at ends |
+| frame number in the footer and the timeline (`(t · fps).round()`) | label | bug path (label drift) |
+| `fmt_tc` | non-drop timecode over the rounded rate | not affected: timecode is nominal by definition |
+| `0.5/fps` end-of-clip tests (backdrop, timeline thumb play), the `elsewhere` check, `pps / fps` zoom, detection `samples_count`, test tolerances | tolerances and sampling | not affected |
+| `Cut::frames`, `keys`, `next_frame`, `clip_end`, `on_key` (`media_metadata::timeline`) | real packet times | origin |
+| `App::split_target` fallback (`ceil(t · fps)`) when `Cut::frames` is empty | split point | bug path (only before the scan lands) |
+| `processor_gui` `source_frame` / `source_seek` / `Panel::shown` | source side of the output grid, on the header rate | bug path (source side); the output grid is the plugin's declared rate and stays |
+| `watermark` plan (`start · fps`, `at(i) + 0.25 · frame_s`) | detection frames by index | bug path |
+| `media_io` exports, GOP repair | iterate the container's own sample times | origin |
+| `recent` thumbnails, export review player | a time, or a `Player` | inherit whatever the player does |
+
+**2. Where real timestamps come from, and what they cost.** Measured with a
+temporary test on a 2-hour 23.976 fps clip (172,627 frames, 64×36, B-frames),
+MP4 and MKV from the same stream:
+
+- `media_metadata::timeline` (the packet table the timeline scan already reads)
+  takes 11 to 18 ms for either container; the table is about 1.4 MB as `i64`
+  µs. Packets come in DECODE order: the table must be sorted.
+- FilmCraft resolves a request as "the last sample presented at or before t",
+  after rounding t to the track's timebase to the NEAREST unit (so on 1 ms
+  Matroska the boundary sits 0.5 ms early). Its decoded `VideoFrame::pts` is
+  always 0 ("informational"), so a frame cannot tell its own time.
+- Coordinates: on a clip that starts at 0 both containers' table times are
+  exactly FilmCraft's frame boundaries (11 of 11 checked by which frame a request
+  returns). On clips remuxed with a 1.5 s start offset, MP4 still matched, but
+  FilmCraft REBASES a Matroska track to 0 while the packet table keeps 1.5 s:
+  every boundary was off by the offset. A table rebuilt from container metadata
+  is therefore wrong for such Matroska files.
+- FilmCraft already holds the right table: each container implements
+  `VideoSamples` (`count`, `pts`, `sample_at`) in its own request coordinates,
+  but `MediaSource` does not expose it. Matroska opens LAZILY (Cues-driven, the
+  fork's change): only the first span is indexed, and the full table needs the
+  cluster walk FilmCraft does on demand (`indexed()`). On the small 2-hour file
+  that walk is the 15 ms above; on a large 4K file it is I/O over every cluster
+  and was not measured.
+
+**3. Design.**
+
+```rust
+// src/grid.rs, beside the player: it is the player's truth.
+pub struct SourceTime(pub i64);          // µs, FilmCraft's request coordinates
+pub struct FrameIndex(pub u64);
+pub struct Grid { starts: Arc<[i64]> }   // sorted presentation times, µs
+impl Grid {
+    pub fn from_times(starts: Arc<[i64]>) -> Self;
+    pub fn from_rate(frame_s: f64, frames: u64) -> Self; // today's grid, same type
+    pub fn frame_at(&self, t: SourceTime) -> FrameIndex;  // last start <= t, clamped
+    pub fn time_of(&self, f: FrameIndex) -> SourceTime;
+    pub fn len(&self) -> u64;
+}
+```
+
+- **Source of the table:** a new `MediaSource` method in the pinned FilmCraft
+  fork, `fn video_times(&self) -> Option<Arc<[Tick]>>`, returning the
+  `VideoSamples` presentation times in request coordinates (sorted), with a
+  default of `None`; proposed upstream like the fork's other commits. Rebuilding
+  it in abner from `media_metadata` would have to copy FilmCraft's Matroska
+  rebase rule and would break silently when that rule changes.
+- **Fallback:** `None` (a source FilmCraft cannot index, or a failed walk) gives
+  `Grid::from_rate`, today's behaviour behind the same type.
+- **When it is built:** by the reader before its first decode, published as
+  `Shared::grid: OnceLock<Grid>` (replacing the `(f64, u64)` pair) and read by
+  `App` through `Player::grid()`. For lazily opened Matroska this adds the
+  cluster walk to the open. **Owner question:** accept that, or start on the rate
+  grid and swap once the walk lands (which changes every cached frame's key and
+  means a flush mid-session)? Measure a large 4K MKV in R54 step 2 first.
+- **Requests:** frame `i` is asked for at `time_of(i)` exactly (FilmCraft's
+  nearest rounding lands on it); the quarter-period offset and `grid_index` go.
+  Cache keys are `time_of(i)` in µs, so `shown_pts` is the container's time.
+- **Animations:** `starts` becomes `Grid::from_times`; `animation_frame_time`
+  and the separate `starts` branches in the reader go, since every clip has a
+  real table.
+- **`App`:** `step` targets `grid.time_of(frame_at(from) ± 1)` of the FOCUSED
+  clip and adopts it (no half-period nudges); `quantize` snaps to the nearer of
+  `time_of(frame_at(t))` and the next start, as `round` does today; the "frame
+  before" uses `frame_at(t) − 1`; the frame number shown is `frame_at(t)`. The
+  master clock stays `f64` seconds; `SourceTime` exists only inside the player
+  and `Grid`, converted at `Player`'s methods.
+- **Stays `f64` and rate-based:** `fmt_tc`, the end-of-clip and `elsewhere`
+  tolerances, the zoom threshold, detection sampling, test tolerances,
+  `self.fps` for display.
+- **Out of R54, found here:** the origin rows (`Cut::frames`/`keys`, exports, GOP
+  repair) read raw container times. If FilmCraft rebases Matroska and these do
+  not, a Matroska clip whose timestamps do not start at 0 has its timeline and
+  export ranges off by the start offset relative to what the player shows. Only
+  the player side was measured; this wants its own check (a TASKS.md item) once
+  `video_times` exists, since the same table would serve both. The processor
+  page's source side and the watermark plan also move to `Grid` after R54.
+
+**4. Test clips** (ffmpeg, as the suite already does; `mkvpropedit` is the one
+new tool, and tests that need it skip without it, like the ffmpeg ones):
+
+- **Header disagrees with the stream, exaggerated:** 2 s at 25 fps into MKV,
+  then `mkvpropedit clip.mkv --edit track:v1 --set default-duration=41666666`
+  (a 24 fps header; checked: mkvinfo reads 24.000 over 50 packets). FilmCraft's Matroska rate is `DefaultDuration` when present,
+  so the header claims 48 frames over 50 real ones. The true 23.98-in-23.976
+  case drifts one frame in 6000 (over 250 s): keep that as an ignored test.
+  MP4 has no such field (FilmCraft takes the rate from the median sample
+  duration), so this case is Matroska only.
+- **Variable rate:** a 30 fps source, `-frames:v 45 -vf
+  "setpts='if(lt(N,30),N/30,1+(N-30)/15)/TB'" -fps_mode passthrough`: 1 s at
+  30 fps then 1 s at 15 fps, as MP4 and MKV (checked: steps of 1/30 s, then
+  1/15 s from 1.0 s).
+- **Start offset:** the constant-rate clip remuxed with `-c copy
+  -output_ts_offset 1.5` into MKV, the case that showed the rebase.
+
 **Done when:** the table is complete, the design is written here, and the owner
 has read it. It changes how frames are named, which is the product; do not
 start R54 on an unread design.
