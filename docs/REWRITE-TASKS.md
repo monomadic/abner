@@ -176,23 +176,7 @@ The fields, as of `e88e059`:
 
 ### R4. Convert `Cut`'s one-shot receivers
 
-**Needs:** R1.
-
-Fields: `scan`, `cue_rx`, `encode`, `export` in `Cut` (`src/cut.rs`).
-
-1. `Cut` has no access to `App::wake`. Give `Cut` its own `wake: Notify` field,
-   passed to its constructor by `App` (pass `self.wake.clone()`). Tests that
-   build a `Cut` directly pass a no-op.
-2. Convert the four fields as in R2. Replace the local `fn take` inside
-   `Cut::poll` with `crate::job::take` and delete the local one.
-3. `Cut` already has `cancel: Arc<AtomicBool>` and `frame_cancel`, raised in its
-   `Drop`. Leave both fields and the `Drop` alone in this task. Where a worker
-   closure captured `cut.cancel.clone()`, it keeps doing so.
-4. Inside `Cut::poll`, a finished `encode` spawns a new scan. That spawn becomes
-   a `Job::spawn` too.
-
-**Done when:** `cut.rs` has no `Option<Receiver<…>>` for these four, the local
-`take` is gone, checks pass.
+*(done 2026-12-12, see HISTORY.md)*
 
 ### R5. Add a streaming job and convert `frame_rx` and `wave_rx`
 

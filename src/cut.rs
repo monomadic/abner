@@ -18,6 +18,8 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use crate::job::{Job, take};
+use crate::player::Notify;
 use serde::{Deserialize, Serialize};
 
 /// Waveform resolution: peaks per second of audio.
@@ -194,7 +196,7 @@ pub struct Cut {
     frame_rx: Option<Receiver<Vec<FrameInfo>>>,
     frame_cancel: Arc<AtomicBool>,
     frame_zoom_limit: f64,
-    encode: Option<Receiver<Result<PathBuf, String>>>,
+    encode: Option<Job<Result<PathBuf, String>>>,
     pub reload: Option<PathBuf>,
     pub chapters: Vec<Chapter>,
     /// Chapters were added here, so an export has something to write even
@@ -223,13 +225,15 @@ pub struct Cut {
     /// After the release: how far (0..1, `SETTLE_S`) the gaps the drag
     /// opened have closed, and the cuts it settles (another edit ends it).
     settle: Option<(f64, Vec<(f64, f64)>)>,
-    scan: Option<Receiver<Result<Scan, String>>>,
-    cue_rx: Option<Receiver<Vec<Cue>>>,
+    scan: Option<Job<Result<Scan, String>>>,
+    cue_rx: Option<Job<Vec<Cue>>>,
     wave_rx: Option<Receiver<Vec<u8>>>,
-    export: Option<Receiver<Result<Vec<PathBuf>, String>>>,
+    export: Option<Job<Result<Vec<PathBuf>, String>>>,
     pub exported: Vec<PathBuf>,
     /// Cancels Filmcraft waveform decoding when the mode is dropped.
     cancel: Arc<AtomicBool>,
+    /// Called by every `Job` the model spawns when it finishes (`App::wake`).
+    wake: Notify,
 }
 
 impl Drop for Cut {
@@ -241,7 +245,7 @@ impl Drop for Cut {
 
 impl Cut {
     /// The model alone, no workers: what the tests drive.
-    pub fn new(path: &Path, duration: f64) -> Self {
+    pub fn new(path: &Path, duration: f64, wake: Notify) -> Self {
         Self {
             path: path.to_path_buf(),
             duration,
@@ -269,28 +273,25 @@ impl Cut {
             wave_rx: None,
             export: None, exported: Vec::new(),
             cancel: Arc::new(AtomicBool::new(false)),
+            wake,
         }
     }
 
     /// The model plus its three readers, each on a worker.
-    pub fn open(path: &Path, duration: f64) -> Self {
-        let mut cut = Self::new(path, duration);
+    pub fn open(path: &Path, duration: f64, wake: Notify) -> Self {
+        let mut cut = Self::new(path, duration, wake);
         if let Err(error) = cut.load_project() {
             log::warn!("timeline project could not load: {error}");
             cut.status = format!("Timeline project could not load: {error}");
         }
-        let (tx, rx) = channel();
         let p = path.to_path_buf();
-        std::thread::spawn(move || {
-            let _ = tx.send(scan(&p).map_err(|e| e.to_string()));
-        });
-        cut.scan = Some(rx);
-        let (tx, rx) = channel();
+        cut.scan = Some(Job::spawn(&cut.wake, move |_cancel| {
+            scan(&p).map_err(|e| e.to_string())
+        }));
         let p = path.to_path_buf();
-        std::thread::spawn(move || {
-            let _ = tx.send(read_cues(&p));
-        });
-        cut.cue_rx = Some(rx);
+        cut.cue_rx = Some(Job::spawn(&cut.wake, move |_cancel| {
+            read_cues(&p)
+        }));
         let (tx, rx) = channel();
         let p = path.to_path_buf();
         let cancel = cut.cancel.clone();
@@ -388,13 +389,6 @@ impl Cut {
 
     /// Take whatever the workers have finished.
     pub fn poll(&mut self) {
-        fn take<T>(slot: &mut Option<Receiver<T>>) -> Option<Option<T>> {
-            match slot.as_ref()?.try_recv() {
-                Ok(v) => { *slot = None; Some(Some(v)) }
-                Err(TryRecvError::Disconnected) => { *slot = None; Some(None) }
-                Err(TryRecvError::Empty) => None,
-            }
-        }
         match take(&mut self.scan) {
             Some(Some(Ok(scan))) => {
                 if !self.chapters_edited { self.chapters = scan.chapters; }
@@ -446,8 +440,7 @@ impl Cut {
                 self.start_frame_reader();
                 self.reload = Some(path.clone());
                 self.status = "Encoded split GOPs; original source preserved".into();
-                let (tx, rx) = channel(); self.scan = Some(rx);
-                std::thread::spawn(move || { let _ = tx.send(scan(&path).map_err(|e| e.to_string())); });
+                self.scan = Some(Job::spawn(&self.wake, move |_cancel| scan(&path).map_err(|e| e.to_string())));
             }
             Some(Some(Err(e))) => self.status = format!("Encode failed: {e}"),
             Some(None) => self.status = "Encode failed: worker stopped".into(),
@@ -1217,8 +1210,7 @@ impl Cut {
             Ok(job) => job,
             Err(error) => { self.status = format!("Could not save encode: {error:#}"); return; }
         };
-        let (tx, rx) = channel(); self.encode = Some(rx);
-        std::thread::spawn(move || { let _ = tx.send(job.run(&cancel, &warnings).map_err(|e| e.to_string())); });
+        self.encode = Some(Job::spawn(&self.wake, move |_job_cancel| job.run(&cancel, &warnings).map_err(|e| e.to_string())));
     }
 
     // ---- export ----
@@ -1266,13 +1258,10 @@ impl Cut {
                 Err(error) => { self.status = format!("Could not save encode: {error:#}"); return; }
             }
         }
-        let (tx, rx) = channel();
-        self.export = Some(rx);
-        std::thread::spawn(move || {
-            let result = jobs.into_iter().map(|job| job.run(&Default::default(), &warnings)).collect::<anyhow::Result<Vec<_>>>()
-                .map_err(|e| format!("{e:#}"));
-            let _ = tx.send(result);
-        });
+        self.export = Some(Job::spawn(&self.wake, move |_cancel| {
+            jobs.into_iter().map(|job| job.run(&Default::default(), &warnings)).collect::<anyhow::Result<Vec<_>>>()
+                .map_err(|e| format!("{e:#}"))
+        }));
     }
 }
 
@@ -1624,28 +1613,28 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("abner_save_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let clip = dir.join("source.mp4");
-        let mut cut = Cut::new(&clip, 10.0);
+        let mut cut = Cut::new(&clip, 10.0, std::sync::Arc::new(|| {}));
         cut.edit.cuts = vec![(2.0, 3.0)];
         cut.edit.splits = vec![1.0, 5.0];
         cut.snap = Snap::Frame;
         cut.chapters = vec![Chapter { start: 4.0, title: "Scene".into(), uid: Some(7) }];
         cut.chapters_edited = true;
         let sidecar = cut.save_project().unwrap();
-        let mut reopened = Cut::new(&clip, 10.0);
+        let mut reopened = Cut::new(&clip, 10.0, std::sync::Arc::new(|| {}));
         reopened.load_project().unwrap();
         assert_eq!(reopened.edit, cut.edit);
         assert_eq!(reopened.snap, Snap::Frame);
         assert_eq!(reopened.chapters[0].title, "Scene");
         assert_eq!(reopened.chapters[0].uid, Some(7), "the source chapter's identity survives a save");
         assert!(reopened.chapters_edited);
-        assert!(Cut::new(&clip, 12.0).load_project().is_err());
+        assert!(Cut::new(&clip, 12.0, std::sync::Arc::new(|| {})).load_project().is_err());
         std::fs::remove_file(sidecar).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
     fn gop_selection_and_zoom_ceiling_do_not_expand_to_the_clip() {
-        let mut c=Cut::new(Path::new("test.mp4"),0.1);
+        let mut c=Cut::new(Path::new("test.mp4"),0.1, std::sync::Arc::new(|| {}));
         c.set_keys(vec![0.0,0.04,0.08]);
         assert_eq!(c.gop_at(0.04),Some((0.04,0.08)));
         assert_eq!(c.gop_at(0.099),Some((0.08,0.1)));
@@ -1684,7 +1673,7 @@ mod tests {
 
     /// 60 s with a keyframe every 2 s, and one 6 s GOP at 40–46.
     fn model() -> Cut {
-        let mut cut = Cut::new(Path::new("/tmp/clip.mp4"), 60.0);
+        let mut cut = Cut::new(Path::new("/tmp/clip.mp4"), 60.0, std::sync::Arc::new(|| {}));
         cut.set_keys((0..30).map(|i| i as f64 * 2.0).filter(|k| !(*k > 40.0 && *k < 46.0)).collect());
         cut
     }
@@ -1708,7 +1697,7 @@ mod tests {
 
     #[test]
     fn split_encoding_requires_complete_ip_only_gop() {
-        let mut cut = Cut::new(Path::new("source.mp4"), 2.0);
+        let mut cut = Cut::new(Path::new("source.mp4"), 2.0, std::sync::Arc::new(|| {}));
         cut.keys = vec![0.0, 1.0];
         cut.gops = vec![Gop { start: 0.0, end: 1.0, packets: 4, bytes: 100 }];
         cut.frames = vec![0.0, 0.25, 0.5, 0.75];
@@ -1963,7 +1952,7 @@ mod tests {
             assert!(gop.bytes > 0);
             assert!((gop.end - gop.start - 1.0).abs() < 1e-5);
         }
-        let mut cut = Cut::new(&clip, 6.0);
+        let mut cut = Cut::new(&clip, 6.0, std::sync::Arc::new(|| {}));
         cut.set_keys(found.keys);
         let (tx, rx) = channel();
         read_wave(&clip, &Arc::new(AtomicBool::new(false)), &tx);
@@ -2028,7 +2017,7 @@ mod tests {
 
     #[test]
     fn gop_stats_name_the_median_and_the_longest() {
-        let mut c = Cut::new(Path::new("x.mp4"), 30.0);
+        let mut c = Cut::new(Path::new("x.mp4"), 30.0, std::sync::Arc::new(|| {}));
         assert!(c.gop_stats().is_none());
         c.set_keys(vec![0.0, 2.0, 4.0, 10.0, 12.0]);
         assert_eq!(c.gop_stats(), Some((5, 2.0, 6.0)));
@@ -2036,7 +2025,7 @@ mod tests {
 
     #[test]
     fn added_chapters_sort_refuse_near_duplicates_and_move_with_the_cuts() {
-        let mut c = Cut::new(Path::new("x.mp4"), 60.0);
+        let mut c = Cut::new(Path::new("x.mp4"), 60.0, std::sync::Arc::new(|| {}));
         assert_eq!(c.add_chapter(30.0), Some(1));
         assert_eq!(c.add_chapter(10.0), Some(1), "inserted in time order");
         assert_eq!(c.add_chapter(10.3), None, "within half a second of one that exists");
@@ -2080,7 +2069,7 @@ mod native_wave_tests {
     /// lanes place them with `pos`, and that is the time an export gives them.
     #[test]
     fn chapters_and_cues_move_with_their_frames() {
-        let mut cut = Cut::new(Path::new("test.mp4"), 12.);
+        let mut cut = Cut::new(Path::new("test.mp4"), 12., std::sync::Arc::new(|| {}));
         cut.snap = Snap::Frame;
         cut.chapters = [0.5, 2.5, 4., 6.5, 11.].iter().enumerate()
             .map(|(i, t)| Chapter { start: *t, title: format!("Chapter {}", i + 1), uid: None }).collect();
@@ -2120,7 +2109,7 @@ mod native_wave_tests {
     /// sits against it.
     #[test]
     fn the_timeline_closes_up_over_cuts() {
-        let mut cut = Cut::new(Path::new("test.mp4"), 10.);
+        let mut cut = Cut::new(Path::new("test.mp4"), 10., std::sync::Arc::new(|| {}));
         cut.snap = Snap::Frame;
         cut.split(4.);
         cut.split(7.);
@@ -2150,7 +2139,7 @@ mod native_wave_tests {
     /// stays closed throughout, and regained material opens at once.
     #[test]
     fn an_edge_drag_holds_its_gap_open_until_the_release() {
-        let mut cut = Cut::new(Path::new("test.mp4"), 10.);
+        let mut cut = Cut::new(Path::new("test.mp4"), 10., std::sync::Arc::new(|| {}));
         cut.snap = Snap::Frame;
         cut.split(4.);
         cut.split(7.);
@@ -2187,7 +2176,7 @@ mod native_wave_tests {
 
     #[test]
     fn pipeline_ranges_follow_split_trim_clear_and_undo() {
-        let mut cut = Cut::new(Path::new("test.mp4"), 10.);
+        let mut cut = Cut::new(Path::new("test.mp4"), 10., std::sync::Arc::new(|| {}));
         let stages = vec![("test.stage".into(), serde_json::json!({"mix": 0.75}))];
         cut.split(4.);
         cut.set_pipeline(crate::spatial::ClipPipeline { start: 4., end: 10., stages: stages.clone(), presets: Default::default() });
@@ -2206,7 +2195,7 @@ mod native_wave_tests {
     }
 
     #[test] fn crops_inherit_split_trim_undo_and_round_trip() {
-        let mut cut=Cut::new(Path::new("test.mp4"),10.);
+        let mut cut=Cut::new(Path::new("test.mp4"),10., std::sync::Arc::new(|| {}));
         let full=crate::mask::Crop{x:0.,y:0.,w:320.,h:180.};
         let crop=crate::mask::Crop{x:40.,y:20.,w:120.,h:100.};
         cut.inherit_crop(Some(full));cut.split(5.);cut.set_crop(5.,10.,crop);

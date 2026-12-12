@@ -2537,7 +2537,7 @@ impl App {
             if timeline {
                 let matroska = self.videos[slot].info.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mkv"));
                 self.t = (if matroska { self.t } else { self.t - start }).clamp(0., (duration - 0.001).max(0.));
-                let mut cut = self.cut.take().unwrap_or_else(|| Cut::new(&self.videos[slot].info.path, duration));
+                let mut cut = self.cut.take().unwrap_or_else(|| Cut::new(&self.videos[slot].info.path, duration, self.wake.clone()));
                 if matroska {
                     // The Matroska source keeps its full packet timeline; the
                     // Ordered Edition supplies the presentation trim. Keep the
@@ -2550,7 +2550,7 @@ impl App {
                     cut.status = format!("Media saved; recovery state update failed: {error}");
                     self.notify(cut.status.clone());
                 }
-                self.cut = Some(Cut::open(&self.videos[slot].info.path, duration));
+                self.cut = Some(Cut::open(&self.videos[slot].info.path, duration, self.wake.clone()));
                 self.cut_mode = true;
             } else if old_crop.is_some()
                 && let Some(cut) = self.cut.as_mut() {
@@ -6564,7 +6564,7 @@ impl App {
             let info = &self.videos[self.active].info;
             if self.cut_video != self.active || self.cut.as_ref().is_none_or(|c| c.path != info.path) {
                 self.cut_video = self.active;
-                self.cut = Some(Cut::open(&info.path, info.duration));
+                self.cut = Some(Cut::open(&info.path, info.duration, self.wake.clone()));
                 self.cut.as_mut().unwrap().inherit_crop(self.videos[self.active].input_crop);
             }
             self.zoom = 1.0;
@@ -13180,7 +13180,7 @@ mod tests {
         let Some(clip) = test_clip() else { return };
         let mut app = mk_app(&clip, 2);
         assert_eq!(app.encode_status().0, "STREAM COPY");
-        let mut cut = crate::cut::Cut::new(&clip, 4.0);
+        let mut cut = crate::cut::Cut::new(&clip, 4.0, std::sync::Arc::new(|| {}));
         cut.set_keys(vec![0.0, 1.0, 2.0, 3.0]);
         cut.snap = crate::cut::Snap::Frame;
         cut.set_in(0.5);

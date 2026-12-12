@@ -1,5 +1,18 @@
 # abner — history
 
+## 2026-12-12 — R4. `Cut`'s one-shot receivers are `Job`s
+
+`scan`, `cue_rx`, `encode` and `export` in `Cut` are `Option<Job<…>>`, spawned
+with `Job::spawn(&self.wake, …)` (the scan and cue reads in `Cut::open`, the
+re-scan `Cut::poll` starts after an encode, `start_encode`, `start_export`).
+`Cut::poll`'s local `take` is gone: `cut.rs` imports `crate::job::take`, which has
+the same shape, so the four `match take(…)` blocks are unchanged, status lines
+included. `Cut` has its own `wake: Notify`, passed to `Cut::new` and `Cut::open`;
+`App` passes `self.wake.clone()` at its three call sites and the fifteen tests that
+build a `Cut` pass a no-op. `Cut::cancel`, `frame_cancel` and `Drop` are untouched,
+and the encode worker still runs with the `Cut`'s own `cancel` flag (its `Job`
+flag goes unread). `frame_rx` and `wave_rx` stay channels until R5.
+
 ## 2026-12-12 — R3. `KeyIndex::rx` is a `Job`
 
 The keyframe read that ⌥← / ⌥→ start outside the timeline
