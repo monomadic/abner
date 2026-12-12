@@ -267,18 +267,22 @@ answer to cancellation, progress, and waking the event loop. `cut.rs` has a loca
 **Instead.**
 
 ```rust
-struct Job<T> { rx: Receiver<T>, cancel: Cancel, progress: Arc<Progress> }
+struct Job<T> { rx: Receiver<T>, cancel: Cancel }
 
 impl<T> Job<T> {
-    fn spawn(wake: &Waker, f: impl FnOnce(&Cancel, &Progress) -> T + Send) -> Job<T>;
+    fn spawn(wake: &Notify, f: impl FnOnce(&Cancel) -> T + Send) -> Job<T>;
     fn poll(&mut self) -> Poll<T>;      // Pending | Ready(T) | Gone
 }
 impl<T> Drop for Job<T> { /* raises cancel */ }
 ```
 
-Dropping a job raises its cancel flag, for a worker that reads it (see below:
-most do not). Every job wakes the loop the same way when it finishes.
-A streaming variant covers thumbnails and the preview worker.
+As built (`src/job.rs`, R1 to R8) there is no progress handle: no converted
+worker reports progress. Dropping a job raises its cancel flag, for a worker
+that reads it (see below: most do not). Every job calls the runner's waker once
+when it finishes (`App::set_wake`, R8), so the loop need not stay hot while one
+runs. The streaming variant, `Stream<T>`, carries the timeline's frame info and
+waveform; the recent and timeline thumbnails are one `Job` per file, and the
+preview worker and the other receivers R7 lists stay as they are.
 
 **What it buys.** One way to hand back a result, to tell "still running" from
 "ended without a value", and to wake the loop when a worker ends.
@@ -287,12 +291,14 @@ A streaming variant covers thumbnails and the preview worker.
 claimed two things the type does not deliver.
 
 - *Cancellation.* Dropping a job raises a flag. Work stops only if the worker
-  reads it, and after the first conversions (R1 to R3) none does: the mask
-  save, the crop export and the frame copy must finish what they write, and the
-  others simply were not written to check. So "dropping a job cancels it" is
-  true of the flag and false of the work. Which workers could honour it, and
-  whether detached work can pile up when a clip or window closes, is a survey
-  (R53) before it is a claim.
+  reads it, and only one does: the timeline's frame-info reader (R5) stops at
+  its next packet. The mask save, the crop export and the frame copy must finish
+  what they write, and the others were not written to check. So "dropping a job
+  cancels it" is true of the flag and false of the work. R53 surveyed which
+  workers could honour it and found that detached work can pile up when a clip
+  or window closes; the background reads are TASKS.md item 30, and long user
+  work moves to a process-level job service (items 26 to 29) that outlives
+  windows instead of being cancelled with them.
 - *Scheduling.* "Attention owns the decoder" does not become a job-runner
   priority: there is no runner, only threads, and the thumbnail guard stays the
   explicit check it is. A scheduler would be a separate design, justified by a

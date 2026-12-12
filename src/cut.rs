@@ -384,6 +384,11 @@ impl Cut {
     }
 
     /// Take whatever the workers have finished.
+    /// Use the loop's waker for jobs spawned from now on (`App::set_wake`).
+    pub fn set_wake(&mut self, wake: Notify) {
+        self.wake = wake;
+    }
+
     pub fn poll(&mut self) {
         match take(&mut self.scan) {
             Some(Some(Ok(scan))) => {

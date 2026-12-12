@@ -1,5 +1,43 @@
 # abner — history
 
+## 2026-12-12 — R8. Jobs wake the loop; Phase 1 done
+
+`App::set_wake` takes the runner's `notify` (the same waker the players use),
+right after `Runner::new` builds it, and hands it to the open `Cut`
+(`Cut::set_wake`); every `Job` and `Stream` spawned later calls it when it
+ends. Until this change `App::wake` was a no-op, so a finished job was found by
+the next tick. The loop no longer stays hot for a pending source copy, and the
+launch window's 100 ms re-poll no longer runs for pending recent thumbnails or a
+source copy: both jobs wake it themselves. Decisions on each job term:
+`source_copy.is_some()` in `animating` removed (its only display is a static
+status line); `recent.pending()` and `source_copy.is_some()` in the launch
+window's re-poll removed (`RecentRow::pending` had no other caller and went with
+it); `export_page.has_jobs()` kept in both, because the Export page's queue is
+not a converted job and draws a moving progress bar. The mask save, crop export,
+frame copy, and every `Cut` job were never terms there. New test:
+`finished_jobs_call_the_installed_wake`.
+
+Checks by hand: an idle paused window (`--mask` on a 720p clip) runs at about
+3 to 4% CPU in `top`, the same as the build before this change, so the
+"no CPU when idle" baseline is not zero for reasons outside R8 (not
+investigated). The mask save's "Saved …" was not checked in the window: it
+needs an `S` key press, and the brief forbids injected keystrokes. The new test
+covers the same wake path with Copy Frame.
+
+**What Phase 1 delivered.** One way to hand back a worker's result (`Job`,
+`Stream`, `job::take`), to tell "still running" (`Pending`) from "ended without
+a value" (`Gone`, including a panic), and now to wake the loop when a worker
+ends. It did not make work stop when its owner goes: dropping a job raises a
+flag that only the frame-info reader reads. It added no scheduling. R53's
+answers: the background reads ignore the flag because `fc::deadlined` makes its
+own (TASKS.md item 30); detached work piles up when a clip is closed and
+reopened mid-scan, when keyframe steps cross clips, and when the timeline's clip
+changes while posters decode; and user work runs on after its window closes,
+which the owner chose to make the rule through a process-level job service
+(TASKS.md items 26 to 29). REWRITE-NOTES.md §5 is corrected to match: no
+progress handle, `Notify` not `Waker`, what `Stream` carries, and which worker
+reads the flag.
+
 ## 2026-12-12 — R60. A job service for the process: approved, now TASKS.md 26 to 31
 
 The owner's answer to R53 was first to cancel user work when its clip or window

@@ -302,8 +302,8 @@ pub struct App {
     /// takes the bytes (`take_frame_png`) and puts them on the pasteboard,
     /// which only it can reach.
     frame_copy: Option<Job<FramePngResult>>,
-    /// Called by every `Job` this app spawns when it finishes. A no-op until
-    /// the runner installs the loop's waker (REWRITE-TASKS R8).
+    /// Called by every `Job` this app spawns when it finishes: the runner's
+    /// waker (`set_wake`), a no-op until it is installed and in tests.
     wake: crate::player::Notify,
     /// A transient line for the status bar (`notify`), shown for `NOTICE_S`.
     notice: Option<(String, Instant)>,
@@ -580,10 +580,6 @@ impl RecentRow {
     /// so tiles don't reshuffle as workers finish in their own order.
     fn shown(&self) -> Vec<usize> {
         self.tiles.iter().enumerate().filter(|(_, t)| !t.failed()).map(|(i, _)| i).take(recent::SHOWN).collect()
-    }
-
-    fn pending(&self) -> bool {
-        !self.workers.is_empty()
     }
 
     /// Pick up a new list: keep tiles already probed, spawn workers for
@@ -2661,6 +2657,13 @@ impl App {
         (at.elapsed().as_secs_f32() < NOTICE_S).then_some(text.as_str())
     }
 
+    /// The loop's waker, called by every `Job` this app (and its `Cut`) spawns
+    /// when it finishes. The runner installs it right after building it.
+    pub fn set_wake(&mut self, wake: crate::player::Notify) {
+        if let Some(cut) = &mut self.cut { cut.set_wake(wake.clone()); }
+        self.wake = wake;
+    }
+
     pub fn take_cmds(&mut self) -> Vec<Cmd> {
         std::mem::take(&mut self.cmds)
     }
@@ -4041,9 +4044,10 @@ impl App {
                 desc.redraw_at =
                     Some(Instant::now() + std::time::Duration::from_secs_f64(1.0 / b.fps.max(1.0)));
             }
-            // Thumbnail workers still out: look again soon even without a
-            // moving floor to pace the loop.
-            if self.recent.pending() || self.export_page.has_jobs() || self.source_copy.is_some() {
+            // An export still out: look again soon even without a moving
+            // floor to pace the loop. Thumbnail and source-copy jobs wake
+            // the loop themselves when they finish.
+            if self.export_page.has_jobs() {
                 let soon = Instant::now() + std::time::Duration::from_millis(100);
                 desc.redraw_at = Some(desc.redraw_at.map_or(soon, |t| t.min(soon)));
             }
@@ -4473,7 +4477,7 @@ impl App {
                 crate::workspace_theme::light(&mut items[overlay_start..]);
             }
         }
-        let animating = self.source_copy.is_some() || self.export_page.has_jobs() || self.export_page.playing() || self.processors.animating()
+        let animating = self.export_page.has_jobs() || self.export_page.playing() || self.processors.animating()
             || (self.export_page.open && self.export_page.queue_fold.animating())
             || self.playing
             || !self.started
@@ -12064,6 +12068,27 @@ mod tests {
             app.take_cmds().as_slice(),
             [Cmd::CopyPathname(path)] if path == &focused
         ));
+    }
+
+    /// R8: a finished job wakes the loop through the runner's waker, so the
+    /// loop need not stay hot while one runs.
+    #[test]
+    fn finished_jobs_call_the_installed_wake() {
+        let Some(clip) = test_clip() else { return };
+        let mut app = mk_app(&clip, 1);
+        let wakes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = wakes.clone();
+        app.set_wake(std::sync::Arc::new(move || { count.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }));
+        assert!(tick_until(&mut app, Duration::from_secs(10), |a| a.videos[0].delivered), "no frame delivered");
+        let before = wakes.load(std::sync::atomic::Ordering::SeqCst);
+        app.menu(crate::open::MenuAction::CopyFrame);
+        assert!(app.frame_copy.is_some());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while wakes.load(std::sync::atomic::Ordering::SeqCst) == before {
+            assert!(Instant::now() < deadline, "the finished job never woke the loop");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.take_frame_png().is_some(), "woken before the result was readable");
     }
 
     #[test]

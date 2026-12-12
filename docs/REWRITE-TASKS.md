@@ -303,29 +303,7 @@ to 31.
 
 ### R8. Wake the loop from jobs and stop keeping it hot for them
 
-**Needs:** R2 to R6, R53. **This task changes behaviour:** the loop may sleep while a
-job runs, and wakes when it finishes.
-
-1. Read how players get their waker: `src/lib.rs` near `let notify: player::Notify
-   = Arc::new(move || worker_waker.wake())` (about line 551), and `src/waker.rs`.
-2. Add `App::set_wake(&mut self, wake: Notify)`. It stores the handle and passes
-   a clone to the existing `Cut`, if any. The runner calls it right after it
-   builds its `notify`. Every later `Cut` gets `self.wake.clone()` (already true
-   from R4).
-3. In `App::tick`, find `let animating = …`. For each term that exists only
-   because a converted job is pending (for example `self.source_copy.is_some()`),
-   check whether that job also drives something that animates on screen (a
-   spinner, a progress bar). If it does, leave the term. If it does not, remove
-   it. List each term and your decision in the commit message.
-4. Run the app and check by hand that a mask save (`--mask`, then `S` in the
-   window) still shows "Saved …" promptly, and that an idle window with no job
-   uses no CPU (`top -pid`).
-
-5. In the HISTORY entry, state what Phase 1 delivered in the terms of the
-   paragraph at the top of this phase, with R53's answers. If a claim in
-   REWRITE-NOTES.md §5 no longer matches, correct the notes in the same commit.
-
-**Done when:** jobs wake the loop, the decisions are listed, checks pass.
+*(done 2026-12-12, see HISTORY.md)*
 
 ### R60. One job service for the process — **Owner decision**
 
