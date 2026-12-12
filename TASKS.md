@@ -121,6 +121,23 @@ Effort estimates come from the 2026-09-04 comparison against switchblade.
    rotation to `-1`, which falls through to no transpose. Switchblade falls back to
    software decode (which autorotates); abner has no fallback chain, so such a clip
    renders unrotated. Rare. Either document it at the match or add the sw fallback.
+32. **A paused window should not redraw 10 times a second.** Measured 2026-12-12
+    (after REWRITE-TASKS R8): a paused `--mask` window on a 720p clip uses 3 to 4%
+    CPU, and a `sample` shows the main thread asleep ~98% of the time and the rest
+    in full frame renders (`Gpu::render`). Two 100 ms beats cause it: the
+    `IDLE_TICK` housekeeping wake in `schedule.rs` (switchblade's, verbatim) ends in
+    `request_redraw`, and `App::tick`'s idle `redraw_at` asks for one too. With
+    both at 1 s the same window read about 0.6% (one reading). Since R8, finished
+    jobs and decoders wake the loop themselves, so the beat can do housekeeping
+    without rendering, and render only when the tick changed something (a dirty
+    flag from `App::tick`) or a deadline asks for it. Before removing the render,
+    list what still relies on it: the Export page's progress (`has_jobs`), the
+    receivers R7 left (`media_io`'s channels, `watermark::Task`, the processor
+    preview worker), the caret blink (`next_blink`, already a deadline), and
+    `notify` lines that expire. Keep `schedule::tests` green and change
+    switchblade's copy only if the owner wants the two to stay identical. Check
+    with `top -pid` on a paused window and on the launch window (the backdrop
+    paces itself at the clip's rate, so it is not idle).
 
 ## Later
 
