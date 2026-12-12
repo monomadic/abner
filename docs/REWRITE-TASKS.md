@@ -1250,6 +1250,9 @@ R48, the wider `cut.rs` change, stays gated.
 
 ### R49. Survey and design the frame grid — with TASKS.md item 24
 
+*(done 2026-12-12, see HISTORY.md. The owner read the design and chose the
+piecewise grid; the findings and design below stay, as R54's specification.)*
+
 **Survey task.** Rewritten by the review; it was a pointer before. Read TASKS.md
 item 24 and HISTORY 2026-12-10 (keyframe steps were made to survive the drift)
 first.

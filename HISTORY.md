@@ -1,5 +1,21 @@
 # abner — history
 
+## 2026-12-12 — R49. The frame grid: survey and design, approved
+
+REWRITE-TASKS R49 classes every use of the header's rate (bug path, origin, or
+not affected) and designs the fix for TASKS.md item 24, now R54's specification
+in that section. Measured: FilmCraft resolves a request as the last sample at or
+before the time, after rounding to the track timebase; its decoded frames carry
+no time; and it rebases a Matroska track to 0 where the container's packet table
+keeps the file's start offset, so the table has to come from FilmCraft (a new
+`MediaSource::video_times`), not from container metadata. Building a Matroska
+file's whole table at open was ruled out: it is the cluster walk fork commit
+`11ebe47d` removed (3.7 s to the first picture on a cold 2 GB file). The owner
+chose a piecewise grid instead, exact in the spans FilmCraft has indexed and
+rate-based between them. Found on the way and left for its own check: the
+timeline's frame and keyframe lists and the exports read raw container times,
+which may sit off the player by a Matroska file's start offset.
+
 ## 2026-12-12 — R8. Jobs wake the loop; Phase 1 done
 
 `App::set_wake` takes the runner's `notify` (the same waker the players use),
