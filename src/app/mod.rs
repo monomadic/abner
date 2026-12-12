@@ -6413,13 +6413,13 @@ impl HeaderStyle {
             ($dir:literal, $panel:expr, $ink:expr, $selected:expr, $hover:expr) => {
                 HeaderStyle {
                     panel: $panel, ink: $ink, selected: $selected, hover: $hover,
-                    sources: toolbar_icon_image(include_bytes!(concat!("../assets/header-icons/", $dir, "sources.svg"))),
-                    edit: toolbar_icon_image(include_bytes!(concat!("../assets/header-icons/", $dir, "edit.svg"))),
-                    render: toolbar_icon_image(include_bytes!(concat!("../assets/header-icons/", $dir, "render.svg"))),
-                    export: toolbar_icon_image(include_bytes!(concat!("../assets/header-icons/", $dir, "export.svg"))),
-                    sidebar: toolbar_icon_image(include_bytes!(concat!("../assets/header-icons/", $dir, "sidebar.svg"))),
-                    theme: toolbar_icon_image(include_bytes!(concat!("../assets/header-icons/", $dir, "theme.svg"))),
-                    inspector: toolbar_icon_image(include_bytes!(concat!("../assets/header-icons/", $dir, "inspector.svg"))),
+                    sources: toolbar_icon_image(include_bytes!(concat!("../../assets/header-icons/", $dir, "sources.svg"))),
+                    edit: toolbar_icon_image(include_bytes!(concat!("../../assets/header-icons/", $dir, "edit.svg"))),
+                    render: toolbar_icon_image(include_bytes!(concat!("../../assets/header-icons/", $dir, "render.svg"))),
+                    export: toolbar_icon_image(include_bytes!(concat!("../../assets/header-icons/", $dir, "export.svg"))),
+                    sidebar: toolbar_icon_image(include_bytes!(concat!("../../assets/header-icons/", $dir, "sidebar.svg"))),
+                    theme: toolbar_icon_image(include_bytes!(concat!("../../assets/header-icons/", $dir, "theme.svg"))),
+                    inspector: toolbar_icon_image(include_bytes!(concat!("../../assets/header-icons/", $dir, "inspector.svg"))),
                 }
             };
         }
@@ -9268,7 +9268,7 @@ pub(crate) fn draw_cut_footer_button(items: &mut Vec<Item>, r: RectPx, label: &s
         items.push(Item::FooterSplit(r));
         return;
     }
-    static JOIN: LazyLock<figleaf::Image> = LazyLock::new(|| crate::render::toolbar_icon_image(include_bytes!("../assets/frame-icons/footer-join.svg")));
+    static JOIN: LazyLock<figleaf::Image> = LazyLock::new(|| crate::render::toolbar_icon_image(include_bytes!("../../assets/frame-icons/footer-join.svg")));
     let destructive = label == "Delete";
     let accent = if disabled { 0x66686b } else if destructive { 0x854ae4 } else { 0xffffff };
     let ink = hex_color(if disabled { 0x85878a } else if destructive { accent } else { 0xf4f3ed });

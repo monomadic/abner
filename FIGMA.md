@@ -33,12 +33,12 @@ the rounded face.
 
 abner is **not a web app**. There is no React/Vue, no CSS, no DOM, no bundler,
 no component tree. The whole UI is one immediate-mode list of draw items,
-rebuilt every frame in `src/app.rs` and drawn by a single wgpu pipeline
+rebuilt every frame in `src/app/mod.rs` and drawn by a single wgpu pipeline
 (`src/render.rs` + `src/shader.wgsl`). So:
 
 - `get_design_context` output (React + Tailwind) is **a spec to read, never
   code to paste**. Translate it into `Item`s.
-- A Figma *component* maps to a **builder function** in `app.rs`, not a class.
+- A Figma *component* maps to a **builder function** in `app/mod.rs`, not a class.
 - Controls drawn with figleaf (see CLAUDE.md, "Drawing Figma controls with
   figleaf") may use its layout solver and, where the owner can run it, its
   Figma plugin's exported Rust; read that section before hand-translating a
@@ -58,8 +58,8 @@ rebuilt every frame in `src/app.rs` and drawn by a single wgpu pipeline
 
 | Kind | Code (source of truth) | Figma |
 |---|---|---|
-| Colours | `const NAME: [f32; 4]` at the bottom of `src/app.rs` (workspace block ~`HEADER_H`…`TOOL_BG`; launch block `LAUNCH_BG`…`FORMATS`; crop `CROP_*`) | Variable collection **Abner** (mode *Dark*): `shell/*`, `text/*`, `accent`, `mask-red`, `transport/track`, `crop/*`, `mask/*`, `launch/*`, `clip/1–9` |
-| Clip palette | Retired with the canvas badge (2026-10-18); nothing in `src/app.rs` colours by clip index | `clip/1` … `clip/9` |
+| Colours | `const NAME: [f32; 4]` at the bottom of `src/app/mod.rs` (workspace block ~`HEADER_H`…`TOOL_BG`; launch block `LAUNCH_BG`…`FORMATS`; crop `CROP_*`) | Variable collection **Abner** (mode *Dark*): `shell/*`, `text/*`, `accent`, `mask-red`, `transport/track`, `crop/*`, `mask/*`, `launch/*`, `clip/1–9` |
+| Clip palette | Retired with the canvas badge (2026-10-18); nothing in `src/app/mod.rs` colours by clip index | `clip/1` … `clip/9` |
 | Type | `ui_label(items, x, y, px, color, text, align, max_width)`; sizes 9/10/11/13 | Text styles `mono/13`, `mono/11`, `mono/11 medium`, `mono/10`, `mono/10 tracked`, `mono/9` |
 | Metrics | `HEADER_H 44`, `CONTEXT_H 40`, `SOURCE_H 196`, `TRANSPORT_H 60`, `STATUS_H 28`, `TITLEBAR_H 28`, `CROP_*`, `SEEK_GRAB` | Resolved geometry in the frames |
 | Behavioural defaults | `abner.default.toml` (window size, view, gain, blend, checker, brush) | — |
@@ -93,12 +93,12 @@ Splash card's CSS alphas). Verify with a window capture — it is an
 approximation, and bright footage is where it shows.
 
 ```rust
-// src/app.rs — how a token is declared and used
+// src/app/mod.rs — how a token is declared and used
 const CONTROL_BG: [f32; 4] = [26.0 / 255.0, 26.0 / 255.0, 26.0 / 255.0, 1.0]; // #1a1a1a
 items.push(Item::Rect(RectItem { radius: 7.0, ..RectItem::new(control.r, CONTROL_BG) }));
 ```
 
-Adding a token: add the `const` in the right block of `app.rs` with a `///`
+Adding a token: add the `const` in the right block of `app/mod.rs` with a `///`
 comment saying what it is and why, AND add the Figma variable with that
 constant's name in its description. There is no generator — keep them in step
 by hand.
@@ -223,7 +223,7 @@ live inside the component that owns them (e.g. *Transport → Step back*).
 ```
 src/main.rs      CLI, winit loop, macOS window/titlebar/icon, drops, Open With
 src/schedule.rs  redraw cadence (switchblade's, verbatim)
-src/app.rs       master clock, input, ALL UI layout + drawing, tokens (consts)
+src/app/mod.rs   master clock, input, ALL UI layout + drawing, tokens (consts)
 src/render.rs    wgpu pipeline, Item types, textures, logo/plate decoding
 src/shader.wgsl  every visual primitive (modes 0–13), ui_color()
 src/text.rs      font loading + glyph atlas
@@ -237,7 +237,7 @@ packaging/       .app build, icon check
 scripts/         window-id.swift (captures), trim-icon.py
 ```
 
-Feature organisation is by module, and inside `app.rs` by builder:
+Feature organisation is by module, and inside `app/mod.rs` by builder:
 `build_hud` (shell), `build_transport`, `build_status_line`,
 `build_mask_layer` / `build_crop_layer`, `launch_frame`. A new surface gets its
 own `build_*` function called from `tick`; its layout rects come from

@@ -142,7 +142,7 @@ from one to the other, keeping its number.
   `animate`; the hit rect never scales). `App::RecentRow`
   owns the tiles, the atlas-cell bookkeeping and hit testing; the renderer's `thumbs`
   atlas (binding 8, mode 14) holds the frames. See HISTORY 2026-09-30 and 2026-10-20.
-- `src/app.rs` — master clock, modes, input, UI overlay. **Zoom** is photo-style: one
+- `src/app/mod.rs` — master clock, modes, input, UI overlay. **Zoom** is photo-style: one
   shared `(zoom, center)` where `center` is the content point (0..1) held mid-view —
   the default fit leaves a 24-point margin at the nearest canvas edge. New clips
   and workspace changes reset the view to fit. Every video applies the shared
@@ -325,7 +325,7 @@ from one to the other, keeping its number.
   header says so. Keyframes/chapters (Filmcraft packet readers and native chapter tables), the waveform (streamed
   Filmcraft audio, 20 peaks/s) and subtitles each load on a worker and are drained by
   `Cut::poll` in `tick`. `App` keeps the model across leaving the mode and drops it
-  when the clip list changes. The UI is the second `impl App` block in `app.rs`
+  when the clip list changes. The UI is the second `impl App` block in `app/mod.rs`
   (`cut_lanes` is the one geometry for drawing AND hit testing; `Workspace` grows
   `timeline`/`side`, and its `transport` is the 50px scrub toolbar). The panel is the
   board's variation A, "clips on tracks": one clip per kept piece with working grips
@@ -425,7 +425,7 @@ from one to the other, keeping its number.
 (launch + drag-over, Single, Side by side, Difference, Mask, Crop, and the component
 board), rebuilt as editable layers from this code on 2026-09-28. **[FIGMA.md](FIGMA.md)
 is the design ↔ code contract** — read it before implementing from Figma: tokens are
-`app.rs` consts mirrored as Figma variables (alphas differ — linear vs sRGB blending),
+`app/mod.rs` consts mirrored as Figma variables (alphas differ — linear vs sRGB blending),
 components are `build_*` functions, and MCP-generated React/CSS is a spec, never code.
 
 The loaded workspace implements the approved Superdesign draft
@@ -446,7 +446,7 @@ the brand's grid-floor plate under a radial vignette, the mark standing on its m
 horizon with the card's three stacked shadows and a floor reflection, a 3px scanline
 over the art, a `READY` lamp level with the traffic lights, and the foot on the near
 floor (hairline, instruction, formats between a blue and a red tick). The card's geometry notes
-and `app.rs`'s launch constants are the same numbers, so change them together. Under
+and `app/mod.rs`'s launch constants are the same numbers, so change them together. Under
 900×520 it falls back to the bare mark on the flat clear — the card's own rule, because
 below that the plate's vanishing point leaves the frame. The shadow is the single
 documented exception to the brand book's "no drop shadow on the lockup".

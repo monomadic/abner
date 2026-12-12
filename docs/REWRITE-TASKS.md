@@ -5,7 +5,7 @@ Read that file first: it says why each change is wanted. This file says what to
 do. **The order to work in is the "Order" section below, not the task numbers.**
 
 Written 2026-12-12 against commit `e88e059`. Line numbers below are from that
-commit and will drift. Find things by name (`grep -n "fn activate" src/app.rs`),
+commit and will drift. Find things by name (`grep -rn "fn activate" src/app/`),
 not by line.
 
 Revised 2026-12-12 after a review of both files (see "What the review changed"
@@ -76,7 +76,7 @@ condition is met; say so and take the next one.
 
 - **One-shot job**: a worker thread that sends exactly one result and ends.
 - **Streaming job**: a worker thread that sends many messages, then ends.
-- **Page**: one of the six header tabs, `WorkspacePage` in `src/app.rs`
+- **Page**: one of the six header tabs, `WorkspacePage` in `src/app/mod.rs`
   (Sources, Mask, Crop, Timeline, Process, Export).
 - **Shell**: what every page shares: header, source rail, footer, transport.
 - **Survey task**: a task whose output is a short written finding (in the commit
@@ -362,7 +362,7 @@ and are imported by `action.rs`.
    exactly `!self.control_dead(a)` to start with. Its `checked` is `false` to
    start with.
 3. Find every place that decides whether a control is dimmed or dead without
-   calling `control_dead`. Search: `grep -n "control_dead\|\.dead\b\|disabled" src/app.rs`.
+   calling `control_dead`. Search: `grep -rn "control_dead\|\.dead\b\|disabled" src/app/`.
    One is known: the `build_hud` line that tests
    `matches!(control.action, Action::Save) && self.mask_save.is_some()`. Move
    each such test into `action_state` and make the call site ask it.
@@ -398,7 +398,7 @@ Sources, Timeline, Mask and Crop match the before captures, checks pass.
 5. `MenuAction` and its tag numbers do not change: `open_shim.m` depends on them.
 
 **Done when:** `App::menu` contains no logic except the map and the text-field
-case; the existing menu tests (`grep -n "app.menu\|\.menu(" src/app.rs`) pass
+case; the existing menu tests (`grep -rn "app.menu\|\.menu(" src/app/`) pass
 unchanged.
 
 ### R12. Menu state from `action_state`
@@ -492,7 +492,7 @@ Rules for every slice:
   its body moved to `activate`. Do not leave work in `key_action`.
 - Key repeat handling lives in `lib.rs` (`event.repeat`). Do not move it.
 - After each slice run the whole suite. Key tests are spread through the test
-  module (`grep -n "app.key(" src/app.rs | wc -l` shows how many).
+  module (`grep -rn "app.key(" src/app/ | wc -l` shows how many).
 
 ### R15. A text form for actions — **Deferred, probably never**
 
@@ -519,10 +519,7 @@ uses `self.cut_drag` with no visibility changes.
 
 ### R16. Turn `app.rs` into a directory
 
-`git mv src/app.rs src/app/mod.rs`. Nothing else. `include_str!`,
-`include_bytes!` and `#[path]` uses inside the file take paths relative to the
-file: find them (`grep -n "include_\|#\[path" src/app/mod.rs`) and fix each.
-Build and test.
+*(done 2026-12-13, see HISTORY.md)*
 
 ### R17. Move the test module to its own file
 
@@ -1093,10 +1090,10 @@ a boundary that is being crossed and causing bugs.
 | Measurement | Command |
 | --- | --- |
 | Clean debug build | `cargo clean && cargo build --timings` |
-| Rebuild after touching the UI | `touch src/app.rs && cargo build` (or `src/app/mod.rs`) |
+| Rebuild after touching the UI | `touch src/app/mod.rs && cargo build` |
 | Rebuild after touching the player | `touch src/player.rs && cargo build` |
 | Rebuild after touching media I/O | `touch src/media_io.rs && cargo build` |
-| Test build after touching the UI | `touch src/app.rs && cargo test --no-run` |
+| Test build after touching the UI | `touch src/app/mod.rs && cargo test --no-run` |
 | Player tests alone | `cargo test player::` wall time |
 
 Run each rebuild three times and give the median. From `--timings`, note how
@@ -1586,7 +1583,7 @@ Write into this section:
    they are (the worker and its protocol look like the first candidate: it is
    the part with threads in it, and it should be testable without a `Panel`).
 3. What `Panel` reads and writes on `App`, and what `App` reads and writes on
-   `Panel` (`grep -n "panel\.\|self\.processor" src/app.rs` and the reverse).
+   `Panel` (`grep -rn "panel\.\|self\.processor" src/app/` and the reverse).
    This is the same question R26 asks of the other pages.
 4. Whether the wrappers belong in `crates/processing` beside the other four.
 5. A name collision to settle: this file has its own `struct Job`, and

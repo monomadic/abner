@@ -1,5 +1,14 @@
 # abner — history
 
+## 2026-12-13 — R16. `app.rs` is now `src/app/mod.rs`
+
+A `git mv`, the first step of splitting `App` by page (REWRITE-TASKS Phase 3).
+The eight `include_bytes!` paths to `assets/` (the header icons and the footer's
+Join icon) gained a `../`; there were no `include_str!` or `#[path]` uses. No
+behaviour change. CLAUDE.md, FIGMA.md and REWRITE-TASKS' search commands name
+the new path (the searches now `grep -rn … src/app/`, ready for the files R17 on
+add); REWRITE-NOTES' size table keeps the old name, as a dated measurement.
+
 ## 2026-12-13 — R54. The frame grid: frames are the file's own (TASKS.md item 24)
 
 The player named frame `i` as `i × period` from the header's rate and asked
