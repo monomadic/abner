@@ -127,8 +127,7 @@ The fields, as of `e88e059`:
 
 ### R3. Convert `KeyIndex::rx`
 
-**Needs:** R1. Same steps as R2 for the `rx` field of `struct KeyIndex`
-(`app.rs`, near line 189; spawned near `crate::cut::keyframes(&p)`).
+*(done 2026-12-12, see HISTORY.md)*
 
 ### R4. Convert `Cut`'s one-shot receivers
 

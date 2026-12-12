@@ -1,5 +1,16 @@
 # abner — history
 
+## 2026-12-12 — R3. `KeyIndex::rx` is a `Job`
+
+The keyframe read that ⌥← / ⌥→ start outside the timeline
+(`keyframe_step`, `crate::cut::keyframes`) is spawned with
+`Job::spawn(&self.wake, …)`, and `poll_key_index` drains it with `job::take`. The
+log line for a worker that ends without a value is still "the reader stopped".
+Replacing the index for another clip drops the old job, which raises its cancel
+flag; the read does not check the flag, so as before it runs to the end and its
+result is discarded. The keyframe-step tests cover the queued-press path and
+pass unchanged.
+
 ## 2026-12-12 — R2. `App`'s four one-shot receivers are `Job`s
 
 `mask_save`, `crop_export`, `frame_copy` and `source_copy` are

@@ -190,7 +190,7 @@ const SEEK_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
 struct KeyIndex {
     path: std::path::PathBuf,
     keys: Vec<f64>,
-    rx: Option<std::sync::mpsc::Receiver<Result<Vec<f64>, String>>>,
+    rx: Option<Job<Result<Vec<f64>, String>>>,
     /// Net steps pressed while the read was running.
     queued: i32,
 }
@@ -2821,9 +2821,8 @@ impl App {
             return;
         }
         if self.key_index.as_ref().is_none_or(|i| i.path != path) {
-            let (tx, rx) = std::sync::mpsc::channel();
             let p = path.clone();
-            std::thread::spawn(move || { let _ = tx.send(crate::cut::keyframes(&p)); });
+            let rx = Job::spawn(&self.wake, move |_cancel| crate::cut::keyframes(&p));
             self.key_index = Some(KeyIndex { path, keys: Vec::new(), rx: Some(rx), queued: 0 });
         }
         let index = self.key_index.as_mut().unwrap();
@@ -2842,13 +2841,11 @@ impl App {
     /// were pressed while it ran.
     fn poll_key_index(&mut self) {
         let Some(index) = &mut self.key_index else { return };
-        let Some(rx) = &index.rx else { return };
-        let result = match rx.try_recv() {
-            Ok(r) => r,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the reader stopped".into()),
+        let result = match job::take(&mut index.rx) {
+            Some(Some(r)) => r,
+            None => return,
+            Some(None) => Err("the reader stopped".into()),
         };
-        index.rx = None;
         let queued = std::mem::take(&mut index.queued);
         match result {
             Ok(keys) => index.keys = keys,
