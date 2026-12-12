@@ -392,13 +392,25 @@ user-requested long work any more.
   supported local filesystems open readers keep the old inode; every window
   showing that path should get the refresh, not only the submitter.
 
-**To bring the owner:** this section, plus answers to: one job at a time, or
-one per kind (a packet copy beside an encode)? Is "quit asks first" right when
-the only job is queued, not running? Should a window's own Export page show
-other windows' jobs, or only its own with a link to the full list?
+**Owner's answers (2026-12-12):**
 
-**Done when:** the owner has approved or amended the design and the approved
-parts are numbered items in TASKS.md.
+- **How many run at once: a user-set limit.** A new config key, `[jobs]
+  parallel` in `abner.default.toml` with its field in `config.rs` and a range
+  check (CLAUDE.md: "a new setting = a key in the default file + a field in the
+  struct"). Default 1, today's behaviour; the queue starts the next job whenever
+  fewer than `parallel` are running. Memory and decoder contention grow with it,
+  so the preview still releases its sessions before any job starts, and the
+  bound's upper limit should be small (say 1 to 8).
+- **Quit asks only if a job is running.** Jobs that are only queued are already
+  saved (`Record::save` happens on submit) and are offered at the next launch
+  without a prompt. A running job raises the question: quit and offer it next
+  launch, or wait.
+- **Every Export page shows the whole queue,** in order, with the jobs this
+  window submitted marked, so a waiting job's reason is visible.
+
+**Done when:** the owner has approved the design as a whole (the three
+questions are answered above) and the approved parts are numbered items in
+TASKS.md.
 
 ---
 
