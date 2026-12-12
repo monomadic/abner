@@ -280,7 +280,7 @@ from one to the other, keeping its number.
   false, so painting can't run into a drag; `C` again drops it. `S` then writes the mask
   AND the video pixels under it at the same size (`<name>.mask.png` + `<name>.crop.png`). `E` (marquee up) re-encodes the whole clip cut to the same rectangle
   (floored to even sides) as ProRes 422 Proxy, `<name>.crop.mov`, via Filmcraft
-  on a worker (`mask::export_prores`, its own `crop_export` receiver). With the marquee up the mask
+  on a worker (`mask::export_prores`, its own `crop_export` job). With the marquee up the mask
   tint is NOT drawn (the footage shows plain, everything outside dimmed near-black at
   `CROP_DIM` 0.95 — linear blending, so lower reads grey). `A`/Shift-A step the ratio
   presets (`ASPECTS`: custom, 16:9, 3:2, 4:3, 1:1, 3:4, 2:3, 9:16, 2.39:1), and the same list is a row of

@@ -5,8 +5,6 @@
 //! reads the result without blocking. Dropping a `Job` raises its `Cancel`
 //! flag; a worker that never reads the flag still runs to the end.
 //! See docs/REWRITE-NOTES.md §5.
-// Nothing is converted to `Job` yet (REWRITE-TASKS R1); R2 removes this.
-#![allow(dead_code)]
 
 use std::sync::{
     Arc,
@@ -26,11 +24,13 @@ impl Cancel {
         self.0.store(true, Ordering::Relaxed);
     }
 
+    #[allow(dead_code)] // no worker reads its flag yet
     pub(crate) fn raised(&self) -> bool {
         self.0.load(Ordering::Relaxed)
     }
 
     /// For APIs that take `&AtomicBool`.
+    #[allow(dead_code)] // no worker reads its flag yet
     pub(crate) fn flag(&self) -> &AtomicBool {
         &self.0
     }
@@ -90,6 +90,7 @@ impl<T> Job<T> {
         }
     }
 
+    #[allow(dead_code)] // no worker reads its flag yet
     pub(crate) fn cancel(&self) -> &Cancel {
         &self.cancel
     }

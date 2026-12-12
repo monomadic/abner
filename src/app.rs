@@ -11,6 +11,7 @@ use std::time::Instant;
 use crate::canvas::{BarPosition, CanvasVideo, Button, Canvas, ButtonBar, BarAction, TimelineAttachment};
 
 use crate::cut::{Cut, Snap};
+use crate::job::{self, Job};
 use crate::player::Player;
 use crate::mask::{self, Corner, Crop, Edge, Mask};
 use crate::probe::VideoInfo;
@@ -248,7 +249,7 @@ pub struct App {
     segment_dialog: Option<Box<SegmentDialog>>,
     export_page: crate::export_page::Page,
     movie_warnings: (crate::encode_recovery::WarningSender, std::sync::mpsc::Receiver<crate::encode_recovery::PublishedMovie>),
-    source_copy: Option<std::sync::mpsc::Receiver<Result<Cmd, String>>>,
+    source_copy: Option<Job<Result<Cmd, String>>>,
     pub videos: Vec<Video>,
     active: usize,
     source_scroll: f32,
@@ -292,15 +293,18 @@ pub struct App {
     mask_history_id: u64,
     /// The mask (id, revision, pixels) as the stroke in progress found it.
     stroke_before: Option<(u64, u64, std::sync::Arc<Vec<u8>>)>,
-    mask_save: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    mask_save: Option<Job<Result<String, String>>>,
     /// The ProRes crop export (`E`), a Filmcraft render on a worker. Separate
     /// from `mask_save` because it runs for as long as the clip takes to
     /// encode, and a PNG save shouldn't queue behind it.
-    crop_export: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    crop_export: Option<Job<Result<String, String>>>,
     /// Frame > Copy Frame as PNG: the encode runs on a worker; the runner
     /// takes the bytes (`take_frame_png`) and puts them on the pasteboard,
     /// which only it can reach.
-    frame_copy: Option<std::sync::mpsc::Receiver<FramePngResult>>,
+    frame_copy: Option<Job<FramePngResult>>,
+    /// Called by every `Job` this app spawns when it finishes. A no-op until
+    /// the runner installs the loop's waker (REWRITE-TASKS R8).
+    wake: crate::player::Notify,
     /// A transient line for the status bar (`notify`), shown for `NOTICE_S`.
     notice: Option<(String, Instant)>,
     /// The crop marquee (`C`), in the ACTIVE video's image pixels. While
@@ -833,6 +837,7 @@ impl App {
             mask_save: None,
             crop_export: None,
             frame_copy: None,
+            wake: std::sync::Arc::new(|| {}),
             notice: None,
             crop: None,
             crop_drag: None,
@@ -1649,11 +1654,9 @@ impl App {
                 ), frame)
             }
         };
-        let (sender, receiver) = std::sync::mpsc::channel();
-        self.mask_save = Some(receiver);
         self.mask_status = "Saving…".into();
-        std::thread::spawn(move || {
-            let result = (|| -> anyhow::Result<String> {
+        self.mask_save = Some(Job::spawn(&self.wake, move |_cancel| {
+            (|| -> anyhow::Result<String> {
                 mask::save(&path, width, height, &pixels)?;
                 let mut saved = name_of(&path);
                 if let Some((crop_path, crop_pixels)) = frame {
@@ -1662,9 +1665,8 @@ impl App {
                 }
                 Ok(format!("{saved} ({width}×{height})"))
             })()
-            .map_err(|e| e.to_string());
-            let _ = sender.send(result);
-        });
+            .map_err(|e| e.to_string())
+        }));
     }
 
     /// Re-encode the active clip, whole, cut to the marquee, as ProRes 422
@@ -1682,16 +1684,13 @@ impl App {
             Ok(job) => job,
             Err(error) => { self.mask_status = format!("Could not save encode: {error:#}"); return; }
         };
-        let (sender, receiver) = std::sync::mpsc::channel();
-        self.crop_export = Some(receiver);
         let warnings = self.movie_warnings.0.clone();
         self.mask_status = format!("Exporting {} ({w}×{h})…", name_of(&dest));
-        std::thread::spawn(move || {
-            let result = job.run(&Default::default(), &warnings)
+        self.crop_export = Some(Job::spawn(&self.wake, move |_cancel| {
+            job.run(&Default::default(), &warnings)
                 .map(|_| format!("{} ({w}×{h} ProRes Proxy)", name_of(&dest)))
-                .map_err(|e| e.to_string());
-            let _ = sender.send(result);
-        });
+                .map_err(|e| e.to_string())
+        }));
     }
 
     fn build_mask_layer(&self, items: &mut Vec<Item>) {
@@ -2283,23 +2282,20 @@ impl App {
         if spans.len() <= 1 { return false; }
         let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let ext = ext.to_string_lossy().into_owned();
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.source_copy = Some(rx);
         self.notify(format!("Exporting {} kept clips without re-encoding…", spans.len()));
-        std::thread::spawn(move || {
+        self.source_copy = Some(Job::spawn(&self.wake, move |_cancel| {
             let mut paths = Vec::with_capacity(spans.len());
             for (i, edit) in spans.into_iter().enumerate() {
                 let dest = crate::media_io::next_render_path(&path.with_file_name(format!("{stem}-{:02}.{ext}", i + 1)))
                     .map_err(|error| format!("{error:#}"));
-                let dest = match dest { Ok(path) => path, Err(error) => { let _ = tx.send(Err(error)); return; } };
+                let dest = match dest { Ok(path) => path, Err(error) => { return Err(error); } };
                 if let Err(error) = crate::media_io::export_metadata_copy(&path, &dest, edit) {
-                    let _ = tx.send(Err(format!("{error:#}")));
-                    return;
+                    return Err(format!("{error:#}"));
                 }
                 paths.push(dest);
             }
-            let _ = tx.send(Ok(Cmd::OpenExportsAsSources(paths)));
-        });
+            Ok(Cmd::OpenExportsAsSources(paths))
+        }));
         true
     }
 
@@ -2352,16 +2348,13 @@ impl App {
             };
             let info = video.info.clone();
             let registry = self.processors.export_setup().0;
-            let (tx, rx) = std::sync::mpsc::channel();
-            self.source_copy = Some(rx);
             self.notify("Rendering timeline pipelines…".into());
             let warnings = self.movie_warnings.0.clone();
-            std::thread::spawn(move || {
-                let result = crate::media_io::next_render_path(&info.path.with_extension("mov"))
+            self.source_copy = Some(Job::spawn(&self.wake, move |_cancel| {
+                crate::media_io::next_render_path(&info.path.with_extension("mov"))
                     .and_then(|dest| export.render_segments(&info, &dest, &registry, &warnings))
-                    .map(Cmd::OpenExportAsSource).map_err(|e| format!("{e:#}"));
-                let _ = tx.send(result);
-            });
+                    .map(Cmd::OpenExportAsSource).map_err(|e| format!("{e:#}"))
+            }));
             return;
         }
         if timeline.is_some_and(|cut| !cut.crops().is_empty()) {
@@ -2376,15 +2369,12 @@ impl App {
                 Ok(job) => job,
                 Err(error) => { self.notify(format!("Could not save crop render: {error:#}")); return; }
             };
-            let (tx, rx) = std::sync::mpsc::channel();
-            self.source_copy = Some(rx);
             self.notify("Rendering cropped source…".into());
             let warnings = self.movie_warnings.0.clone();
-            std::thread::spawn(move || {
-                let result = job.run(&Default::default(), &warnings).map(Cmd::OpenExportAsSource)
-                    .map_err(|error| format!("{error:#}"));
-                let _ = tx.send(result);
-            });
+            self.source_copy = Some(Job::spawn(&self.wake, move |_cancel| {
+                job.run(&Default::default(), &warnings).map(Cmd::OpenExportAsSource)
+                    .map_err(|error| format!("{error:#}"))
+            }));
             return;
         }
         let render = if let Some(cut) = timeline {
@@ -2398,17 +2388,14 @@ impl App {
                 Err(error) => { self.notify(format!("Could not save encode: {error:#}")); return; }
             }
         } else { None };
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.source_copy = Some(rx);
         let warnings = self.movie_warnings.0.clone();
         self.notify(if render.is_some() { "Rendering timeline…" } else { "Copying source…" }.into());
-        std::thread::spawn(move || {
-            let result = match render {
+        self.source_copy = Some(Job::spawn(&self.wake, move |_cancel| {
+            match render {
                 Some(job) => job.run(&Default::default(), &warnings).map(Cmd::OpenExportAsSource),
                 None => crate::media_io::copy_source_file(&path).map(Cmd::OpenCopiedSource),
-            }.map_err(|error| format!("{error:#}"));
-            let _ = tx.send(result);
-        });
+            }.map_err(|error| format!("{error:#}"))
+        }));
     }
 
     /// Lossless container metadata edit currently supported for one kept
@@ -2532,15 +2519,12 @@ impl App {
             self.notice = Some((status, Instant::now()));
             return;
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.source_copy = Some(rx);
         self.notify("Writing lossless container metadata…".into());
-        std::thread::spawn(move || {
-            let result = crate::media_io::save_metadata_edit_in_place(&path, edit)
+        self.source_copy = Some(Job::spawn(&self.wake, move |_cancel| {
+            crate::media_io::save_metadata_edit_in_place(&path, edit)
                 .map(|()| Cmd::RefreshSource { slot, path: path.clone(), timeline, start: edit.range.0 })
-                .map_err(|error| format!("{error:#}"));
-            let _ = tx.send(result);
-        });
+                .map_err(|error| format!("{error:#}"))
+        }));
     }
 
     pub(crate) fn refresh_source_after_metadata_write(&mut self, slot: usize, video: Video, timeline: bool, start: f64) {
@@ -2583,13 +2567,11 @@ impl App {
     }
 
     fn poll_source_copy(&mut self) {
-        let Some(rx) = &self.source_copy else { return; };
-        let result = match rx.try_recv() {
-            Ok(result) => result,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("worker stopped".into()),
+        let result = match job::take(&mut self.source_copy) {
+            Some(Some(result)) => result,
+            None => return,
+            Some(None) => Err("worker stopped".into()),
         };
-        self.source_copy = None;
         match result {
             Ok(command) => self.cmds.push(command),
             Err(error) => self.notify(format!("Could not save source: {error}")),
@@ -2656,23 +2638,17 @@ impl App {
             return;
         };
         let (w, h) = (v.player.w, v.player.h);
-        let (sender, receiver) = std::sync::mpsc::channel();
-        self.frame_copy = Some(receiver);
-        std::thread::spawn(move || {
-            let result = encode_png_rgb(&frame, w, h).map(|png| (png, w, h)).map_err(|e| e.to_string());
-            let _ = sender.send(result);
-        });
+        self.frame_copy = Some(Job::spawn(&self.wake, move |_cancel| {
+            encode_png_rgb(&frame, w, h).map(|png| (png, w, h)).map_err(|e| e.to_string())
+        }));
     }
 
     /// The finished PNG from `copy_frame`, once; the runner owns the pasteboard.
     pub fn take_frame_png(&mut self) -> Option<FramePngResult> {
-        let receiver = self.frame_copy.as_ref()?;
-        let result = match receiver.try_recv() {
-            Ok(r) => r,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("worker stopped".into()),
+        let result = match job::take(&mut self.frame_copy)? {
+            Some(r) => r,
+            None => Err("worker stopped".into()),
         };
-        self.frame_copy = None;
         Some(result)
     }
 
@@ -4031,20 +4007,17 @@ impl App {
             (&mut self.mask_save, "Save", "Saved"),
             (&mut self.crop_export, "Export", "Exported"),
         ] {
-            let Some(receiver) = slot else { continue };
-            match receiver.try_recv() {
-                Ok(result) => {
+            match job::take(slot) {
+                Some(Some(result)) => {
                     self.mask_status = match result {
                         Ok(saved) => format!("{done} {saved}"),
                         Err(error) => { log::error!("{what} failed: {error}"); format!("{what} failed: {error}") }
                     };
-                    *slot = None;
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(None) => {
                     self.mask_status = format!("{what} failed: worker stopped");
-                    *slot = None;
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                None => {}
             }
         }
         // Nothing loaded — paint the launch window and stop.
@@ -12030,10 +12003,12 @@ mod tests {
     fn source_copy_failure_does_not_add_a_source() {
         let Some(clip) = test_clip() else { return };
         let mut app = mk_app(&clip, 1);
-        let (tx, rx) = std::sync::mpsc::channel();
-        app.source_copy = Some(rx);
-        tx.send(Err("disk full".into())).unwrap();
-        app.poll_source_copy();
+        app.source_copy = Some(Job::spawn(&app.wake, |_| Err("disk full".into())));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while app.source_copy.is_some() && Instant::now() < deadline {
+            app.poll_source_copy();
+            std::thread::sleep(Duration::from_millis(1));
+        }
         assert!(app.source_copy.is_none());
         assert!(app.fresh_notice().unwrap().contains("disk full"));
         assert!(!app.take_cmds().iter().any(|c| matches!(c, Cmd::OpenCopiedSource(_))));

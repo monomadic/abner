@@ -123,27 +123,7 @@ The fields, as of `e88e059`:
 
 ### R2. Convert `App`'s four one-shot receivers
 
-**Needs:** R1.
-
-Fields: `mask_save`, `crop_export`, `frame_copy`, `source_copy` in `App`.
-
-1. Add a field `wake: crate::player::Notify` to `App`, set in the constructor to
-   a no-op (`Arc::new(|| {})`). R8 installs the real one.
-2. For one field at a time: change its type from
-   `Option<Receiver<X>>` to `Option<Job<X>>`; change the spawn site from
-   `channel()` + `thread::spawn(move || { …; let _ = sender.send(result); })` to
-   `Job::spawn(&self.wake, move |_cancel| { …; result })`; change the drain in
-   `tick` from `try_recv` to `job::take`.
-3. Keep every status string exactly as it is, including the
-   `"… failed: worker stopped"` text for the `Gone` case.
-4. Do not make any worker read `_cancel`. Today these workers run to the end
-   even if the result is never read (a mask save still writes its file). That
-   must stay true.
-
-Find the sites with `grep -n "mask_save\|crop_export\|frame_copy\|source_copy" src/app.rs`.
-Tests use `a.mask_save.is_none()` and similar; they keep working unchanged.
-
-**Done when:** no `Receiver` remains in those four field types and checks pass.
+*(done 2026-12-12, see HISTORY.md)*
 
 ### R3. Convert `KeyIndex::rx`
 

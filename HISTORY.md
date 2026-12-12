@@ -1,5 +1,27 @@
 # abner — history
 
+## 2026-12-12 — R2. `App`'s four one-shot receivers are `Job`s
+
+`mask_save`, `crop_export`, `frame_copy` and `source_copy` are
+`Option<Job<…>>` (docs/REWRITE-TASKS.md R2). Each spawn site calls
+`Job::spawn(&self.wake, …)` and returns its result in place of sending it; each
+drain uses `job::take`, keeping every status line, including
+`"… failed: worker stopped"` and `"Could not save source: worker stopped"` for a
+worker that ends without a value. `App::wake` is a no-op until R8 installs the
+loop's waker. No worker reads its cancel flag, so a mask save or export still runs
+to the end when its result is never read.
+
+Wider than the task file said: `source_copy` has five spawn sites
+(`export_timeline_metadata_clips`, three in `copy_source`,
+`save_metadata_changes`) and drains in `poll_source_copy`; `frame_copy` drains in
+`take_frame_png`, not in `tick`. All were converted. The metadata-clips worker
+had early `tx.send(Err(…)); return;` exits; they are now `return Err(…)`.
+`source_copy_failure_does_not_add_a_source` injected a raw channel; it now spawns
+a `Job` returning the same error and polls until the slot clears, with the same
+assertions. `job.rs`'s module-wide `allow(dead_code)` from R1 is gone; only
+`Cancel::raised`, `Cancel::flag` and `Job::cancel`, which no worker uses yet,
+keep an item-level allow.
+
 ## 2026-12-12 — R1. `src/job.rs`: one type for a one-shot worker
 
 The first restructuring task (docs/REWRITE-TASKS.md, notes §5). `Job<T>` runs a
