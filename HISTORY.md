@@ -1,5 +1,38 @@
 # abner — history
 
+## 2026-12-13 — R20. Launch window, rail and shell in their own files
+
+Three commits, everything moved byte for byte (each new file differs from the
+old `mod.rs` only by `use super::*;` and `pub(super)`):
+- `src/app/launch.rs`: `RecentTile`, `RecentClip`, `RecentRow`, `Backdrop`, the
+  launch setters, `tick_backdrop`, `launch_frame` (which holds the plate and logo
+  layout) and the `impl App` block holding `push_recent_row`.
+- `src/app/rail.rs`: `SourceRailLayout`, `SourceStage`, `SourceRowMetrics`,
+  `SourceCardLayout`, `build_sources`, `build_inspector`, the rail resize and the
+  inspector fold, `draw_rail_grip`, `sliding_rail_width`.
+- `src/app/shell.rs`: `Workspace`, `Control`, `HeaderStyle`, `ModeSelector`,
+  `controls`, the header toggles, `build_transport`, `build_status_line`,
+  `footer_fullscreen`, `footer_button`, `footer_bar`, `draw_cut_footer_button`.
+
+Kept in `mod.rs`: `App::workspace` (the rail calls it too, R19's two-files rule);
+`SidebarFold` (shared with the Process and Export pages); `rail_sliding` and
+`over_sources` (they reach past the rail). `draw_rail_grip` and `footer_bar` are
+re-exported `pub(crate)` from `mod.rs`, since the Process and Export pages call
+them by their `crate::app::` paths; `RecentClip` and `RecentTile` are imported
+under `#[cfg(test)]`, as only the tests build them. `mod.rs` is 5,080 lines
+(from 6,654). No behaviour change: `--cut`, `--mask`, `--crop`, a 130px-rail
+`--crop` and a `--no-inspector --cut` capture match the R19 build's (apart from
+the brush ring under the pointer and the window-focus noise both builds show);
+the launch window matches by eye, its backdrop being a playing video.
+
+R20 expected `mod.rs` to hold only the struct, constructor, clock and seek,
+`key`, the pointer entry points, `activate` and `build_hud` afterwards. It does
+not: 177 methods and the shared drawing and formatting helpers remain, which the
+moves R20 names do not reach. CLAUDE.md's status-line note named `footer_export`
+and `draw_footer_end`, neither of which exists: the status line holds Fullscreen
+and cut mode's buttons, and Export is the canvas toolbar's trailing button; the
+note now says so.
+
 ## 2026-12-13 — R19. Mask, Crop and autodetect code in their own files
 
 Three commits, one file each, every function moved byte for byte into an

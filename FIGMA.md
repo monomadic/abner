@@ -226,6 +226,8 @@ src/schedule.rs  redraw cadence (switchblade's, verbatim)
 src/app/mod.rs   master clock, input, UI layout + drawing, tokens (consts)
 src/app/timeline.rs, mask_page.rs, crop_page.rs, detect.rs
                  the timeline, Mask, Crop and autodetect code (`impl App` blocks)
+src/app/launch.rs, rail.rs, shell.rs
+                 launch window; sources rail; Workspace, header, transport, footer
 src/render.rs    wgpu pipeline, Item types, textures, logo/plate decoding
 src/shader.wgsl  every visual primitive (modes 0–13), ui_color()
 src/text.rs      font loading + glyph atlas
@@ -240,8 +242,9 @@ scripts/         window-id.swift (captures), trim-icon.py
 ```
 
 Feature organisation is by module, and inside `src/app/` by builder:
-`build_hud` (shell), `build_transport`, `build_status_line`,
-`build_mask_layer` (in `mask_page.rs`) / `build_crop_layer`, `launch_frame`. A new surface gets its
+`build_hud` (shell), `build_transport` and `build_status_line` (in `shell.rs`),
+`build_mask_layer` (in `mask_page.rs`) / `build_crop_layer`, `launch_frame` (in
+`launch.rs`). A new surface gets its
 own `build_*` function called from `tick`; its layout rects come from
 `Workspace` or a small `fn …_rect(&self) -> RectPx`.
 

@@ -535,21 +535,7 @@ uses `self.cut_drag` with no visibility changes.
 
 ### R20. Move the launch window, the rail and the shell
 
-**Needs:** R16. Three commits:
-
-- `src/app/launch.rs`: `RecentRow`, `RecentTile`, `RecentClip`, `Backdrop`,
-  `tick_backdrop`, the launch `build_*` functions and the plate and logo layout.
-- `src/app/rail.rs`: `SourceRailLayout`, `SourceStage`, `build_sources`,
-  the rail resize and the inspector fold, `draw_rail_grip`.
-- `src/app/shell.rs`: `Workspace`, `Control`, `controls`, the header, footer and
-  transport drawing, `footer_button`, `footer_bar`, `draw_cut_footer_button`.
-  (CLAUDE.md names a `footer_export` function; it no longer exists under that
-  name. Correct the note when you move the footer code.)
-
-After this task `mod.rs` should hold: the `App` struct, its constructor, the
-clock and seek code (`tick`'s core, `seek_all`, `dispatch_seek`, `sync_jumps`),
-`key`, the pointer entry points, `activate`, and `build_hud`. Report its line
-count in the commit message.
+*(done 2026-12-13, see HISTORY.md)*
 
 ### R21. Group the timeline's fields into `TimelineState`
 

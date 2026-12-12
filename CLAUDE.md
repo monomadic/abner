@@ -144,7 +144,8 @@ from one to the other, keeping its number.
   atlas (binding 8, mode 14) holds the frames. See HISTORY 2026-09-30 and 2026-10-20.
 - `src/app/mod.rs` — master clock, modes, input, UI overlay (page code beside it, each an
   `impl App` block: `timeline.rs` cut mode, `mask_page.rs`, `crop_page.rs`, `detect.rs`
-  autodetect; `tests.rs` the tests; code two of them call stays in `mod.rs`). **Zoom** is photo-style: one
+  autodetect, `launch.rs` the launch window, `rail.rs` the sources rail, `shell.rs`
+  `Workspace`, controls, header, transport and footer; `tests.rs` the tests; code two of them call stays in `mod.rs`). **Zoom** is photo-style: one
   shared `(zoom, center)` where `center` is the content point (0..1) held mid-view —
   the default fit leaves a 24-point margin at the nearest canvas edge. New clips
   and workspace changes reset the view to fit. Every video applies the shared
@@ -214,10 +215,10 @@ from one to the other, keeping its number.
   drawing and pointer hit testing: a numbered source rail, focused inspector,
   Sources/Timeline/Crop/Mask toolbar, contextual controls, canvas, persistent transport and
   status line. The status line is 38px (`STATUS_H = CUT_STATUS_H`) on every page and
-  ends in an **Export** button (`footer_export`, `Action::Export` → `App::export`, the
-  File > Export path; dead when `can_export()` is false), drawn like cut mode's
-  Split / Join / Delete / Save / Render footer buttons (`draw_cut_footer_button`); the Process
-  page paints it after its own footer (`draw_footer_end`). The rail opens at 180px (`SOURCES_DEFAULT_W`, the narrowest Overlay-stage width), the minimum window is 720×480, and
+  holds the **Fullscreen** button (`footer_fullscreen`); cut mode adds its Join / Save
+  Changes / Delete / Repair GOPs buttons there (`draw_cut_footer_button`). **Export**
+  (`Action::Export` → `App::export`, the path File > Export takes, which `can_export()`
+  enables) is the canvas toolbar's trailing button, beside Render (`controls`). The rail opens at 180px (`SOURCES_DEFAULT_W`, the narrowest Overlay-stage width), the minimum window is 720×480, and
   the rail's focused inspector exists only when the rail has room for one source
   card + footer + grip + inspector above its end (`Workspace::detail`) — the list
   never shrinks below a card, and cut mode's rail ends at the transport, so a
