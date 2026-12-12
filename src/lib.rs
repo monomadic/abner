@@ -26,6 +26,7 @@ mod watermark;
 mod spatial;
 mod open;
 mod fc;
+mod job;
 mod player;
 #[cfg(test)]
 mod native_decode_tests;

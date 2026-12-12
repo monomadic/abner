@@ -119,51 +119,7 @@ The fields, as of `e88e059`:
 
 ### R1. Add `src/job.rs`
 
-Create the module and its tests. Convert nothing yet.
-
-```rust
-/// A raised flag a worker may poll. Raising it never forces anything:
-/// a worker that does not read it runs to the end.
-#[derive(Clone, Default)]
-pub(crate) struct Cancel(Arc<AtomicBool>);
-impl Cancel {
-    pub(crate) fn raise(&self);
-    pub(crate) fn raised(&self) -> bool;
-    pub(crate) fn flag(&self) -> &AtomicBool;   // for APIs that take &AtomicBool
-}
-
-pub(crate) enum Poll<T> { Pending, Ready(T), Gone }
-
-pub(crate) struct Job<T> { rx: Receiver<T>, cancel: Cancel }
-impl<T: Send + 'static> Job<T> {
-    /// Run `f` on a new thread. When it returns, send the value and call `wake`.
-    pub(crate) fn spawn(wake: &Notify, f: impl FnOnce(&Cancel) -> T + Send + 'static) -> Job<T>;
-    pub(crate) fn poll(&mut self) -> Poll<T>;
-    pub(crate) fn cancel(&self) -> &Cancel;
-}
-impl<T> Drop for Job<T> { /* raises cancel */ }
-
-/// For `Option<Job<T>>` slots: `None` = still pending or no job;
-/// `Some(Some(v))` = finished; `Some(None)` = the worker ended without a value.
-/// Clears the slot in the last two cases.
-pub(crate) fn take<T>(slot: &mut Option<Job<T>>) -> Option<Option<T>>;
-```
-
-- `Notify` is `crate::player::Notify` (`Arc<dyn Fn() + Send + Sync>`).
-- `Poll::Gone` is what `TryRecvError::Disconnected` means today: the thread
-  panicked or returned without sending.
-- `take` has the same return shape as the helper inside `Cut::poll`, so call
-  sites keep their `match`.
-- Do not add a `Progress` field. The notes sketch one; add it in the task that
-  first needs it, not before.
-- Register the module in `src/lib.rs` beside the others.
-
-Tests to write in `job.rs`: a job returns its value through `poll`; `wake` is
-called exactly once after the value is sent; a worker that panics yields `Gone`;
-dropping a `Job` raises the flag the worker holds; `take` clears the slot on
-`Ready` and on `Gone` and leaves it on `Pending`.
-
-**Done when:** the module and tests exist, nothing else changed, checks pass.
+*(done 2026-12-12, see HISTORY.md)*
 
 ### R2. Convert `App`'s four one-shot receivers
 

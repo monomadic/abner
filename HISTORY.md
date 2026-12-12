@@ -1,5 +1,21 @@
 # abner — history
 
+## 2026-12-12 — R1. `src/job.rs`: one type for a one-shot worker
+
+The first restructuring task (docs/REWRITE-TASKS.md, notes §5). `Job<T>` runs a
+closure on its own thread, sends what it returns and then calls a wake function
+(`crate::player::Notify`); `poll` answers `Pending` / `Ready` / `Gone` (`Gone` =
+the worker ended without sending, what `TryRecvError::Disconnected` means today);
+dropping a `Job` raises its `Cancel` flag, which a worker may read and need not.
+`job::take` has the shape of the helper inside `Cut::poll`, so call sites keep
+their `match`. Nothing is converted yet, so the module carries
+`#![allow(dead_code)]` until R2 uses it. Five tests: value through `poll`, one
+wake after the send, a panicking worker is `Gone`, drop raises the flag, `take`
+clears the slot on `Ready` and `Gone` only.
+
+The wake is sent from a guard that owns the sender, so it also fires when the
+worker panics (after the sender is dropped): a `Gone` job wakes the loop like a
+finished one.
 ## 2026-12-12 — Clippy 1.98 is clean again
 
 `cargo clippy --all-targets -- -D warnings` failed on `main` with 27 errors, most
