@@ -101,7 +101,8 @@ Structural cleanup is not the goal by itself. A known correctness bug comes
 before restructuring, and the larger structures (hit list, scenarios, crates,
 one text system) have to show a benefit before they spread. Work in this order:
 
-1. **Finish the job work and say what it delivered.** R4, R5, R6, R7, R53, R8.
+1. **Finish the job work and say what it delivered.** R4, R5, R6, R7, R53, R8,
+   R60.
    R8's HISTORY entry states what `Job` and `Stream` actually changed (one way
    to deliver a result and wake the loop) and what they did not (see R53).
 2. **The frame grid: TASKS.md item 24.** R49, then R54. This is a correctness
@@ -293,6 +294,10 @@ renames over a source that readers may have open, but on the supported local
 filesystems open readers keep the old inode, and `Cmd::RefreshSource` reopens
 afterwards. No case found needs a scheduler, so no task is written for one.
 
+**Owner decision (2026-12-12):** user-requested work is cancelled when its clip
+or its window closes, like the GOP repair and the Export page already are. R60
+does it.
+
 ### R8. Wake the loop from jobs and stop keeping it hot for them
 
 **Needs:** R2 to R6, R53. **This task changes behaviour:** the loop may sleep while a
@@ -318,6 +323,81 @@ job runs, and wakes when it finishes.
    REWRITE-NOTES.md §5 no longer matches, correct the notes in the same commit.
 
 **Done when:** jobs wake the loop, the decisions are listed, checks pass.
+
+### R60. Cancel user work when its clip or window closes
+
+**Needs:** R8, R53. **This task changes behaviour**, by the owner's decision
+under R53: work the user started stops when the clip it belongs to or the
+window it runs in closes. Today the timeline's GOP repair (`Cut::cancel`) and
+the Export page's job (`Page::drop`) already stop; this brings the rest into line.
+
+The workers, from R53's table, and what each needs:
+
+| Worker | Owner | Today | Needs |
+| --- | --- | --- | --- |
+| `Cut::start_export` | `Cut` | `export_with_checkpoint` gets `&Default::default()` | pass the Job's `cancel.flag()`, which `Cut`'s drop raises with the `Job` |
+| `App::export_crop` | the active clip, and `App` | `mask::export_prores` → `media_io::export` takes no flag | a cancel parameter down to the encode loop |
+| `copy_source`, pipelines (`Export::render_segments`) | the active clip, and `App` | passes `Default` | pass the Job's flag |
+| `copy_source`, input crop (`Operation::Crop`) | the active clip, and `App` | `run_native` ignores `cancel` for `Crop` | as `export_crop` |
+| `copy_source`, timeline render / plain copy | the active clip, and `App` | `render_timeline_to`, `copy_source_file` take no flag | a cancel parameter (the copy: check between chunks) |
+| `export_timeline_metadata_clips` | the timeline clip, and `App` | `export_metadata_copy` uses `AtomicBool::new(false)` | a cancel parameter, checked between spans too |
+| `save_metadata_changes` | the edited clip, and `App` | `save_metadata_edit_in_place` uses `AtomicBool::new(false)` | a cancel parameter; must stop BEFORE the final rename, never after it |
+| `save_mask_to` | the clip, and `App` | no flag; milliseconds | check the flag before each rename only |
+
+Steps:
+
+1. A job that belongs to a clip remembers which (its path, as `KeyIndex`
+   does). `close_active`, `add_videos` and `duplicate_source`, wherever they drop
+   the `Cut` or remove a clip, drop the `App` jobs that name a clip no longer
+   loaded. Dropping the `Job` raises its flag (R1). Window close drops `App`,
+   which drops them all.
+2. Thread the flag as the table says. Where a function already takes `cancel:
+   &AtomicBool`, pass `job_cancel.flag()`; where it needs an `Arc` (Filmcraft's
+   `with_cancel`), stop and report, as R5 and R7 did.
+3. A cancelled export behaves as the Export page's does today: the working file
+   and its recovery record stay (`NativeJob::run` keeps the record when
+   `cancel` is raised), and no partial file appears at the destination. Say in
+   HISTORY that a cancelled export can therefore be offered for recovery at the
+   next launch, if that is what happens.
+4. Status: when the window closes nothing is shown. When only the clip closes,
+   the slot's existing failure text is shown with the error the worker returns
+   (for example "Export failed: Encoding cancelled"); do not add new strings
+   unless a test shows the existing ones read wrongly.
+5. Tests: for each row, start the work on a generated clip, drop the owner,
+   and assert that the worker ends early (it returns before the clip's full
+   encode would) and that the destination does not exist. The metadata save
+   test asserts the source is byte-identical afterwards.
+
+**Risks found before starting (2026-12-12).** Cancelling is cooperative (the
+worker returns at its next check), so nothing is torn mid-write, and no source
+file is ever at risk: exports and the metadata save stage to a working file
+and publish by rename at the end. What can go wrong:
+
+- **Losing a result to a stray key.** ⌘W closes the focused clip and Backspace
+  closes the active clip outside the timeline and mask modes, with no
+  confirmation (`close_active`). Today a crop export or a source render
+  survives that; after R60 one keystroke discards it. This is the main cost.
+- **The mask save.** It takes milliseconds, so cancelling it saves nothing, but
+  if the user presses `S` and closes at once, the PNG is not written and the
+  mask, which lived with the clip, is gone.
+- **The plain source copy writes in place.** `copy_sibling` copies straight to
+  its final `…-copy` name and removes it only on an I/O error. A cancel check
+  between chunks must remove that file too, or a truncated copy is left under a
+  normal-looking name.
+- **Never check the flag inside publishing.** `publish_by_rename` claims the
+  destination name with an empty file before renaming. A cancel between those
+  two steps would leave an empty file at the destination. The metadata save's
+  final `rename` over the source must likewise never be interrupted.
+- **Leftovers.** A cancelled export keeps its working file and recovery record
+  by design, so deliberately closed work may be offered back at the next launch
+  and takes disk space until then.
+
+Open question for the owner before starting: guard ⌘W / Backspace / window
+close with a confirmation while user work is running (as the in-place mask
+editor does with `guard_leave`), and exempt the mask save?
+
+**Done when:** every row stops on owner drop, the tests pass, and R53's table
+in this file is updated to say so.
 
 ---
 
