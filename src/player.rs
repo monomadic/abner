@@ -37,6 +37,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::fc::{self, Fit};
+use crate::grid::{FrameIndex, Grid, SourceTime};
 
 pub type Notify = Arc<dyn Fn() + Send + Sync>;
 
@@ -287,9 +288,10 @@ impl Cache {
 
 struct Shared {
     animation: std::sync::OnceLock<(Arc<[u64]>, u64)>,
-    /// The reader's frame grid (period in seconds, frame count), once it has opened a
-    /// fixed-rate source: `seek` names its target as a frame of it.
-    grid: std::sync::OnceLock<(f64, u64)>,
+    /// The reader's frame grid (`crate::grid`), once it has opened a source that is not an
+    /// animation: `seek` names its target as a frame of it. Replaced when a lazily indexed
+    /// source reveals more of its frames.
+    grid: Mutex<Option<Arc<Grid>>>,
     cache: Mutex<Cache>,
     /// Signalled when the position moves, a seek lands in the cache, or
     /// the player closes — anything that changes what the parked reader
@@ -366,7 +368,7 @@ fn us(s: f64) -> i64 {
 /// the grid, or a half-period step target, is the same frame as before; a time the
 /// container wrote off the grid (a Matroska keyframe's own timestamp, rounded to 1 ms or
 /// drifted from the header's rate) is the frame that holds it, not a neighbour.
-fn grid_index(t: f64, frame_s: f64) -> u64 {
+pub(crate) fn grid_index(t: f64, frame_s: f64) -> u64 {
     (t.max(0.) / frame_s - 0.25).ceil().max(0.) as u64
 }
 
@@ -406,7 +408,7 @@ impl Player {
         let frame_bytes = (w as usize) * (h as usize) * 4;
         let shared = Arc::new(Shared {
             animation: std::sync::OnceLock::new(),
-            grid: std::sync::OnceLock::new(),
+            grid: Mutex::new(None),
             cache: Mutex::new(Cache {
                 seek_tolerance_us: SAME_FRAME_US,
                 frames: BTreeMap::new(),
@@ -484,9 +486,9 @@ impl Player {
         // more than the tolerance before its frame (a keyframe time from the container)
         // matched no cached frame and the seek never landed.
         if exact && self.shared.animation.get().is_none()
-            && let Some(&(frame_s, frames)) = self.shared.grid.get()
+            && let Some(grid) = self.shared.grid.lock().unwrap().clone()
         {
-            t = grid_index(t, frame_s).min(frames - 1) as f64 * frame_s;
+            t = grid.time_of(grid.frame_from(SourceTime(us(t)))).0 as f64 / 1e6;
         }
         let key = us(t);
         let mut c = self.shared.cache.lock().unwrap();
@@ -757,27 +759,69 @@ fn reader(shared: &Arc<Shared>, cfg: &ReaderCfg) -> Result<(), String> {
     };
     let (frame_s, nominal_frames) = fc::timing(&src).ok_or_else(|| "no video stream".to_string())?;
     let sync = fc::SyncTable::open(&cfg.path);
-    let frames = starts.as_ref().map_or(nominal_frames, |(starts, _)| starts.len() as u64).max(1);
-    if starts.is_none() {
-        let _ = shared.grid.set((frame_s, frames));
-    }
-    let to_index = |t: f64| {
-        starts.as_ref().map_or_else(|| grid_index(t, frame_s),
-            |(starts, _)| starts.partition_point(|&ms| (ms * 1000) < us(t).max(0) as u64) as u64)
-            .min(frames - 1)
+    let animation_frames = starts.as_ref().map(|(starts, _)| (starts.len() as u64).max(1));
+    // The frame grid (R54): FilmCraft's own frame start times where it has them, the
+    // header's rate where it does not (today's grid), and a lazily opened Matroska file's
+    // indexed spans exact with the rate between them. Animations keep their `starts`.
+    let grid = std::cell::RefCell::new({
+        let mut g = Grid::from_rate(frame_s, nominal_frames);
+        if starts.is_none() {
+            match fc::video_times(&src) {
+                Some((times, true)) if !times.is_empty() => g = Grid::from_times(&times),
+                Some((times, _)) => g.add_span(&times),
+                None => {}
+            }
+        }
+        g
+    });
+    let publish = || {
+        if starts.is_none() {
+            *shared.grid.lock().unwrap() = Some(Arc::new(grid.borrow().clone()));
+        }
     };
-    let key_of = |index: u64| starts.as_ref().map_or_else(|| us(index as f64 * frame_s),
+    publish();
+    // Learn the spans a lazily indexed source has read since (a no-op for a complete grid).
+    let refresh = || {
+        if starts.is_some() || grid.borrow().is_complete() {
+            return;
+        }
+        if let Some((times, done)) = fc::video_times(&src) {
+            if done && !times.is_empty() {
+                *grid.borrow_mut() = Grid::from_times(&times);
+            } else {
+                grid.borrow_mut().add_span(&times);
+            }
+            publish();
+        }
+    };
+    let frames = || animation_frames.unwrap_or_else(|| grid.borrow().len());
+    let to_index = |t: f64| {
+        starts.as_ref().map_or_else(|| grid.borrow().frame_from(SourceTime(us(t))).0,
+            |(starts, _)| starts.partition_point(|&ms| (ms * 1000) < us(t).max(0) as u64) as u64)
+            .min(frames() - 1)
+    };
+    let key_of = |index: u64| starts.as_ref().map_or_else(|| grid.borrow().time_of(FrameIndex(index)).0,
         |(starts, duration)| (starts.get(index as usize).unwrap_or(duration) * 1000) as i64);
+    // Where frame `index` is asked for: its own start when the grid knows it, else a
+    // quarter period past the rate's guess (today's `fc::request`), which tolerates
+    // timestamps a container rounded either way.
+    let request_us = |index: u64| {
+        let g = grid.borrow();
+        let t = g.time_of(FrameIndex(index)).0;
+        if g.is_exact(FrameIndex(index)) { t } else { t + (0.25 * g.period_us()).round() as i64 }
+    };
     let decode = |index| {
         if let Some((starts, _)) = &starts {
             fc::frame_at(&src, starts[index as usize], 0.001, &shared.cancel)
+        } else if grid.borrow().has_spans() {
+            fc::frame_at_time(&src, request_us(index), &shared.cancel)
         } else {
             fc::frame_at(&src, index, frame_s, &shared.cancel)
         }
     };
     // The keyframe index at or before `index` (the index itself without a sync table).
     let keyframe_before = |index: u64| match &sync {
-        Some(s) => to_index(s.before(index as f64 * frame_s)),
+        Some(s) => to_index(s.before(key_of(index) as f64 / 1e6)),
         None => index,
     };
     let frame_bytes = cfg.w as usize * cfg.h as usize * if cfg.native { 8 } else { 4 };
@@ -807,6 +851,18 @@ fn reader(shared: &Arc<Shared>, cfg: &ReaderCfg) -> Result<(), String> {
             hold = None;
             at_jump = None;
             shared.eof.store(false, Ordering::Release);
+            // A lazily indexed source: let FilmCraft index the span that holds the target
+            // first, so the target is named on the real frames, not the rate's guess. (The
+            // decode lands in FilmCraft's cache; asking again for the frame costs nothing.)
+            if starts.is_none() && !grid.borrow().is_complete() && grid.borrow().has_spans()
+                && !grid.borrow().covers(SourceTime(us(target)))
+            {
+                shared.cancel.store(false, Ordering::Relaxed);
+                if matches!(fc::frame_at_time(&src, us(target), &shared.cancel), Err(true)) {
+                    continue; // a newer command: the loop takes it
+                }
+                refresh();
+            }
             let mut t_idx = to_index(target);
             if exact && starts.is_some() {
                 let mut cache = shared.cache.lock().unwrap();
@@ -939,6 +995,15 @@ fn reader(shared: &Arc<Shared>, cfg: &ReaderCfg) -> Result<(), String> {
                 .0;
             continue;
         }
+        // Decoding on past the spans a lazily indexed source has read: let FilmCraft read the
+        // next one first, so the frame is keyed by its real start.
+        if starts.is_none() && grid.borrow().has_spans() && !grid.borrow().is_exact(FrameIndex(index)) {
+            shared.cancel.store(false, Ordering::Relaxed);
+            if matches!(decode(index), Err(true)) {
+                continue;
+            }
+            refresh();
+        }
         let key = key_of(index);
         // Already cached (a seek landed inside a resident span): bookkeeping only.
         {
@@ -953,7 +1018,7 @@ fn reader(shared: &Arc<Shared>, cfg: &ReaderCfg) -> Result<(), String> {
                 }
                 last_index = Some(index);
                 index += 1;
-                if index >= frames {
+                if index >= frames() {
                     at_end = true;
                 }
                 continue;
@@ -965,7 +1030,7 @@ fn reader(shared: &Arc<Shared>, cfg: &ReaderCfg) -> Result<(), String> {
             Ok(f) => f,
             Err(true) => continue, // cancelled by a command or a drop
             Err(false) => {
-                if index + 1 >= frames || index > 0 {
+                if index + 1 >= frames() || index > 0 {
                     // The tail of the file is shorter than its duration says, or a damaged
                     // sample: stop here, what is cached stays deliverable.
                     at_end = true;
@@ -1020,7 +1085,7 @@ fn reader(shared: &Arc<Shared>, cfg: &ReaderCfg) -> Result<(), String> {
         }
         last_index = Some(index);
         index += 1;
-        if index >= frames {
+        if index >= frames() {
             at_end = true;
         }
     }

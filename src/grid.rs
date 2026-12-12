@@ -9,8 +9,10 @@
 //! where the index is, so they are exact; a frame number far from every span is an
 //! estimate.
 //!
-//! Nothing reads a `Grid` yet: R54 step 2 makes the player use it.
-#![allow(dead_code)]
+//! Two questions, two rules: `frame_at` is the frame shown at a time (the last to start
+//! at or before it); `frame_from` is where the player's exact seek lands (the first frame
+//! starting at or after the time, less a quarter period, the tolerance that lets a time a
+//! container rounded still name its frame).
 
 use std::sync::Arc;
 
@@ -99,16 +101,54 @@ impl Grid {
         self.spans.last().map_or(self.nominal, |s| s.end().max(self.nominal))
     }
 
-    /// The frame shown at `t`: the last one starting at or before it. Where only the
-    /// rate is known, the fixed-rate rule of today's grid applies (a frame begins a
-    /// quarter period early, so a time the container rounded is still its frame).
+    /// Whether any frame's start is known (not only the header's rate).
+    pub fn has_spans(&self) -> bool {
+        !self.spans.is_empty()
+    }
+
+    /// Whether every frame's start is known.
+    pub fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    /// Whether frame `f`'s start is known exactly (it is in an indexed span).
+    pub fn is_exact(&self, f: FrameIndex) -> bool {
+        let k = self.spans.partition_point(|s| s.first <= f.0);
+        k > 0 && f.0 < self.spans[k - 1].end()
+    }
+
+    /// Whether `t` falls inside an indexed span (from its first start to its last).
+    pub fn covers(&self, t: SourceTime) -> bool {
+        let k = self.spans.partition_point(|s| s.starts[0] <= t.0);
+        k > 0 && t.0 <= self.spans[k - 1].last_time()
+    }
+
+    /// The header's frame period, µs.
+    pub fn period_us(&self) -> f64 {
+        self.period
+    }
+
+    /// The frame an exact seek to `t` lands on: the first starting at or after
+    /// `t` less a quarter period (on the rate grid, today's `grid_index`).
+    pub fn frame_from(&self, t: SourceTime) -> FrameIndex {
+        let early = SourceTime((t.0.max(0) as f64 - 0.25 * self.period).round() as i64);
+        if self.spans.is_empty() {
+            let i = crate::player::grid_index(t.0.max(0) as f64, self.period);
+            return FrameIndex(i.min(self.len() - 1));
+        }
+        let i = self.frame_at(early);
+        let i = if self.time_of(i) < early && early.0 >= 0 { FrameIndex(i.0 + 1) } else { i };
+        FrameIndex(i.0.min(self.len() - 1))
+    }
+
+    /// The frame shown at `t`: the last one starting at or before it.
     pub fn frame_at(&self, t: SourceTime) -> FrameIndex {
         let t = t.0.max(0);
         let last = self.len() - 1;
         let k = self.spans.partition_point(|s| s.starts[0] <= t);
         let index = if k == 0 {
             // Before every span: the rate grid from the origin.
-            let i = rate_index(t as f64, self.period);
+            let i = gap_index(t as f64, self.period);
             self.spans.first().map_or(i, |s| i.min(s.first.saturating_sub(1)))
         } else {
             let s = &self.spans[k - 1];
@@ -149,7 +189,7 @@ impl Grid {
                 // From the previous span's last frame, so a drifting header doesn't
                 // pile up over a long gap.
                 Some((end, last)) => end - 1 + gap_index((s.starts[0] - last) as f64, self.period).max(1),
-                None => rate_index(s.starts[0] as f64, self.period),
+                None => gap_index(s.starts[0] as f64, self.period),
             };
             s.first = by_rate.max(next);
             next = s.end();
@@ -158,18 +198,9 @@ impl Grid {
     }
 }
 
-/// Today's fixed-rate rule (`player.rs` `grid_index`): the frame of period `period`
-/// that shows a time `t` after the origin.
-fn rate_index(t: f64, period: f64) -> u64 {
-    if period <= 0.0 {
-        return 0;
-    }
-    (t.max(0.) / period - 0.25).ceil().max(0.) as u64
-}
-
-/// Whole periods after a span's last frame. That frame's start is exact, so it
-/// holds for a full period: no quarter-period allowance here (a thousandth of a
-/// period absorbs `time_of` rounding gap starts to whole µs).
+/// Whole periods after `after` µs: the frame a known start (a span's last frame, or
+/// the origin) shows for a full period. A thousandth of a period absorbs `time_of`
+/// rounding rate-grid starts to whole µs.
 fn gap_index(after: f64, period: f64) -> u64 {
     if period <= 0.0 {
         return 0;
@@ -260,22 +291,52 @@ mod tests {
         assert_eq!(start(&g, 44), 1_000_000 + 14 * 66_667);
     }
 
-    /// The rate grid reproduces today's `grid_index`: a frame begins a quarter
-    /// period early, so half-period step targets and rounded times keep their frame.
+    fn from(g: &Grid, us: i64) -> u64 {
+        g.frame_from(SourceTime(us)).0
+    }
+
+    /// On the rate grid, `frame_from` is today's `grid_index`: a quarter period of
+    /// tolerance, so half-period step targets and rounded times keep their frame;
+    /// `frame_at` is the frame on screen.
     #[test]
     fn rate_grid_matches_todays_rule() {
         let g = Grid::from_rate(1.0 / 30.0, 300);
         let p = 1e6 / 30.0;
-        assert_eq!(at(&g, 2_000_000), 60);
-        assert_eq!(at(&g, 2_000_000 - 4_000), 60);
-        assert_eq!(at(&g, 2_000_000 + 4_000), 60);
-        assert_eq!(at(&g, (60.5 * p) as i64), 61);
-        assert_eq!(at(&g, (58.5 * p) as i64), 59);
+        assert_eq!(from(&g, 2_000_000), 60);
+        assert_eq!(from(&g, 2_000_000 - 4_000), 60);
+        assert_eq!(from(&g, 2_000_000 + 4_000), 60);
+        assert_eq!(from(&g, (60.5 * p) as i64), 61);
+        assert_eq!(from(&g, (58.5 * p) as i64), 59);
         assert_eq!(start(&g, 60), 2_000_000);
-        assert_eq!(at(&g, 100_000_000), 299);
+        assert_eq!(from(&g, 100_000_000), 299);
         for t in (0..10_000_000).step_by(7_919) {
-            assert_eq!(at(&g, t), ((t as f64 / p - 0.25).ceil().max(0.) as u64).min(299));
+            assert_eq!(from(&g, t), ((t as f64 / p - 0.25).ceil().max(0.) as u64).min(299));
+            assert_eq!(at(&g, t), ((t as f64 / p + 1e-3).floor() as u64).min(299));
         }
+        for i in 0..300 {
+            assert_eq!(at(&g, start(&g, i)), i);
+            assert_eq!(from(&g, start(&g, i)), i);
+        }
+    }
+
+    /// On a table, `frame_from` lands on the frame starting at or after the time,
+    /// with the same quarter-period tolerance: a time just before a start is that
+    /// frame, half a frame after a start is the next.
+    #[test]
+    fn frame_from_on_a_table() {
+        let times: Vec<i64> = (0..100).map(|i| i * 40_000).collect();
+        let g = Grid::from_times(&times);
+        for i in 0..99u64 {
+            let t = start(&g, i);
+            assert_eq!(from(&g, t), i);
+            assert_eq!(from(&g, t - 9_000), i, "within a quarter before");
+            assert_eq!(from(&g, t + 20_000), i + 1, "half a frame after");
+            if i >= 2 {
+                assert_eq!(from(&g, t - 60_000), i - 1, "a frame and a half before: the frame after it");
+            }
+        }
+        assert!(g.covers(SourceTime(1_000_000)));
+        assert!(g.is_exact(FrameIndex(99)));
     }
 
     /// The owner's piecewise grid (R49): exact inside indexed spans, the rate between

@@ -278,6 +278,31 @@ pub(crate) fn request(index: u64, frame_s: f64) -> FrameRequest {
     FrameRequest::full(Tick((t * TICKS_PER_SECOND as f64).round() as i64))
 }
 
+/// The frame shown at `t_us` (media time, µs), or `Err(true)` when the request was cancelled
+/// through `cancel`, `Err(false)` for any other failure.
+pub(crate) fn frame_at_time(
+    src: &SharedSource,
+    t_us: i64,
+    cancel: &Arc<std::sync::atomic::AtomicBool>,
+) -> Result<Arc<VideoFrame>, bool> {
+    let req = FrameRequest::full(Tick((t_us.max(0) as f64 * TICKS_PER_SECOND as f64 / 1e6).round() as i64));
+    filmcraft_media::cancel::with_cancel(cancel, || src.video_frame(req)).map_err(|e| {
+        let cancelled = matches!(e, MediaError::Cancelled);
+        if !cancelled {
+            log::debug!("frame at {t_us} µs: {e}");
+        }
+        cancelled
+    })
+}
+
+/// The start times FilmCraft resolves requests against, in µs, and whether they are every
+/// frame of the stream (see `MediaSource::video_times`).
+pub(crate) fn video_times(src: &SharedSource) -> Option<(Vec<i64>, bool)> {
+    let v = src.video_times()?;
+    let times = v.times.iter().map(|t| (t.0 as f64 * 1e6 / TICKS_PER_SECOND as f64).round() as i64).collect();
+    Some((times, v.complete))
+}
+
 /// Frame `index` of the source, or `Err(true)` when the request was cancelled through `cancel`
 /// (a seek superseded it), `Err(false)` for any other failure.
 pub(crate) fn frame_at(
