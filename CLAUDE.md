@@ -325,7 +325,7 @@ from one to the other, keeping its number.
   header says so. Keyframes/chapters (Filmcraft packet readers and native chapter tables), the waveform (streamed
   Filmcraft audio, 20 peaks/s) and subtitles each load on a worker and are drained by
   `Cut::poll` in `tick`. `App` keeps the model across leaving the mode and drops it
-  when the clip list changes. The UI is the second `impl App` block in `app/mod.rs`
+  when the clip list changes. The UI is `src/app/timeline.rs` (an `impl App` block, with its types)
   (`cut_lanes` is the one geometry for drawing AND hit testing; `Workspace` grows
   `timeline`/`side`, and its `transport` is the 50px scrub toolbar). The panel is the
   board's variation A, "clips on tracks": one clip per kept piece with working grips

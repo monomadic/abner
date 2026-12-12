@@ -1,5 +1,27 @@
 # abner — history
 
+## 2026-12-13 — R18. The timeline UI in `src/app/timeline.rs`
+
+The cut-mode `impl App` block (2,187 lines, doc comment included) moved to
+`src/app/timeline.rs` with `use super::*;`, together with the six types the task
+names (`CutDrag`, `ThumbCell`, `ThumbMsg`, `SplitPreview`, `CutThumbs` with its
+`impl`, `CutLanes`) and three functions from the first `impl App` block, in a
+second `impl App` there: `cut_frame_cells` and `cut_encode_rail` (named `cut_`)
+and `export_timeline_metadata_clips` (called only from the moved block).
+`ThumbPlay` stays in `mod.rs`: the task does not list it, and the child module
+can name its parent's private types. `mod.rs` is 7,642 lines (from 9,964).
+
+Code moved byte for byte; the only edits are visibility. A parent module cannot
+call a child's private items, so everything `mod.rs` or `tests.rs` reaches in the
+moved code became `pub(super)`, as the compiler named them: five types
+(`CutDrag`, `CutThumbs`, `SplitPreview`, `ThumbCell`, and `CutLanes`, which
+`cut_lanes` returns; `ThumbMsg` stays private), 50 functions (including
+`CutThumbs::new` and `slot_of`) and 17 fields. `mod.rs` imports `CutDrag`,
+`CutThumbs` and `SplitPreview`. No behaviour change. A `--cut`
+capture of the old and new builds is identical outside the build stamp (the
+first after-capture differed only in the lane's hover highlight, which a second
+capture of each build showed to be pointer timing, not the build).
+
 ## 2026-12-13 — R17. `App`'s tests in `src/app/tests.rs`
 
 The `#[cfg(test)] mod tests { … }` block at the end of `src/app/mod.rs` (4,662

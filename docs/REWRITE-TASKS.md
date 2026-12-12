@@ -527,24 +527,7 @@ uses `self.cut_drag` with no visibility changes.
 
 ### R18. Move the timeline UI to `src/app/timeline.rs`
 
-**Needs:** R16.
-
-The third `impl App` block (starting about line 6553) is the cut-mode UI:
-`cut_action`, `cut_lanes`, `build_cut_timeline`, the thumbnail ticking and so
-on. CLAUDE.md calls it "the second `impl App` block".
-
-1. Move that whole `impl` block to `src/app/timeline.rs`, with
-   `use super::*;` at the top.
-2. Move the types only it uses: `CutLanes`, `CutDrag`, `CutThumbs`, `ThumbCell`,
-   `ThumbMsg`, `SplitPreview`. For each, check with grep that nothing outside
-   the moved block names it; if something does, make the type `pub(super)`.
-3. Functions in the first `impl App` block that are timeline-only (their name
-   starts with `cut_`, or they are called only from the moved block) move too.
-   When unsure, leave the function where it is.
-4. Do not move constants yet (R24).
-
-**Done when:** `mod.rs` is shorter by roughly the size of that block, the diff
-is a move, checks pass, a `--cut` capture matches.
+*(done 2026-12-13, see HISTORY.md)*
 
 ### R19. Move the Mask, Crop and autodetect code
 
