@@ -1,22 +1,28 @@
 # Restructuring tasks
 
-These tasks carry out the recommendations in [REWRITE-NOTES.md](REWRITE-NOTES.md),
-in the order its last section gives. Read that file first: it says why each change
-is wanted. This file says what to do.
+These tasks carry out the recommendations in [REWRITE-NOTES.md](REWRITE-NOTES.md).
+Read that file first: it says why each change is wanted. This file says what to
+do. **The order to work in is the "Order" section below, not the task numbers.**
 
 Written 2026-12-12 against commit `e88e059`. Line numbers below are from that
 commit and will drift. Find things by name (`grep -n "fn activate" src/app.rs`),
 not by line.
 
-Tasks are numbered R1 to R52. When one lands, replace its body here with
+Revised 2026-12-12 after a review of both files (see "What the review changed"
+at the end). Tasks added by the review are R53 to R59; no task was renumbered,
+so numbers no longer run in working order.
+
+Tasks are numbered R1 to R59. When one lands, replace its body here with
 `*(done YYYY-MM-DD, see HISTORY.md)*` and add a HISTORY.md entry under the same
 number, as TASKS.md does.
 
 ## How to work through this file
 
-Do one task per session and one task per commit. Take the lowest-numbered task
-that is not done and whose "Needs" tasks are done. Do not start a task marked
-**Owner decision** until the owner has answered the question it asks.
+Do one task per session and one task per commit. Take the first task in the
+"Order" section that is not done and whose "Needs" tasks are done. Do not start
+a task marked **Owner decision** until the owner has answered the question it
+asks. Do not start a task marked **Deferred** or **Gated** until its stated
+condition is met; say so and take the next one.
 
 ### Rules for every task
 
@@ -84,14 +90,53 @@ Checked in the tree: the enums and their locations, the `Receiver` fields, the
 `Session` trait's methods and its six wrappers, the `Item` variants, the CLI
 flags, the `App` field list, and how the loop stays awake while a worker runs.
 Not checked: the bodies of `tick`, `key`, `mouse_down` and the `build_*`
-functions line by line, the dependency edges between modules, and anything in
-`media_io.rs`. Tasks that depend on unchecked facts begin with a survey step.
+functions line by line, the dependency edges between modules, build times, and
+the insides of `media_io.rs` and `processor_gui.rs` beyond their outlines (R55
+and R57 survey them). Tasks that depend on unchecked facts begin with a survey
+step.
+
+## Order
+
+Structural cleanup is not the goal by itself. A known correctness bug comes
+before restructuring, and the larger structures (hit list, scenarios, crates,
+one text system) have to show a benefit before they spread. Work in this order:
+
+1. **Finish the job work and say what it delivered.** R4, R5, R6, R7, R53, R8.
+   R8's HISTORY entry states what `Job` and `Stream` actually changed (one way
+   to deliver a result and wake the loop) and what they did not (see R53).
+2. **The frame grid: TASKS.md item 24.** R49, then R54. This is a correctness
+   fix, the only one in this file, and it is first in TASKS.md's "Now" list.
+3. **Split the large files. Low risk, and may be interleaved with any other
+   step.** `app.rs`: R16 to R26, then R58. Stop before R27. `media_io.rs`: R55,
+   R56. `processor_gui.rs`: R57.
+4. **Shared action state for controls and menus.** R9, R10, R11, R12. Stop
+   there: R13 to R15 are deferred.
+5. **Prototype scenarios and the hit list.** R28; R30, R31, R32. R33 (the
+   rollout) starts only when R31's stale-geometry tests pass and the owner has
+   seen the pilot.
+6. **Session wrapper tests.** R34, R35. R36 and R37 only if R34 or R35 shows a
+   limitation worth an API version bump.
+7. **Gated, in no fixed order, each only when its gate is met:** R59 then R38 to
+   R43 (crates); R44 to R47 (drawing); R48 (typed time in `cut.rs`); R13 to R15
+   (keys and text actions); R29 (flags as scenario steps); R50 to R52.
+
+Finishing every task is not a prerequisite for anything. Each numbered step
+above is useful if the work stops after it.
 
 ---
 
 ## Phase 1: one job type for background work (notes §5)
 
 **Why first:** small, local, one receiver at a time.
+
+**What it delivers, and what it does not.** One way to hand back a worker's
+result, to tell "still running" from "ended without a value", and (after R8) to
+wake the loop when a worker ends. It does **not** make work stop when its owner
+goes away: dropping a `Job` raises a flag, and as of R3 no worker reads it
+(`src/job.rs` says so on each accessor). It also adds no scheduling: "attention
+owns the decoder" stays the explicit check it is today (R6). Do not describe
+this phase as cancellation or prioritisation in commit messages or notes. R53
+finds out which workers could honour the flag.
 
 **Today.** Each background result is an `Option<Receiver<…>>` field with its own
 `std::thread::spawn`, its own `try_recv` in `tick` or `Cut::poll`, and its own
@@ -212,9 +257,40 @@ the panel and export page have their own cancel and progress protocols, and the
 `watermark::Task` if it is a plain one-shot. Put the findings in the HISTORY
 entry.
 
+### R53. Survey: what happens to a worker whose owner is gone
+
+**Needs:** R4 to R6. **Survey task.** Added by the review.
+
+`Job` and `Stream` raise a flag on drop, but a worker stops only if its code
+reads the flag. For every worker thread the UI starts
+(`grep -rn "thread::spawn\|Builder::new()\|Job::spawn\|Stream::spawn" src/ | grep -v test`;
+there were 22 spawn sites before this phase), write one table row:
+
+| Column | What to record |
+| --- | --- |
+| Worker | spawn site and what it does |
+| Reads a cancel flag? | which flag, and how often (per packet, per frame, never) |
+| Safe to stop early? | yes, or why not (a half-written file: `mask_save`, `crop_export`, exports that publish by rename) |
+| Longest it can run | bounded by what (clip length, a deadline, nothing) |
+| Owner dropped when | clip list changes, page left, window closed, app quit |
+| Holds what while running | a decoder, a file handle, a registry lock |
+
+Then answer three questions in this section:
+
+1. Which workers that are safe to stop do not read a flag today? Each is a
+   candidate for a one-line follow-up task (pass `cancel.flag()` to the reader
+   it already calls); list them, do not fix them here.
+2. Can detached work pile up? Find a sequence that starts a worker repeatedly
+   while earlier ones still run (closing and reopening a clip while a keyframe
+   scan runs; closing a window during an export; scrubbing while thumbnails
+   decode) and say how many threads can be alive at once and what bounds it.
+3. Does anything need ordering between workers beyond the existing thumbnail
+   guard? If yes, describe the case. Only then is a scheduler worth a task;
+   write none speculatively.
+
 ### R8. Wake the loop from jobs and stop keeping it hot for them
 
-**Needs:** R2 to R6. **This task changes behaviour:** the loop may sleep while a
+**Needs:** R2 to R6, R53. **This task changes behaviour:** the loop may sleep while a
 job runs, and wakes when it finishes.
 
 1. Read how players get their waker: `src/lib.rs` near `let notify: player::Notify
@@ -231,6 +307,10 @@ job runs, and wakes when it finishes.
 4. Run the app and check by hand that a mask save (`--mask`, then `S` in the
    window) still shows "Saved …" promptly, and that an idle window with no job
    uses no CPU (`top -pid`).
+
+5. In the HISTORY entry, state what Phase 1 delivered in the terms of the
+   paragraph at the top of this phase, with R53's answers. If a claim in
+   REWRITE-NOTES.md §5 no longer matches, correct the notes in the same commit.
 
 **Done when:** jobs wake the loop, the decisions are listed, checks pass.
 
@@ -258,6 +338,11 @@ job runs, and wakes when it finishes.
   is.** It is not a user intent.
 - `export_page::Action` (`export_page.rs:57`): the Export page's own buttons.
   Leave it alone in this phase.
+
+**The commitment is R9 to R12 only:** one place that says whether a control or
+a menu item is enabled or checked, and one entry that performs it. Routing every
+key through `Action` (R13, R14) and giving actions a text form (R15) are larger
+design choices and are **deferred**; each says what would justify it.
 
 ### R9. Move `Action` and `CutAction` into `src/action.rs`
 
@@ -332,9 +417,13 @@ other code calls them, but must return the same answer as `action_state` (make
 one call the other). Add a test that for a fresh `App` and for an `App` with one
 clip, the menu's inputs equal the corresponding `action_state` answers.
 
-### R13. Intent keys become actions
+### R13. Intent keys become actions — **Deferred**
 
-**Needs:** R11.
+**Needs:** R11. **Do only when** one of these is true, and name it in the
+commit: a key and its button or menu item have been found to disagree about
+when they are allowed (a bug, with a test); or the owner wants a key binding
+made configurable that is an intent today. Convert only the variants that the
+reason covers. Otherwise leave `App::key` as it is.
 
 The `Key` variants that are already intents each get mapped to an `Action` at
 the top of `App::key`, then performed:
@@ -365,10 +454,12 @@ Leave `Key::Char`, the arrows, `Enter`, `Space`, `Escape`, `Tab`, `Backspace`,
 
 **Done when:** each intent arm in `App::key` is one `perform` call; checks pass.
 
-### R14. Raw keys through one lookup
+### R14. Raw keys through one lookup — **Deferred**
 
-**Needs:** R13. This is the largest task in the phase. Do it in the slices
-below, one commit each.
+**Needs:** R13. **Do only when** the owner asks for configurable key bindings
+beyond the three in `[keys]`, or for a shortcut list generated from the code.
+Scenarios do not need this (R28 uses typed steps). It is the largest task in
+the phase; if it is started, do it in the slices below, one commit each.
 
 Goal: `App::key` becomes
 
@@ -380,8 +471,8 @@ pub fn key(&mut self, k: Key) {
 fn key_action(&self, k: Key) -> Option<Action>   // reads state, changes nothing
 ```
 
-`key_action` takes `&self`. That is the point: what a key means is decided
-without side effects, so a scenario file or a test can ask the same question.
+`key_action` takes `&self`: what a key means is decided without side effects,
+so a test or a shortcut list can ask the same question.
 
 Slices:
 
@@ -406,19 +497,15 @@ Rules for every slice:
 - After each slice run the whole suite. Key tests are spread through the test
   module (`grep -n "app.key(" src/app.rs | wc -l` shows how many).
 
-### R15. A text form for actions
+### R15. A text form for actions — **Deferred, probably never**
 
-**Needs:** R14.
-
-Add `impl std::str::FromStr for Action` and `impl std::fmt::Display for Action`
-in `action.rs`. Form: `name` or `name:argument`, lower case, for example
-`tool:timeline`, `view:delta`, `cut:split`, `toggle:inspector`, `seek:2.5`.
-Add an `Action::Seek(f64)` variant performing an exact seek to that time through
-the existing `seek_all` path if no such action exists.
-
-Every variant must round-trip: write a test that, for one value of each variant,
-`a.to_string().parse::<Action>()` gives back the same action. If `Action` cannot
-derive `PartialEq` because of an `f64`, compare the strings.
+**Needs:** R14. The first version of this file had every `Action` round-trip
+through `Display` and `FromStr` so scenario files could name them. R28 now uses
+typed scenario steps deserialized by serde, which checks the file's shape and
+needs no string grammar. Do this task only if something other than scenarios
+needs actions as text (a command palette, key bindings written as action names
+in the config). If so: `name` or `name:argument`, lower case, and a test that
+every variant round-trips.
 
 ---
 
@@ -558,8 +645,8 @@ field paths.
   `show_detail`, `detail_slide`, the fullscreen rail fields.
 - `Pending` (things a CLI flag asks for once the app is ready):
   `pending_processor_mask`, `pending_mask_ask`, `pending_autodetect`,
-  `frame_detail_boot`, `cut_boot`. Phase 4 replaces these, so do not spend
-  effort beyond grouping them.
+  `frame_detail_boot`, `cut_boot`. Do not spend effort beyond grouping them
+  (R29 may remove some later).
 
 ### R24. Move layout constants next to their surface
 
@@ -620,81 +707,138 @@ as read-only or written. Put the four lists at the top of each file
 as a doc comment headed "Uses from App". These lists are the input to R27: the
 union is what a `Ctx` would have to offer.
 
+### R58. Check what the split encloses
+
+**Needs:** R21 to R23, R26. Added by the review.
+
+Moving `impl App` blocks into child modules is organisational only: a child
+module can read every private field of `App`, so nothing stops `timeline.rs`
+from writing a mask field. The state structs are the one place a boundary can
+be enforced today, in one direction. This task enforces it and measures the
+rest.
+
+1. For each of `TimelineState`, `MaskState`, `CropState`, `DetectState`,
+   `LaunchState`, `RailState`: make every field private to the module that
+   defines it (no `pub`, no `pub(super)`). Build.
+2. Each compile error is a use from outside the owning module. For each, choose
+   one: move the using code into the owning module (if it belongs there); or add
+   one narrow method on the state struct (`fn picks(&self) -> &[usize]`, not a
+   getter per field by reflex). Do not make the field visible again. Tests may
+   use `#[cfg(test)]` accessors.
+3. Record in this section, per state struct: fields, outside uses found, methods
+   added. A struct that needed an accessor for most of its fields is not a real
+   unit; say so.
+4. The other direction stays open: each page module still reaches all of `App`.
+   Take R26's "Uses from App" lists and count, per page, the `App` fields it
+   **writes** that are not its own state. Put the four numbers here.
+
+**Done when:** page state fields are private to their modules, the table and the
+four counts are in this section, checks pass. **State the result plainly:** after
+this task the split encloses page state from the rest of the app, and does not
+enclose the app from the pages. R27 is the only task that would.
+
 ### R27. The `Page` trait and `Ctx` — **Owner decision**
 
-**Needs:** R26.
+**Needs:** R26, R58.
 
 Do not start this without the owner. The notes say `Ctx` "needs to be designed
 against the four pages at once" and that a `Ctx` exposing everything "is `App`
 under another name". What to bring to the owner: the four "Uses from App" lists
-from R26, the size of their union, and which entries are read-only. The owner
+from R26, the size of their union, which entries are read-only, and R58's
+write counts (a page that writes few shared fields is cheap to put behind a
+`Ctx`; one that writes many is not). The owner
 decides whether the trait is worth it and what `Ctx` holds. Only then write
 implementation tasks.
 
 ---
 
-## Phase 4: scenarios, live-window half (notes §9)
+## Phase 4: scenarios, as an optional tool (notes §9)
+
+A scenario is for reaching a state that takes a **sequence** of steps, which a
+flag cannot express. It does not replace the capture flags: they keep working,
+CLAUDE.md and HISTORY.md refer to them, and a flag is the shorter way to reach a
+single state. Treat this phase as a prototype. If after R28 no capture or test
+is easier to write as a scenario than with flags, stop and say so.
 
 ### R28. `--scenario <file.toml>`
 
-**Needs:** R15.
+**Needs:** R11.
 
 1. Define the file in a new `src/scenario.rs`, deserialized with serde and
-   `deny_unknown_fields` like the config:
+   `deny_unknown_fields` like the config. Steps are typed data, not strings:
 
    ```toml
    sources = ["a.mp4", "b.mp4"]
-   size = [1280, 800]          # optional, logical px
-   actions = ["tool:timeline", "seek:2.5", "cut:split", "toggle:inspector"]
+   size = [1280, 800]                 # optional, logical px
+
+   [[step]]
+   tool = "timeline"                  # a header tab
+   [[step]]
+   wait_for = "keyframes"             # a named condition, see step 4
+   [[step]]
+   seek = 2.5
+   [[step]]
+   cut = "split"
+   [[step]]
+   toggle = "inspector"
    ```
 
-2. Parse it in `src/lib.rs` where the flags are parsed (the loop starting about
-   line 198). A missing file, an unknown key or an action that does not parse
-   exits with code 2 before the window opens, naming the file and the bad entry,
-   as config errors do.
+   ```rust
+   #[derive(Deserialize)] #[serde(rename_all = "snake_case", deny_unknown_fields)]
+   enum Step { Tool(Page), View(ViewName), Seek(f64), Cut(CutStep), Toggle(Panel), WaitFor(Cond) }
+   ```
+
+   Start with only the variants the first real scenario needs. Each step that
+   acts maps to an `Action` (or one existing `App` call for `Seek`) in one
+   `fn apply(&mut App, &Step)`. Do not add a step kind without a scenario that
+   uses it.
+2. Parse it in `src/lib.rs` where the flags are parsed. A missing file, an
+   unknown key or an unknown step exits with code 2 before the window opens,
+   naming the file and the entry, as config errors do.
 3. `sources` are loaded exactly as positional file arguments are. `size` sets
    the initial window size.
-4. Actions run after load, in order, one per tick, starting once `App::ready()`
-   is true, each through `App::perform`. Hold the list in `App` (the `Pending`
-   group from R23 is the place). Add one pseudo-step, `wait:<seconds>`, that
-   holds the queue for that long; some states need a worker to finish first
-   (the keyframe scan before a split).
-5. An action that is disabled when its turn comes is logged at `warn` with its
-   text and skipped. Do not retry.
-6. Test: a scenario with two actions is applied in order by ticking an `App`
-   in a unit test (no window needed; use the helpers the existing tests use,
-   `tick_until` among them).
+4. **Waiting is on state, never on time.** `wait_for` names a condition that
+   `fn settled(&App, Cond) -> bool` answers each tick:
+
+   | `Cond` | True when |
+   | --- | --- |
+   | `ready` | `App::ready()` |
+   | `seek` | no player is still landing a seek and no seek is queued |
+   | `keyframes` | the timeline's keyframe scan has delivered |
+   | `idle` | no `Job` or `Stream` owned by `App` or `Cut` is pending |
+
+   Add a condition only with a scenario that needs it. There is no
+   `wait:<seconds>` step: a fixed sleep passes on a fast machine and fails on a
+   slow one. Every `wait_for` has a timeout (default 10 s, `timeout_s` on the
+   step overrides); on timeout the scenario stops, logs at `error` which
+   condition never held, and the process exits non-zero when the window closes.
+5. Steps run in order, at most one per tick, starting once `ready` holds. A
+   step whose action is disabled when its turn comes stops the scenario the
+   same way a timeout does. Do not skip it and carry on: later steps assumed it.
+6. Tests, with no window (the helpers the existing tests use, `tick_until`
+   among them): two steps apply in order; a `wait_for` holds the queue until
+   its condition is true and not before (drive a real worker, the keyframe
+   scan, and assert the step after it did not run while the scan was pending);
+   a condition that never holds times out and reports its name.
 7. Add `--scenario` to the `--help` text and to CLAUDE.md's "Rules" section
-   beside the capture advice.
+   beside the capture advice, described as the way to reach multi-step states.
 
-### R29. Express the capture flags as actions
+### R29. Capture flags as scenario steps — **Deferred**
 
-**Needs:** R28.
+**Needs:** R28. **Do only for a flag where it removes code:** the flag's
+handling can become "push these steps" and a `pending_*` field on `App` then
+has no writer and can be deleted. Check that first, per flag, and skip the flag
+if it does not hold. **Every flag keeps working, with the same name and
+arguments.** This task does not reduce the number of ways to reach a state; it
+only removes duplicate plumbing where the two ways can share it.
 
 The capture flags are: `--crop`, `--mask`, `--cut`, `--no-detail`,
 `--no-inspector`, `--no-sources`, `--sources-width`, `--frame-detail`,
 `--frame-changes`, `--timeline-frames`, `--processor-mask`,
 `--processor-mask-ask`, `--processor-autodetect`, `--processor-autodetect-run`,
-`--processor-render`.
-
-For each flag, one commit or a few flags per commit:
-
-1. Read what the flag does today in `lib.rs` (some already call
-   `runner.app.key(Key::Char('m'))`; others set a `pending_*` field or call a
-   setter).
-2. Make sure an `Action` (or a short list of them) reaches the same state. Add
-   variants where none exists: for example `sources-width:<px>`,
-   `crop:<x,y,w,h>`, `cut:<in,out,…>`.
-3. Change the flag's handling to push those actions onto the scenario queue.
-   **The flag keeps working.** CLAUDE.md, HISTORY.md and the docs refer to these
-   flags, and removing them is the owner's call, not this task's.
-4. Compare a capture made with the flag before and after.
-5. When a `pending_*` field has no remaining writer, delete it.
-
-Flags that are not capture flags (`--config`, `--view`, `--export`,
-`--export-run`, `--process`, `--processor`, `--processor-settings`,
-`--add-processor`, `--duplicate`, `--reuse-window`, `--new-window`,
-`--no-video-splash`, `--help`) are out of scope.
+`--processor-render`. For a flag that qualifies: read what it does today in
+`lib.rs`, add the step kinds it needs, change its handling to push them, and
+compare a capture made with the flag before and after.
 
 ---
 
@@ -702,43 +846,78 @@ Flags that are not capture flags (`--config`, `--view`, `--export`,
 
 **Today.** Drawing pushes `Item`s into a `Vec<Item>`. Pointer handling calls the
 same geometry functions again (`Workspace::new`, `controls`, `cut_lanes`,
-`SourceRailLayout`, `aspect_buttons`) and tests rectangles by hand.
+`SourceRailLayout`, `aspect_buttons`) and tests rectangles by hand. One thing
+that arrangement gets right: a press is tested against geometry computed **at
+the press**, from the state as it is then.
+
+**The hazard this phase must not introduce.** A hit list taken from the last
+drawn frame is one frame old. Between that frame and a press the layout can
+change without a redraw: the window was resized, a list was scrolled, a key
+toggled a panel, a worker's result changed what is shown. Drawing and input
+would then agree with each other and both be wrong about the present. R30 picks
+a rule that prevents this and R31 tests it. R33 does not start until those
+tests pass.
 
 Start this phase only after Phase 3 through R20, so each surface is in its own
-file.
+file. R30 to R32 are a prototype on one surface.
 
 ### R30. Introduce `Frame`
 
-1. Add to `src/render.rs` (or a new `src/frame.rs` if you prefer; the renderer
-   must not depend on `app`):
+1. Add a new `src/frame.rs`. It depends on `render` for `Item` and `RectPx` and
+   on nothing in `app` or `action`: the target type is a parameter from the
+   start, so the draw side never learns what a hit means.
 
    ```rust
-   pub struct Frame { pub items: Vec<Item>, pub hits: Vec<Hit> }
-   pub struct Hit {
+   pub struct Frame<T> { pub items: Vec<Item>, pub hits: Vec<Hit<T>>, /* current clips */ }
+   pub struct Hit<T> {
        pub rect: RectPx,
-       pub clip: Option<RectPx>,       // the Item::Clip in force when it was pushed
-       pub target: Target,
+       pub clip: Option<RectPx>,       // see step 2
+       pub target: T,
        pub tip: Option<String>,
    }
-   pub enum Target { Action(crate::action::Action) /* more variants arrive with R33 */ }
-   impl Frame {
-       pub fn push(&mut self, item: Item);                 // tracks the current clip
-       pub fn hit(&mut self, rect: RectPx, target: Target) -> &mut Hit;
-       pub fn at(&self, x: f32, y: f32) -> Option<&Hit>;   // last pushed wins; outside its clip = no hit
+   impl<T> Frame<T> {
+       pub fn push(&mut self, item: Item);                 // tracks the clips in force
+       pub fn hit(&mut self, rect: RectPx, target: T) -> &mut Hit<T>;
+       pub fn at(&self, x: f32, y: f32) -> Option<&Hit<T>>; // last pushed wins; outside its clip = no hit
    }
    ```
 
-2. `Frame::push` must watch for `Item::Clip` and `Item::RoundedClip` so `hit`
-   can record the clip in force.
+   The app instantiates it as `Frame<Target>` with
+   `enum Target { Action(Action) /* more variants arrive with R33 */ }` defined
+   in `src/app/`.
+2. **Clips are not a stack.** The renderer keeps one rectangular clip
+   (`Item::Clip(Some(r))` replaces it, `Item::Clip(None)` clears it) and,
+   separately, one rounded clip (`Item::RoundedClip`), as `render.rs` shows
+   where it walks the list. `Frame::push` tracks both the same way, and a hit
+   records the intersection of the two rectangles in force (the rounded clip's
+   bounding rectangle; corners are not tested). Confirm this against
+   `render.rs` before writing it, and say so if the renderer has since grown
+   nesting: then the frame needs a stack too, and this step changes.
 3. Change the top-level build call in `App::tick` to build into a `Frame`, and
    pass `&mut frame.items` to the existing `build_*` functions. No builder
-   changes signature yet. `App` keeps the finished frame's `hits` as
-   `last_hits` for the next pointer event.
-4. Unit-test `Frame::at`: later hit wins; a point outside the hit's clip misses;
-   an empty frame returns `None`.
+   changes signature yet.
+4. **Decide how a press finds current geometry, and write the decision here.**
+   The rule to implement unless the code rules it out:
+
+   - A **press, release or scroll** is resolved against hits built from the
+     state at that moment: `App::hits_now(vp) -> Vec<Hit<Target>>` runs the same
+     build into a scratch `Frame` and discards the items. `build_hud` already
+     takes `&self`, so this needs no state change; check that every builder it
+     calls does too, and that the viewport `App` uses is the current one after
+     a resize (find how `App` learns the size; if only `tick` tells it, the
+     runner must pass the size with the pointer event or on resize).
+   - **Hover** (highlight, tooltip, cursor) may use the last drawn frame's
+     hits, kept as `last_hits`: it is redrawn next frame anyway.
+
+   If a builder cannot run outside `tick` (it mutates, or needs something only
+   the renderer has), stop and report which one; do not fall back to
+   `last_hits` for presses without the owner agreeing.
+5. Unit-test `Frame::at`: later hit wins; a point outside the hit's clip misses;
+   a point inside the rectangular clip but outside the rounded clip's bounds
+   misses; an empty frame returns `None`.
 
 **Done when:** every frame is built into a `Frame`, `hits` is always empty,
-nothing looks or behaves differently.
+nothing looks or behaves differently, and step 4's decision is written down.
 
 ### R31. Pilot: the crop aspect buttons
 
@@ -751,17 +930,26 @@ hit. Convert it:
    for each. Add an `Action::Aspect(usize)` variant if the press does not map to
    an existing action.
 2. At the top of the pointer-press path (`mouse_down_with_mods`), before the
-   existing chain: look up `self.last_hits` at the pointer; on
-   `Target::Action(a)`, `perform(a)` and return.
+   existing chain: resolve the pointer by R30's rule; on `Target::Action(a)`,
+   `perform(a)` and return.
 3. Delete the old hand-written hit test for the aspect buttons from the pointer
    path.
 4. The rule "a press is taken before the marquee's own grab" must still hold:
    there is a test for presses on the aspect row; it must pass unchanged. So must
    the Process page's embedded editor, which shows the same row.
+5. **Stale-geometry tests.** Each presses a button **without a tick between the
+   change and the press**, and asserts the press lands on what is there now:
 
-The first press after launch has no previous frame. Check that a test which
-presses without ticking first still passes; if not, the test must tick once, and
-you report that as a behaviour difference.
+   - after a resize that moves the aspect row (change the viewport, press where
+     the button now is: it acts; press where it was: it does not);
+   - after a change that drops presets from the end of the row (a narrower
+     canvas: a press on the old place of a dropped preset does nothing);
+   - after a key that removes the row (`C` drops the marquee: a press on the old
+     row is not an aspect press);
+   - the first press after launch, with no frame drawn yet.
+
+   If any of these needs a tick to pass, the rule from R30 is not implemented;
+   fix that, do not add the tick to the test.
 
 ### R32. Hover, cursor and tooltips from the hit list
 
@@ -771,9 +959,15 @@ For the piloted surface only: the hover highlight and the tooltip come from
 `last_hits` (`Hit::tip`) instead of a second geometry lookup. Add a `cursor`
 field to `Hit` only when a converted control needs a non-default cursor.
 
-### R33. Roll out, one surface per commit
+After this task, write three lines in this section for the owner: what the
+pilot removed (lines, a duplicated lookup), what it cost (a build per press;
+measure it once, `Instant` around `hits_now` on a loaded timeline), and whether
+the remaining surfaces look like the pilot or like special cases.
 
-**Needs:** R32. Order, easiest first:
+### R33. Roll out, one surface per commit — **Gated**
+
+**Needs:** R32, R31's stale-geometry tests passing, and the owner's go-ahead
+after reading R32's three lines. Order, easiest first:
 
 1. the footer buttons (`footer_button`, `draw_cut_footer_button`, the
    `cut_footer_*` rectangles);
@@ -784,17 +978,16 @@ field to `Hit` only when a converted control needs a non-default cursor.
    hover lift: push the unscaled rect);
 6. the timeline lanes, last.
 
-For each: push hits where the surface draws, route presses through `last_hits`,
-delete the old hit test, compare captures, run the suite.
+For each: push hits where the surface draws, route presses through R30's rule,
+delete the old hit test, compare captures, run the suite, and add that
+surface's own stale-geometry test (the rail after a scroll; the timeline after
+a zoom; the header after a resize across `CUT_COLUMNS_MIN_W`).
 
 **Drags.** A drag keeps the target it grabbed on press until release. Never
-re-resolve the target from `last_hits` while a button is down. The timeline's
-edge drag (`cut_edge_grab`, `Cut::hold_layout`) depends on this. For the
-timeline, add `Target` variants that carry what the press handler needs (which
-clip edge, which lane) and leave the drag code itself alone.
-
-Stop and report if a surface's press handling depends on state computed between
-draw and press in a way a one-frame-old hit list cannot give.
+re-resolve the target while a button is down. The timeline's edge drag
+(`cut_edge_grab`, `Cut::hold_layout`) depends on this. For the timeline, add
+`Target` variants that carry what the press handler needs (which clip edge,
+which lane) and leave the drag code itself alone.
 
 ---
 
@@ -840,7 +1033,13 @@ legacy `Frame` methods in `src/` and `crates/`
 For each, say whether it could call the `VideoFrame` method instead. Write the
 result into this task's section. It decides how large R36 is.
 
-### R36. Split wrappers from leaves — **Owner decision** (API version 3)
+### R36. Split wrappers from leaves — **Owner decision, gated** (API version 3)
+
+**Gate:** R34 found a wrapper that failed to forward, or R35 found that the
+legacy pairs cannot be retired without a trait change. If R34's tests pass for
+all six wrappers and stay in the suite, the "must forward" rules are already
+enforced by a test, and that may be enough: say so to the owner and do not
+propose the bump for its own sake.
 
 **Needs:** R34, R35, and the owner's go-ahead for a version bump, because every
 external processor must be updated and `package.metadata.abner-host.version` in
@@ -882,7 +1081,36 @@ conversion digests (`print_conversion_digests`) must not change.
 
 ---
 
-## Phase 7: a workspace of crates (notes §8)
+## Phase 7: a workspace of crates (notes §8) — **Gated**
+
+More crates cost something in a project meant for quick experiments, and the
+notes say they simplify none of the hard media paths. Nothing in this phase
+after R59 and R38 starts without evidence that it pays: a build-time number, or
+a boundary that is being crossed and causing bugs.
+
+### R59. Measure builds before changing how they are split
+
+**Survey task.** Added by the review. On the owner's machine, with a warm
+`target/`, record in this section (commit hash, machine, `rustc --version`):
+
+| Measurement | Command |
+| --- | --- |
+| Clean debug build | `cargo clean && cargo build --timings` |
+| Rebuild after touching the UI | `touch src/app.rs && cargo build` (or `src/app/mod.rs`) |
+| Rebuild after touching the player | `touch src/player.rs && cargo build` |
+| Rebuild after touching media I/O | `touch src/media_io.rs && cargo build` |
+| Test build after touching the UI | `touch src/app.rs && cargo test --no-run` |
+| Player tests alone | `cargo test player::` wall time |
+
+Run each rebuild three times and give the median. From `--timings`, note how
+much of the root crate's time is codegen (which a split parallelises) and how
+much is the dependencies (which it does not touch).
+
+**The gate for R39 to R43:** the owner reads these numbers and R38's edges and
+says go. A reasonable bar: an edit to the UI rebuilds in noticeably less time
+once the player and media code are separate crates, by an amount the `--timings`
+breakdown makes plausible. If the root crate's own share is small, the split
+will not help and the phase stops here.
 
 ### R38. Survey module dependencies
 
@@ -892,11 +1120,13 @@ conversion digests (`print_conversion_digests`) must not change.
 (`grep -n "crate::" src/player.rs | grep -o "crate::[a-z_]*" | sort | uniq -c`).
 The question for each planned crate in the notes' table: which of its modules
 reach into a module that would sit in a crate above it? Each such edge must be
-cut before the move. Write the edges into this section.
+cut before the move. Write the edges into this section. A crate whose modules
+have many upward edges is not a clean boundary yet: say which, and do not plan
+its extraction.
 
 ### R39. Make the root a Cargo workspace
 
-**Needs:** R38.
+**Needs:** R38, R59, and the owner's go-ahead on R59's gate.
 
 The root `Cargo.toml` has no `[workspace]` today; `crates/processing` carries its
 own `Cargo.lock`. Add `[workspace]` with `members` for the root package and the
@@ -920,23 +1150,25 @@ of `build.rs` that compiles it (the `cc::Build` for `ab_vt`; the `open_shim.m`
 build and the version stamp stay in the root), plus whatever R38 shows they need
 (`media_metadata.rs` is likely). The root crate re-exports it
 (`pub use abner_player as player;` or keeps `mod player` as a thin re-export) so
-no call site changes in this commit. The FilmCraft git pin moves into this
+no call site changes in this commit. Re-run R59's rebuild measurements
+afterwards and add them beside the baseline; if the UI rebuild did not get
+faster, report that before extracting anything else. The FilmCraft git pin moves into this
 crate's `Cargo.toml`; if another crate also depends on FilmCraft, put the pin in
 `[workspace.dependencies]` so there is one. The player's tests move with it and
 must still generate their ffmpeg clips.
 
 ### R41. Extract `abner-media`
 
-**Needs:** R40. `media_io.rs`, `media_packets.rs`, the MKV append code, with
-`fastmkv`. Same method. `media_io.rs` uses the processor crates; R38 says which.
+**Needs:** R40, and R56 first if it is going to be done at all (split the file
+where it is, then move the directory). `media_io`, `media_packets.rs`, the MKV
+append code, with `fastmkv`. Same method. `media_io.rs` uses the processor crates; R38 says which.
 
 ### R42. Extract `abner-draw`
 
 **Needs:** R30 (so `Frame` and `Hit` exist), R39. `render.rs`, `render/`,
-`text.rs`, `shader.wgsl`, the embedded logo and plate assets and their decode
-functions. `Target::Action` in `Frame` names `Action`, which lives in the app:
-make `Frame` and `Hit` generic over the target type (`Frame<T>`) before the
-move so the draw crate does not depend on the UI.
+`text.rs`, `frame.rs`, `shader.wgsl`, the embedded logo and plate assets and
+their decode functions. `Frame<T>` is generic over its target from R30, so it
+moves with no change.
 
 ### R43. Split the UI from the runner — **Owner decision**
 
@@ -986,9 +1218,22 @@ before starting; bring the list of bind group slots that would be freed.
 There are two: the ab_glyph atlas (`Item::Text`) and figleaf's CoreText
 (`Item::Label`). TASKS.md item 8 is the same question from the other side. This
 is a design decision (can CoreText through figleaf serve the mono readouts,
-measuring and wrapping included?), not a task to execute. Bring the owner a
-count of `Item::Text` uses by surface and which `TextItem` features each uses
-(`max_width`, `wrap`, `tracking`, chips).
+measuring and wrapping included?), not a task to execute. **Evidence to bring
+the owner, all of it, before any conversion is proposed:**
+
+1. An inventory: `Item::Text` uses by surface, and which `TextItem` features
+   each uses (`max_width`, `wrap`, `tracking`, alignment, `VAlign`, chips and
+   `TextBg`, the physical-pixel rasterising).
+2. For each feature, whether figleaf's text has it today, measured the same
+   way, or would need work in figleaf.
+3. A side-by-side on three representative screens (the timeline with its mono
+   readouts, the Process settings column with wrapped tooltips, the source
+   rail at each `SourceStage`): the same frame drawn with each system, captured
+   and compared for metrics, truncation points and sharpness at 1x and 2x.
+4. Frame cost of each on the densest screen.
+
+If the inventory shows features figleaf lacks, the answer may be to keep both
+and write down which system each kind of text uses.
 
 **A standing rule instead of a task:** when a surface is redrawn for another
 reason, draw it with figleaf (`Item::Shape`, `Item::Label`) and not new
@@ -997,37 +1242,119 @@ convert surfaces for its own sake.
 
 ---
 
-## Phase 9: typed time (notes §4)
+## Phase 9: typed time (notes §4) — R49 and R54 promoted to step 2 of the Order
 
-The notes put this last, "only if a timing bug justifies it". TASKS.md item 24
-(the player's frame grid is the header's rate, not the file's) is such a bug,
-and its fix (per-frame timestamps from the packet table) is the notes' `Grid`.
-So R49 should be done together with item 24, by whoever does item 24.
+TASKS.md item 24 is a known timing bug: the player names frame `i` as
+`i * frame_s` from the header's rate, so a file whose real rate differs gets
+frame times that drift from the container's, a short frame count, and frames a
+step never shows. Its fix is per-frame timestamps, which is the notes' `Grid`.
+A correctness bug outranks restructuring, so R49 and R54 come straight after
+Phase 1. The time types are introduced **only on the paths this bug touches**.
+R48, the wider `cut.rs` change, stays gated.
 
-### R48. `SourceTime` and `TimelineTime` in `cut.rs` only
+### R49. Survey and design the frame grid — with TASKS.md item 24
 
-A contained first step. In `src/cut.rs`:
+**Survey task.** Rewritten by the review; it was a pointer before. Read TASKS.md
+item 24 and HISTORY 2026-12-10 (keyframe steps were made to survive the drift)
+first.
+
+1. **Where the rate-based grid is produced and used.** Known from the tree at
+   `eeab3a8`, to be confirmed and completed:
+
+   | Place | What it does |
+   | --- | --- |
+   | `fc::timing` | returns `(frame_s, nominal_frames)` from the header |
+   | `player.rs` `grid_index(t, frame_s)` | time to frame index |
+   | `player.rs`, the reader's `to_index` / `key_of` closures and `fc::frame_at(&src, index, frame_s, …)` | index to time, and the request to FilmCraft |
+   | `Shared::grid` (`(frame_s, frames)`) and the clamp near `grid_index(t, frame_s).min(frames - 1)` | seek targets snapped to the grid |
+   | `Shared::animation` (`starts`, the per-frame table animations already carry) | the existing real-timestamp path |
+   | `App::quantize` | seek-bar targets to the frame grid |
+   | the frame step (`t + 0.5/fps`, `t − 1.5/fps`) and `0.5 / fps` end-of-clip tests in `app.rs` | stepping and "at the last frame" |
+   | `Cut`'s frame snap (`K`) and `cut.rs` frame info | cut points on frames |
+   | `processor_gui` output grid (`Panel::shown`, `source_seek`) | a second grid, on the output rate |
+
+   Find the rest: `grep -n "frame_s\|/ *fps\|/ self.fps\|\* *fps" src/*.rs src/app/*.rs`.
+   Mark each use as "bug path" (its answer is wrong when the real rate differs
+   from the header's) or "not affected".
+2. **Where the real timestamps come from.** Item 24 says "per-frame timestamps
+   from the packet table, as animations already carry in `starts`". Find what
+   FilmCraft exposes for a video track without decoding (the sample table the
+   keyframe scan already reads; `media_packets.rs` for the other containers),
+   what it costs on a two-hour file (time and memory: 8 bytes a frame is about
+   1.4 MB at 24 fps), and whether it is in decode or presentation order.
+3. **Write the design in this section**, short:
+
+   ```rust
+   pub struct SourceTime(/* µs, i64 */);          // a clip's own presentation time
+   pub struct FrameIndex(pub u64);
+   pub struct Grid { /* sorted presentation times */ }
+   impl Grid {
+       fn frame_at(&self, t: SourceTime) -> FrameIndex;   // the frame shown at t
+       fn time_of(&self, f: FrameIndex) -> SourceTime;
+       fn len(&self) -> u64;
+   }
+   ```
+
+   Say: where `Grid` lives (beside the player: it is the player's truth); how a
+   clip with no usable table falls back (a `Grid` built from the rate, which is
+   today's behaviour, behind the same type); how `starts` for animations folds
+   into it or stays; what `App` reads to step a frame (`grid.time_of(frame + 1)`
+   in place of the half-period nudges) and to quantise; and which "not
+   affected" uses stay as `f64`. The master clock stays `f64` seconds: this
+   task does not retype the app.
+4. **The test clip.** Say how `cargo test` makes a file whose real rate differs
+   from its header (the item names a Matroska clip at 23.98 with a 23.976
+   header) and a variable-frame-rate one, small enough for the suite.
+
+**Done when:** the table is complete, the design is written here, and the owner
+has read it. It changes how frames are named, which is the product; do not
+start R54 on an unread design.
+
+### R54. Implement the frame grid — closes TASKS.md item 24
+
+**Needs:** R49 read by the owner. Added by the review. **This task changes
+behaviour:** it is a bug fix.
+
+Follow R49's design. In order, one commit each:
+
+1. `SourceTime`, `FrameIndex` and `Grid` with unit tests on hand-made tables:
+   constant rate; a rate that differs from a nominal one by 1 part in 6000; a
+   variable-rate table; `frame_at` at, just before and just after a boundary.
+2. Build the `Grid` when a player opens and make the player's bug-path uses
+   read it. A clip with no table gets the rate-built grid, and every existing
+   test passes unchanged at this point.
+3. Frame step and `quantize` in `app.rs` read the grid.
+4. The new tests, on R49's test clips: every real frame is reached by stepping
+   from 0 to the end, none twice; the frame count equals the container's; after
+   stepping N frames `t` equals the container's timestamp for frame N; two
+   clips with different real rates stay within a frame of each other at the
+   same `t`.
+5. Move item 24 from TASKS.md to HISTORY.md, and correct CLAUDE.md's "Framestep"
+   paragraph, which describes the half-period offsets.
+
+The sync suite is the acceptance test (CLAUDE.md: "sync IS the product"). Stop
+and report if any existing sync or seek test needs its expectation changed: say
+which and why before changing it.
+
+### R48. `SourceTime` and `TimelineTime` in `cut.rs` only — **Gated**
+
+**Gate:** R54 has landed (so `SourceTime` exists and is not defined twice), and
+either a bug has been found that passing a source time to the lanes' pixel
+conversion caused, or the owner asks for it. The rule it would enforce is
+already written in CLAUDE.md and `Cut::pos` is the one way through.
+
+In `src/cut.rs`, reuse R54's `SourceTime` and add:
 
 ```rust
-#[derive(Clone, Copy, PartialEq, PartialOrd, Debug)] pub struct SourceTime(pub f64);
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)] pub struct TimelineTime(pub f64);
 ```
 
-Keep `f64` inside for now; the notes' `Rational` is a later change. Change only
-`Cut::pos` to take `SourceTime` and return `TimelineTime`, and `Cut::source` the
-reverse. Fix every caller by wrapping and unwrapping at the call
-(`cut.pos(SourceTime(t)).0`). That is deliberately ugly: each `.0` marks a place
-where the kind of time is not yet tracked. Then make the lanes' pixel conversion
-(the `* pps` sites in `src/app/timeline.rs`) take `TimelineTime`, so passing a
-source time there no longer compiles. Do not go further in this task.
-
-### R49. A `Grid` backed by real timestamps — do with TASKS.md item 24
-
-Not specified here: it is item 24's design. When that work is planned, the
-notes' `Grid { frame_at, time_of }` over a pts table is the shape to use, and
-frame stepping becomes `frame + 1` on it in place of the `t + 0.5/fps` and
-`t − 1.5/fps` nudges. Variable-frame-rate files are the reason the table must be
-the real timestamps and not a rate.
+Change only `Cut::pos` to take `SourceTime` and return `TimelineTime`, and
+`Cut::source` the reverse. Fix every caller by converting at the call. That is
+deliberately ugly: each conversion marks a place where the kind of time is not
+yet tracked. Then make the lanes' pixel conversion (the `* pps` sites in
+`src/app/timeline.rs`) take `TimelineTime`, so passing a source time there no
+longer compiles. Do not go further in this task.
 
 ---
 
@@ -1058,16 +1385,126 @@ dates. Nothing is deleted or reworded in the move.
 **Needs:** R28, R42, and R43 decided.
 
 Run a scenario against the UI with an offscreen wgpu target and write a PNG;
-compare against a stored image with a tolerance. Not specified further here:
+compare against a stored image with a tolerance. Worth doing only if R28's
+scenarios are in real use by then. Not specified further here:
 it depends on how R43 draws the UI/runner line. Known hazards from the notes:
 images differ across GPU drivers and font versions (use the bundled fonts only),
 and video frames need a fixed decode path (software, not VideoToolbox).
 
 ---
 
+## Gaps and validation
+
+Added by the review. The first version of this file planned `app.rs` in detail
+and treated the two other very large files as boundaries that already existed.
+These tasks cover them, without growing into another long phase: each split is
+a move decided by a survey. R53 (worker cancellation), R58 (what the page split
+encloses) and R59 (build measurements) are the other three validation tasks and
+sit in their phases above.
+
+### R55. Survey `media_io.rs`
+
+**Survey task.** 5,379 lines, tests from about line 4223; nothing inside it was
+read when this file was first written. It holds several export paths that share
+helpers. From its outline, the groups appear to be:
+
+| Group | Named by |
+| --- | --- |
+| Source model and reading | `Sample`, `Track`, `Input`, `inspect` |
+| Metadata and chapters | `MetadataEdit`, `SourceMeta`, `TrackMeta`, `source_meta`, `ExportChapter`, `movie_tags`, `save_metadata_edit_in_place`, `export_metadata_copy` |
+| Subtitles | `cues`, `SubTrack`, `subtitle_tracks`, the `tx3g_*`, `vtt_*` and `mkv_sub*` functions |
+| Safe output | `Pending`, `write_new_export`, `ExportOutput`, `publish_by_rename`, `next_render_path`, `copy_sibling` |
+| MP4 boxes and finishing | `box_bytes`, `child_boxes`, `chapter_trak`, `ilst`, `finish_mp4`, `new_mux` |
+| Matroska writing | `ebml`, `mkv_track`, `MkvSink`, `remux_mkv`, `mkv_append`, `mkv_tags`, `write_attachments`, `index_appended` |
+| Packet copy | `validate_copy_ranges`, `copy_ranges`, `write_packet*`, `carry_transform` |
+| Re-encode of kept ranges | `H264`, `AudioFeed`, `encode_audio`, `encode_ranges`, `encode_video_ranges`, `trim_regions` |
+| Entry points and planning | `export`, `export_with_cancel`, `export_with_checkpoint`, `export_input`, `smart_work` |
+| Processed export pipeline | `pipeline_export_with_inputs`, `Prep`, `Feed`, `Held`, `Output`, `PipelineEncoder`, `write_frames`, the WebP writers |
+
+Confirm or correct the groups by reading. Then, for each group, list which
+other groups' private items it uses (a call graph between groups, not between
+functions). Write into this section: the corrected table with line counts; the
+edges; which groups can move to a file of their own with only `pub(super)`
+added; which are tangled and with what; and where the tests divide. Do not
+propose changing any export's behaviour or the order in which outputs are
+written: the split is for reading.
+
+### R56. Split `media_io.rs` along R55's groups
+
+**Needs:** R55. One commit per group, least-connected first, under Rules 1 and
+2 (moves only). `git mv src/media_io.rs src/media_io/mod.rs` first, as R16 does
+for `app.rs`; then a file per group (`src/media_io/mkv.rs`, `mp4.rs`,
+`subtitles.rs`, `metadata.rs`, `output.rs`, `copy.rs`, `encode.rs`,
+`pipeline.rs`, or what R55 found). `mod.rs` keeps the entry points and
+re-exports whatever other modules import, so no caller outside changes. Leave a
+tangled group where it is and say so.
+
+After each commit: `cargo test`, and the bit-exactness checks the exports have
+(`print_conversion_digests`, and the export tests in `export_page.rs` and
+`media_io`'s own) must give the same output. Update `docs/NATIVE-MEDIA.md` and
+CLAUDE.md where they name a function's file.
+
+### R57. Survey `processor_gui.rs`
+
+**Survey task.** 7,721 lines, tests from about line 5039. Its `impl Panel`
+block runs for about 3,100 lines (near lines 1672 to 4777). It already has
+child modules (`picker.rs` at 2,075 lines, `preview_disk.rs`,
+`source_indicator.rs`, `dropdown.rs`). From its outline, the parts appear to
+be: the settings schema and its fields (`Choice`, `Kind`, `Field`); the preview
+worker and its protocol (`Request`, `Job`, `Mailbox`, `Worker`, `Event`,
+`Kept`, `StageFeedback`, `StageLive`, `StageClock`, `RateSnapshot`); two
+session wrappers (`ReportingSession`, `Downsized`); small animations
+(`SwitchSlide`, `CardSlide`, `CardDrag`); and `Panel`, which is the page.
+
+Write into this section:
+
+1. The parts, corrected, with line counts, and for `impl Panel` a grouping of
+   its methods by what they serve (drawing, pointer, keys, the render queue,
+   the renders pane, the mask editor glue, retiming, export hand-off).
+2. Which parts use only their own types and could move to a child module as
+   they are (the worker and its protocol look like the first candidate: it is
+   the part with threads in it, and it should be testable without a `Panel`).
+3. What `Panel` reads and writes on `App`, and what `App` reads and writes on
+   `Panel` (`grep -n "panel\.\|self\.processor" src/app.rs` and the reverse).
+   This is the same question R26 asks of the other pages.
+4. Whether the wrappers belong in `crates/processing` beside the other four.
+5. A name collision to settle: this file has its own `struct Job`, and
+   `src/job.rs` now has `Job<T>`. Say which should be renamed.
+
+Then write the split as tasks (R60 onward) in this section, in the form R18
+and R19 use. Do not move anything in this task.
+
+---
+
+## What the review changed (2026-12-12)
+
+For anyone comparing with the first version of this file (`629ca4f`):
+
+- **Order.** The file was worked in number order, which put structural cleanup
+  first and the one correctness fix last. The "Order" section now governs.
+- **Phase 1** no longer claims cancellation or scheduling; R53 was added to
+  find out what dropping a job actually stops.
+- **Phase 2** commits to shared action state (R9 to R12). R13 to R15 are
+  deferred with stated conditions.
+- **Phase 3** gained R58, which enforces the one boundary the split can enforce
+  and says plainly what it does not enclose.
+- **Phase 4** scenarios are an optional tool beside the flags, with typed steps
+  and waits on state. `wait:<seconds>` is gone. R29 is deferred.
+- **Phase 5** resolves presses against current state, not the last frame, with
+  stale-geometry tests before any rollout. `Frame<T>` is generic from the
+  start and the clip model (two independent clips, not a stack) is specified.
+- **Phases 6 to 8** have evidence gates: R36 only if tests show a limitation,
+  crates only after R59's measurements, one text system only after an inventory
+  and a side-by-side.
+- **Phase 9**: R49 became a real survey and design task for TASKS.md item 24,
+  R54 implements it, and both moved to step 2.
+- **New coverage**: `media_io.rs` (R55, R56) and `processor_gui.rs` (R57).
+
 ## What these tasks do not cover
 
 From the notes' "What this would not fix": none of this simplifies the player,
 the cache, the exact-seek path or the export pipeline, and none of it makes the
-timeline's lane geometry or the retiming preview simple. If a task seems to
-require changing one of those, it has been misread.
+timeline's lane geometry or the retiming preview simple. R54 changes how the
+player names frames because that is a bug; R56 moves export code between files
+without changing what any export does. If any other task seems to require
+changing one of those, it has been misread.

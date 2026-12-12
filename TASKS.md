@@ -92,9 +92,10 @@ Effort estimates come from the 2026-09-04 comparison against switchblade.
 
 25. **Restructuring, one step at a time.** [REWRITE-NOTES.md](docs/REWRITE-NOTES.md)
     says what would be organised differently; [REWRITE-TASKS.md](docs/REWRITE-TASKS.md)
-    breaks it into tasks R1 to R52, in order, each one commit. Phases 1 to 3 (one job
-    type, one action vocabulary, `app.rs` split by page) need no decisions; the tasks
-    marked "Owner decision" there wait for one.
+    breaks it into tasks R1 to R59, each one commit, worked in the order its "Order"
+    section gives (not by number). R1 to R3 are done. Item 24 above is its R49 and R54
+    and comes straight after the job work. Tasks marked "Owner decision", "Deferred"
+    or "Gated" there wait for their condition.
 
 ## Ideas (unscheduled, from the README)
 
