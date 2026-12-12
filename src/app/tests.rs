@@ -859,7 +859,7 @@
         let tile = app.frame_tiles()[2].4;
         let expected = app.cut.as_ref().unwrap().gop_at(app.cut_time_at(tile.x+tile.w/2.0)).unwrap();
         app.mouse_down(tile.x+tile.w/2.0,tile.y+tile.h/2.0);app.mouse_up();
-        assert!(app.cut_gop);
+        assert!(app.timeline.gop);
         assert!((app.t-app.cut.as_ref().unwrap().frames[2]).abs()<1e-6,"clicking a card seeks that frame, not the next one");
         assert_eq!(app.cut_picks, vec![(expected.0,expected.1,false)]);
         assert!(expected.1 < app.cut.as_ref().unwrap().duration);
@@ -2511,8 +2511,8 @@
         app.seek_all(0.0, true);
         assert!(tick_until(&mut app, Duration::from_secs(5), |a| !a.seek_in_flight()));
         for thumbs in [false, true] {
-            app.cut_thumbs = thumbs;
-            app.chapter_first = 0;
+            app.timeline.thumbs = thumbs;
+            app.timeline.chapter_first = 0;
             let (fit, step) = app.chapter_page();
             assert!(fit > 0 && fit < n, "the test window shows part of the list ({fit} of {n})");
             assert!(app.chapter_scrollbar().is_some());
@@ -2529,7 +2529,7 @@
             app.scroll(0.0, 100000.0);
             assert_eq!(app.cut_chapter_rows()[0].1, 0, "and back to the top");
         }
-        app.cut_thumbs = false;
+        app.timeline.thumbs = false;
         // Scrolled away, a click on a row keeps the page; playback reaching
         // a chapter off the page brings it back.
         app.scroll(0.0, -100000.0);
@@ -2781,11 +2781,11 @@
         // The time display changes representation without seeking or playing.
         let time = app.t;
         press(&mut app, CutAction::TimeDisplay(true));
-        assert!(app.cut_frames);
+        assert!(app.timeline.frames);
         assert_eq!(app.t, time);
         assert!(!app.playing);
         app.key(Key::Char('`'));
-        assert!(!app.cut_frames);
+        assert!(!app.timeline.frames);
 
         // `+` starts a chapter at the playhead; a second press there is refused.
         app.seek_all(3.0, true);
@@ -2802,7 +2802,7 @@
         let side = app.cut_side();
         app.mouse_down(side.grid_btn.x + 4.0, side.grid_btn.y + 4.0);
         app.mouse_up();
-        assert!(app.cut_thumbs);
+        assert!(app.timeline.thumbs);
         let cards = app.cut_chapter_rows();
         assert_eq!(cards.len(), 3);
         assert!(cards[0].0.y == cards[1].0.y && cards[1].0.x > cards[0].0.x, "cards sit side by side");
@@ -2812,7 +2812,7 @@
             "every chapter card gets its frame");
         app.mouse_down(side.list_btn.x + 4.0, side.list_btn.y + 4.0);
         app.mouse_up();
-        assert!(!app.cut_thumbs);
+        assert!(!app.timeline.thumbs);
 
         // The streams tab replaces the chapter rows.
         let side = app.cut_side();
@@ -4148,7 +4148,7 @@
         assert!(l2 > 0.0 && l2 < 1.0, "falling: {l2}");
         for _ in 0..20 { app.tick(0.03, (1280.0, 800.0), 2.0); }
         assert_eq!(app.cut_hot_level(g.start, false), 0.0);
-        assert!(app.cut_hot.is_empty(), "settled zeros are dropped");
+        assert!(app.timeline.hot.is_empty(), "settled zeros are dropped");
     }
 
     #[test]

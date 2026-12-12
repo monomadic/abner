@@ -1,5 +1,45 @@
 use super::*;
 
+/// The `App` fields only timeline code reads (R21): the frame-detail and
+/// GOP views, the chapter list's scroll, the posters, an edge drag's grab
+/// and the clips' hover lift.
+pub(super) struct TimelineState {
+    pub(super) frames: bool,
+    pub(super) gop: bool,
+    pub(super) thumbs: bool,
+    /// The chapter list's first visible entry. The wheel moves it; playback
+    /// moves it only when the current chapter changes and is off the page,
+    /// so a scrolled list stays put under the pointer.
+    pub(super) chapter_first: usize,
+    /// The current chapter `chapter_first` was last kept visible for.
+    chapter_seen: Option<usize>,
+    /// Wheel travel not yet worth a whole row.
+    chapter_wheel: f32,
+    posters: bool,
+    /// Where an edge drag began: the pointer x and the edge's source time.
+    edge_grab: (f32, f64),
+    /// Hover lift per kept clip, keyed by (start ms, sound lane): 0..1, eased
+    /// up while the pointer is over it and back down after it leaves.
+    pub(super) hot: Vec<(i64, bool, f32)>,
+}
+
+impl TimelineState {
+    /// The values `App::new` gave these fields.
+    pub(super) fn new() -> Self {
+        Self {
+            frames: false,
+            gop: false,
+            thumbs: false,
+            chapter_first: 0,
+            chapter_seen: None,
+            chapter_wheel: 0.0,
+            posters: true,
+            edge_grab: (0.0, 0.0),
+            hot: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum CutDrag {
     /// On the lanes: the playhead follows the pointer.
@@ -156,7 +196,7 @@ impl App {
         let t = self.t;
         let action = match k {
             Key::Char('d' | 'D') => CutAction::FrameChanges(!self.frame_changes),
-            Key::Char('`') => CutAction::TimeDisplay(!self.cut_frames),
+            Key::Char('`') => CutAction::TimeDisplay(!self.timeline.frames),
             Key::Char('{') => CutAction::Chapter(-1),
             Key::Char('}') => CutAction::Chapter(1),
             // I / O (set in / out) are disabled until their role is settled;
@@ -241,7 +281,7 @@ impl App {
         let segments = cut.segments();
         let mut ranges = Vec::new();
         for (a, b, _) in std::mem::take(&mut self.cut_picks) {
-            let kept = segments.iter().any(|s| !s.cut && if self.cut_gop {
+            let kept = segments.iter().any(|s| !s.cut && if self.timeline.gop {
                 s.start < b && a < s.end
             } else {
                 (s.start - a).abs() < 1e-6 && (s.end - b).abs() < 1e-6
@@ -272,9 +312,9 @@ impl App {
             self.export();
             return;
         }
-        if action == CutAction::TogglePosters { self.cut_posters = !self.cut_posters; return; }
+        if action == CutAction::TogglePosters { self.timeline.posters = !self.timeline.posters; return; }
         if let CutAction::FrameChanges(changes) = action { self.frame_changes = changes; return; }
-        if let CutAction::TimeDisplay(frames) = action { self.cut_frames = frames; return; }
+        if let CutAction::TimeDisplay(frames) = action { self.timeline.frames = frames; return; }
         if action == CutAction::ToggleSplit {
             self.split_tool = !self.split_tool;
             self.cut_picks.clear();
@@ -304,7 +344,7 @@ impl App {
                 picks.extend(segs.iter().filter(|g| !g.cut).map(|g| (g.start, g.end, audio)));
             }
             self.split_tool = false;
-            self.cut_gop = false;
+            self.timeline.gop = false;
             self.cut_picks = picks;
             return;
         }
@@ -428,7 +468,7 @@ impl App {
         };
         let video = self.cut_lanes().video;
         push(RectPx { x: self.workspace().timeline.x + 19.0, y: video.y + video.h / 2.0 - 12.0, w: 24.0, h: 24.0 },
-            if self.cut_posters { "Hide clip previews" } else { "Show clip previews" }, self.cut_posters, CutAction::TogglePosters, "");
+            if self.timeline.posters { "Hide clip previews" } else { "Show clip previews" }, self.timeline.posters, CutAction::TogglePosters, "");
         if self.frame_detail() {
             for (r, changes, label) in [(self.frame_mode_rects()[0], false, "Decoded"), (self.frame_mode_rects()[1], true, "Changes")] {
                 push(r, label, self.frame_changes == changes, CutAction::FrameChanges(changes), "D");
@@ -450,7 +490,7 @@ impl App {
         push(RectPx { x: bar.x + 105.5, y: cy - 17.0, w: 34.0, h: 34.0 }, if self.playing { "Pause" } else { "Play" }, false, CutAction::Play, "space");
         for (frames, offset, width, label) in [(false, 0.0, 30.0, "TIME"), (true, 30.0, 48.0, "FRAMES")] {
             push(RectPx { x: self.cut_clock_x() + offset, y: bar.y + 5.0, w: width, h: 16.0 },
-                label, self.cut_frames == frames, CutAction::TimeDisplay(frames), "`");
+                label, self.timeline.frames == frames, CutAction::TimeDisplay(frames), "`");
         }
         let keyframe = cut.snap == Snap::Keyframe;
         push(RectPx { x: self.cut_tools_x(), y: cy - 16.0, w: 32.0, h: 32.0 }, "Split tool", false, CutAction::ToggleSplit, "Esc to leave · S split");
@@ -673,7 +713,7 @@ impl App {
                 if let Some(cut) = &mut self.cut { cut.begin_trim(); cut.hold_layout(); }
                 self.playing = false;
                 self.cut_drag = Some(CutDrag::Edge(edge));
-                self.cut_edge_grab = (x, edge);
+                self.timeline.edge_grab = (x, edge);
             } else if let Some((seg, audio)) = self.cut_clip_at(x, y) {
                 // A picture or sound clip: pick it (outlined), and still take the
                 // playhead there. ⌘ toggles it in the set and leaves the playhead;
@@ -684,7 +724,7 @@ impl App {
                 let gop = range.is_some();
                 let (a, b) = range.unwrap_or((seg.start, seg.end));
                 let pick = (a, b, audio);
-                let anchor = self.cut_picks.last().copied().filter(|_| self.press_shift && !gop && !self.cut_gop);
+                let anchor = self.cut_picks.last().copied().filter(|_| self.press_shift && !gop && !self.timeline.gop);
                 if let Some(anchor) = anchor {
                     let (lo, hi) = (anchor.0.min(a), anchor.1.max(b));
                     let run: Vec<(f64, f64, bool)> = self.cut.as_ref().unwrap().segments().into_iter()
@@ -693,14 +733,14 @@ impl App {
                     for p in run {
                         if !self.cut_picks.iter().any(|q| Self::same_pick(*q, p)) { self.cut_picks.push(p); }
                     }
-                } else if self.press_cmd && gop == self.cut_gop {
+                } else if self.press_cmd && gop == self.timeline.gop {
                     if let Some(i) = self.cut_picks.iter().position(|p| Self::same_pick(*p, pick)) {
                         self.cut_picks.remove(i);
                     } else {
                         self.cut_picks.push(pick);
                     }
                 } else {
-                    self.cut_gop = gop;
+                    self.timeline.gop = gop;
                     self.cut_picks = vec![pick];
                     self.begin_cut_scrub();
                     self.cut_drag_to(x);
@@ -749,9 +789,9 @@ impl App {
                     };
                 }
             } else if self.cut_tab == 0 && contains(side.list_btn, x, y) {
-                self.cut_thumbs = false;
+                self.timeline.thumbs = false;
             } else if self.cut_tab == 0 && contains(side.grid_btn, x, y) {
-                self.cut_thumbs = true;
+                self.timeline.thumbs = true;
             } else if let Some((_, idx)) = self.cut_chapter_rows().into_iter().find(|(r, _)| contains(*r, x, y)) {
                 // A chapter is a place: go there.
                 let start = self.cut.as_ref().unwrap().chapters[idx].start;
@@ -799,7 +839,7 @@ impl App {
         let v = self.cut_lanes().video;
         let x_of = |t: f64| v.x + ((cut.pos(t) - cut.t0) * cut.pps) as f32;
         items.push(Item::Rect(RectItem::new(v, hex_color(0x0d0f10))));
-        let selected: &[(f64, f64, bool)] = if self.cut_gop { &self.cut_picks } else { &[] };
+        let selected: &[(f64, f64, bool)] = if self.timeline.gop { &self.cut_picks } else { &[] };
         let (from, to) = (cut.source(cut.t0), cut.source(cut.t0 + cut.span(v.w)));
         let lo = cut.keys.partition_point(|t| *t < from).saturating_sub(1);
         let hi = cut.keys.partition_point(|t| *t < to);
@@ -889,7 +929,7 @@ impl App {
     /// sticks to the visible left edge while the start is scrolled away.
     pub(super) fn cut_thumb_rects(&self) -> Vec<(i64, crate::cut::Segment, RectPx)> {
         let Some(cut) = self.cut.as_ref().filter(|_| self.cut_mode) else { return Vec::new() };
-        if !self.cut_posters || self.frame_markers_visible() || self.frame_detail() { return Vec::new(); }
+        if !self.timeline.posters || self.frame_markers_visible() || self.frame_detail() { return Vec::new(); }
         let v = self.cut_lanes().video;
         let (t0, pps) = (cut.t0, cut.pps.max(1e-6));
         let x_of = |t: f64| v.x + ((cut.pos(t) - t0) * pps) as f32;
@@ -926,7 +966,7 @@ impl App {
         // Posters wanted on screen, as (key, at): the clips on the picture
         // lane, then the chapter cards while the inspector shows them.
         let mut wants: Vec<(i64, f64)> = rects.iter().map(|(k, g, _)| (*k, g.start)).collect();
-        if self.cut_thumbs {
+        if self.timeline.thumbs {
             let cut = self.cut.as_ref().unwrap();
             for (_, idx) in self.cut_chapter_rows() {
                 let at = cut.chapters[idx].start;
@@ -1035,14 +1075,14 @@ impl App {
         } else {
             None
         };
-        if let Some((key, snd)) = target && !self.cut_hot.iter().any(|h| h.0 == key && h.1 == snd) {
-            self.cut_hot.push((key, snd, 0.0));
+        if let Some((key, snd)) = target && !self.timeline.hot.iter().any(|h| h.0 == key && h.1 == snd) {
+            self.timeline.hot.push((key, snd, 0.0));
         }
-        for h in &mut self.cut_hot {
+        for h in &mut self.timeline.hot {
             let on = target == Some((h.0, h.1));
             h.2 = if on { (h.2 + dt / RISE).min(1.0) } else { (h.2 - dt / FALL).max(0.0) };
         }
-        self.cut_hot.retain(|h| h.2 > 0.0 || target == Some((h.0, h.1)));
+        self.timeline.hot.retain(|h| h.2 > 0.0 || target == Some((h.0, h.1)));
     }
 
     pub(super) fn cut_hot_animating(&self) -> bool {
@@ -1051,13 +1091,13 @@ impl App {
         } else {
             None
         };
-        self.cut_hot.iter().any(|h| if target == Some((h.0, h.1)) { h.2 < 1.0 } else { h.2 > 0.0 })
+        self.timeline.hot.iter().any(|h| if target == Some((h.0, h.1)) { h.2 < 1.0 } else { h.2 > 0.0 })
     }
 
     /// The eased hover lift (0..1) of a kept clip.
     pub(super) fn cut_hot_level(&self, start: f64, snd: bool) -> f32 {
         let key = (start * 1000.0).round() as i64;
-        self.cut_hot.iter().find(|h| h.0 == key && h.1 == snd).map_or(0.0, |h| h.2)
+        self.timeline.hot.iter().find(|h| h.0 == key && h.1 == snd).map_or(0.0, |h| h.2)
     }
 
     pub(super) fn cut_clip_at(&self, x: f32, y: f32) -> Option<(crate::cut::Segment, bool)> {
@@ -1080,7 +1120,7 @@ impl App {
     /// and the sound row is one piece) running back to back. GOP picks are
     /// not clips. None = Join is dead.
     pub(super) fn join_picks(&self) -> Option<Vec<(f64, f64)>> {
-        if self.cut_gop { return None; }
+        if self.timeline.gop { return None; }
         let mut ranges: Vec<(f64, f64)> = Vec::new();
         for (a, b, _) in &self.cut_picks {
             if !ranges.iter().any(|r| (r.0 - a).abs() < 1e-6 && (r.1 - b).abs() < 1e-6) { ranges.push((*a, *b)); }
@@ -1175,11 +1215,11 @@ impl App {
                 }
             }
         }
-        let mut picks = if add && gop == self.cut_gop { self.cut_band_base.clone() } else { Vec::new() };
+        let mut picks = if add && gop == self.timeline.gop { self.cut_band_base.clone() } else { Vec::new() };
         for h in hits {
             if !picks.iter().any(|p| Self::same_pick(*p, h)) { picks.push(h); }
         }
-        self.cut_gop = gop;
+        self.timeline.gop = gop;
         self.cut_picks = picks;
     }
 
@@ -1188,7 +1228,7 @@ impl App {
         let zoom = self.cut_zoom_bar();
         let scrub_target = self.cut_scrub_target(x);
         let playhead = self.t;
-        let grab = self.cut_edge_grab;
+        let grab = self.timeline.edge_grab;
         let Some(cut) = self.cut.as_mut() else { return };
         // An edge is dragged by distance, not to the time under the pointer:
         // the lanes close up as the trim is made, so that time moves with it.
@@ -1262,7 +1302,7 @@ impl App {
     /// holds and how many one wheel row moves (a row of two cards, or one).
     pub(super) fn chapter_page(&self) -> (usize, usize) {
         let body = self.cut_side().body;
-        if self.cut_thumbs {
+        if self.timeline.thumbs {
             let rows = ((body.h + 8.0) / (CHAPTER_CARD_H + 8.0)).floor().max(0.0) as usize;
             (rows * 2, 2)
         } else {
@@ -1270,13 +1310,13 @@ impl App {
         }
     }
 
-    /// The first entry on the page: `chapter_first`, clamped so the page
+    /// The first entry on the page: `timeline.chapter_first`, clamped so the page
     /// is full and starts on a row.
     fn chapter_first_shown(&self) -> usize {
         let n = self.cut.as_ref().map_or(0, |c| c.chapters.len());
         let (fit, step) = self.chapter_page();
         let last = n.saturating_sub(fit).div_ceil(step) * step;
-        (self.chapter_first.min(last) / step) * step
+        (self.timeline.chapter_first.min(last) / step) * step
     }
 
     /// The chapter the playhead is in.
@@ -1289,28 +1329,28 @@ impl App {
     pub(super) fn keep_chapter_visible(&mut self) {
         if !self.cut_mode { return; }
         let current = self.chapter_current();
-        if current == self.chapter_seen { return; }
-        self.chapter_seen = current;
+        if current == self.timeline.chapter_seen { return; }
+        self.timeline.chapter_seen = current;
         let Some(cur) = current else { return };
         let (fit, _) = self.chapter_page();
         let first = self.chapter_first_shown();
         if fit > 0 && (cur < first || cur >= first + fit) {
-            self.chapter_first = cur.saturating_sub(fit / 2);
+            self.timeline.chapter_first = cur.saturating_sub(fit / 2);
         }
     }
 
     /// The wheel over the chapter list: a row per 26px of travel (trackpads
     /// send many small deltas, a mouse wheel few large ones).
     pub(super) fn scroll_chapters(&mut self, dy: f32) {
-        self.chapter_wheel -= dy;
+        self.timeline.chapter_wheel -= dy;
         let (_, step) = self.chapter_page();
         let first = self.chapter_first_shown();
-        let rows = (self.chapter_wheel / CHAPTER_WHEEL_PX).trunc();
+        let rows = (self.timeline.chapter_wheel / CHAPTER_WHEEL_PX).trunc();
         if rows == 0.0 { return; }
-        self.chapter_wheel -= rows * CHAPTER_WHEEL_PX;
+        self.timeline.chapter_wheel -= rows * CHAPTER_WHEEL_PX;
         let moved = (rows.abs() as usize) * step;
-        self.chapter_first = if rows > 0.0 { first + moved } else { first.saturating_sub(moved) };
-        self.chapter_first = self.chapter_first_shown();
+        self.timeline.chapter_first = if rows > 0.0 { first + moved } else { first.saturating_sub(moved) };
+        self.timeline.chapter_first = self.chapter_first_shown();
     }
 
     /// Where `+` puts a chapter: the frame on screen (paused, that is the
@@ -1332,7 +1372,7 @@ impl App {
         let first = self.chapter_first_shown();
         // The scroll bar takes a strip on the right when there is one.
         let w = body.w - if n > fit { CHAPTER_BAR_GUTTER } else { 0.0 };
-        if self.cut_thumbs {
+        if self.timeline.thumbs {
             let cw = (w - 8.0) / 2.0;
             (first..n.min(first + fit)).enumerate()
                 .map(|(i, idx)| (RectPx { x: body.x + (i % 2) as f32 * (cw + 8.0), y: body.y + (i / 2) as f32 * (CHAPTER_CARD_H + 8.0), w: cw, h: CHAPTER_CARD_H }, idx))
@@ -1466,7 +1506,7 @@ impl App {
             RectPx { x: x - 9.0, y: bar.y + 4.0, w: 148.0, h: 35.0 }, hex_color(0x020202)) }));
         let clock_y = bar.y + 30.5;
         let clock_px = 20.0;
-        if self.cut_frames {
+        if self.timeline.frames {
             ui_label(items, x, clock_y, clock_px, hex_color(CUT_INK),
                 format!("{}", (self.t * self.fps).round() as u64), Align::Left, 123.0);
         } else {
@@ -1528,7 +1568,7 @@ impl App {
         match action {
             CutAction::TogglePosters => {
                 draw_icon(items, Icon::TrackFilm, cx, cy, hex_color(
-                    if hovered { 0xd1d1d1 } else if self.cut_posters { 0x626262 } else { 0x383838 }));
+                    if hovered { 0xd1d1d1 } else if self.timeline.posters { 0x626262 } else { 0x383838 }));
             }
             CutAction::FrameChanges(changes) => {
                 items.push(Item::Rect(RectItem { radius: 5.0, ..RectItem::new(r,
@@ -1537,7 +1577,7 @@ impl App {
                     &control.label, Align::Center, r.w);
             }
             CutAction::TimeDisplay(frames) => {
-                ui_label(items, r.x, cy, 10.0, if self.cut_frames == frames { hex_color(CUT_INK) } else { mix(CUT_BAR, 0xffffff, 0.3) },
+                ui_label(items, r.x, cy, 10.0, if self.timeline.frames == frames { hex_color(CUT_INK) } else { mix(CUT_BAR, 0xffffff, 0.3) },
                     &control.label, Align::Left, r.w);
             }
             CutAction::Snap(_) => {
@@ -1700,7 +1740,7 @@ impl App {
             items.push(Item::Rect(RectItem::new(RectPx { x: px - 0.75, y: py - 4.5, w: 1.5, h: 9.0 }, plus)));
             items.push(Item::Rect(RectItem { radius: 7.0, border_w: 1.0, border_color: hex_color(CUT_SEG_EDGE),
                 ..RectItem::new(g.toggle, hex_color(CUT_SEG_BG)) }));
-            for (r, icon, on) in [(g.list_btn, Icon::List, !self.cut_thumbs), (g.grid_btn, Icon::Grid, self.cut_thumbs)] {
+            for (r, icon, on) in [(g.list_btn, Icon::List, !self.timeline.thumbs), (g.grid_btn, Icon::Grid, self.timeline.thumbs)] {
                 if on { items.push(Item::Rect(RectItem { radius: 5.0, border_w: 1.0, border_color: mix(CUT_TOOL_ON, 0x1580de, 0.55), ..RectItem::new(r, hex_color(CUT_TOOL_ON)) })); }
                 draw_icon(items, icon, r.x + r.w / 2.0, r.y + r.h / 2.0, if on { ACCENT } else { mix(CUT_BG, 0xffffff, 0.62) });
             }
@@ -1717,7 +1757,7 @@ impl App {
                 let snap_dot = if cut.on_key(c.start, 1.0 / self.fps.max(1.0)) { hex_color(CUT_GREEN) } else { hex_color(CUT_CORAL) };
                 let number = (idx + 1).to_string();
                                 let ground = if on { mix(CUT_BG, CUT_AMBER, 0.12) } else if hovered { mix(CUT_BG, 0xffffff, 0.07) } else { hex_color(CUT_LANE) };
-                if self.cut_thumbs {
+                if self.timeline.thumbs {
                     items.push(Item::Rect(RectItem { radius: 9.0, border_w: if on { 2.0 } else { 0.0 }, border_color: hex_color(CUT_AMBER), ..RectItem::new(r, ground) }));
                     // The chapter's first frame; until it arrives, the film
                     // ground the picture clip uses.
@@ -2056,7 +2096,7 @@ impl App {
                     items.push(Item::Rect(RectItem { radius: 7.0, border_w: 1.0, border_color: mix(CUT_TL, 0xffffff, 0.2 + 0.06 * hot),
                         ..RectItem::new(r, [1.0, 1.0, 1.0, 0.01 * hot]) }));
                     // The picked clip gets an inset outline after all clip contents.
-                    if !self.cut_gop && self.cut_picks.iter().any(|(a, b, snd)| !snd && (a - g.start).abs() < 1e-3 && (b - g.end).abs() < 1e-3) {
+                    if !self.timeline.gop && self.cut_picks.iter().any(|(a, b, snd)| !snd && (a - g.start).abs() < 1e-3 && (b - g.end).abs() < 1e-3) {
                         picked.push(r);
                     }
                     // Keyframes: a hairline through the picture, a short bright

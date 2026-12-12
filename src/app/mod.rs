@@ -330,25 +330,15 @@ pub struct App {
     queued_seek: Option<(f64, bool)>,
     processor_scrub_changed: Instant,
     info_scroll: f32,
-    cut_frames: bool,
+    /// The timeline's own state, read by timeline code alone.
+    timeline: TimelineState,
     frame_changes: bool,
-    cut_gop: bool,
     frame_detail_boot: bool,
-    cut_thumbs: bool,
-    /// The chapter list's first visible entry. The wheel moves it; playback
-    /// moves it only when the current chapter changes and is off the page,
-    /// so a scrolled list stays put under the pointer.
-    chapter_first: usize,
-    /// The current chapter `chapter_first` was last kept visible for.
-    chapter_seen: Option<usize>,
-    /// Wheel travel not yet worth a whole row.
-    chapter_wheel: f32,
-    cut_posters: bool,
     /// The start-of-clip thumbnails on the picture lane (posters, and the one under the pointer playing).
     cut_thumb: CutThumbs,
     split_preview: Option<SplitPreview>,
     /// The picture clip last clicked, by its (start, end): drawn outlined.
-    /// The picked clips (or GOPs, `cut_gop`): (start, end, sound row). A
+    /// The picked clips (or GOPs, `timeline.gop`): (start, end, sound row). A
     /// plain click replaces the set, ⌘-click toggles one, a rubber band
     /// sweeps many; the last entry is the most recent pick.
     cut_picks: Vec<(f64, f64, bool)>,
@@ -357,12 +347,7 @@ pub struct App {
     /// ⌘ was down at the press that `mouse_down` is handling.
     press_cmd: bool,
     press_shift: bool,
-    /// Where an edge drag began: the pointer x and the edge's source time.
-    cut_edge_grab: (f32, f64),
     split_tool: bool,
-    /// Hover lift per kept clip, keyed by (start ms, sound lane): 0..1, eased
-    /// up while the pointer is over it and back down after it leaves.
-    cut_hot: Vec<(i64, bool, f32)>,
     /// What a press on the timeline took hold of.
     cut_drag: Option<CutDrag>,
     /// The clock at the last tick, so the view pages after the playhead
@@ -583,21 +568,14 @@ impl App {
             queued_seek: None,
             processor_scrub_changed: Instant::now(),
             info_scroll: 0.0,
-            cut_frames: false,
-            frame_changes: false, cut_gop: false, frame_detail_boot: false,
-            cut_thumbs: false,
-            chapter_first: 0,
-            chapter_seen: None,
-            chapter_wheel: 0.0,
-            cut_posters: true,
+            timeline: TimelineState::new(),
+            frame_changes: false, frame_detail_boot: false,
             cut_thumb: CutThumbs::new(),
             split_preview: None,
             cut_picks: Vec::new(),
             cut_band_base: Vec::new(),
             press_cmd: false, press_shift: false,
-            cut_edge_grab: (0.0, 0.0),
             split_tool: false,
-            cut_hot: Vec::new(),
             cut_last_t: f64::NAN,
             cut_boot: Vec::new(),
             videos,
@@ -5074,7 +5052,7 @@ mod shell;
 pub(crate) use shell::footer_bar;
 use shell::{draw_cut_footer_button, draw_sidebar_toggle, footer_button, Control, HeaderStyle, Workspace};
 mod timeline;
-use timeline::{CutDrag, CutThumbs, SplitPreview};
+use timeline::{CutDrag, CutThumbs, SplitPreview, TimelineState};
 
 #[cfg(test)]
 mod tests;

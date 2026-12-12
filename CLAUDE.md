@@ -317,7 +317,7 @@ from one to the other, keeping its number.
   being the start of the clip after it), `t0` is in that timeline time, and a cut takes no
   width, so a clip trimmed at its start sits where the trim began and every clip after a
   trimmed end sits against it. Never write `(t - t0) * pps` for a source time. An edge is
-  dragged by distance from the grab (`cut_edge_grab`), since the time under the pointer
+  dragged by distance from the grab (`timeline.edge_grab`), since the time under the pointer
   moves as the lanes close; at a seam the pointer's side picks the edge (`cut_edge_at`).
   The close-up waits for the release (2026-12-11): the grab holds the layout
   (`Cut::hold_layout`), so what the drag removes is open space until mouse-up, then
@@ -328,7 +328,7 @@ from one to the other, keeping its number.
   header says so. Keyframes/chapters (Filmcraft packet readers and native chapter tables), the waveform (streamed
   Filmcraft audio, 20 peaks/s) and subtitles each load on a worker and are drained by
   `Cut::poll` in `tick`. `App` keeps the model across leaving the mode and drops it
-  when the clip list changes. The UI is `src/app/timeline.rs` (an `impl App` block, with its types)
+  when the clip list changes. The UI is `src/app/timeline.rs` (an `impl App` block, with its types; the fields only it reads are `TimelineState`, `App::timeline`)
   (`cut_lanes` is the one geometry for drawing AND hit testing; `Workspace` grows
   `timeline`/`side`, and its `transport` is the 50px scrub toolbar). The panel is the
   board's variation A, "clips on tracks": one clip per kept piece with working grips

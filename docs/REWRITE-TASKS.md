@@ -539,29 +539,7 @@ uses `self.cut_drag` with no visibility changes.
 
 ### R21. Group the timeline's fields into `TimelineState`
 
-**Needs:** R18. First task in this phase that edits function bodies, but only
-field paths.
-
-1. In `timeline.rs` define `pub(super) struct TimelineState { … }` holding the
-   `App` fields used only by timeline code. Candidates (check each with grep):
-   `cut_tab`, `cut_scrub_press`, `cut_hover_at`, `cut_prefetch`, `cut_frames`,
-   `frame_changes`, `cut_gop`, `cut_thumbs`, `chapter_first`, `chapter_seen`,
-   `chapter_wheel`, `cut_posters`, `cut_thumb`, `split_preview`, `cut_picks`,
-   `cut_band_base`, `cut_edge_grab`, `split_tool`, `cut_hot`, `cut_drag`,
-   `cut_last_t`. (`frame_detail_boot` and `cut_boot` are set by CLI flags and
-   go to R23's `Pending` group.)
-2. A field qualifies only if every use outside `timeline.rs` is in the
-   constructor or in a test. Check each:
-   `grep -n "self\.cut_picks" src/app/*.rs`. A field that other pages read stays
-   on `App`.
-3. `cut: Option<Cut>`, `cut_video`, `cut_mode`, `cut_default` and `key_index`
-   stay on `App` in this task: the clock and other pages read them.
-4. Add `timeline: TimelineState` to `App`, give `TimelineState` a `Default` or a
-   `new` that sets the same initial values the constructor set, and rename each
-   use (`self.cut_picks` becomes `self.timeline.picks`; drop the `cut_` prefix
-   inside the struct).
-5. Move one field per build if the compiler errors get confusing. Tests that
-   touch a moved field get the new path.
+*(done 2026-12-13, see HISTORY.md)*
 
 ### R22. Group the Mask, Crop and autodetect fields
 
@@ -930,7 +908,7 @@ a zoom; the header after a resize across `CUT_COLUMNS_MIN_W`).
 
 **Drags.** A drag keeps the target it grabbed on press until release. Never
 re-resolve the target while a button is down. The timeline's edge drag
-(`cut_edge_grab`, `Cut::hold_layout`) depends on this. For the timeline, add
+(`timeline.edge_grab`, `Cut::hold_layout`) depends on this. For the timeline, add
 `Target` variants that carry what the press handler needs (which clip edge,
 which lane) and leave the drag code itself alone.
 

@@ -145,7 +145,7 @@ needing their own geometry lookups.
 
 **Cost.** Drags need care: a drag in progress must keep its target when the
 layout under it changes (the timeline's edge drag already handles this with
-`cut_edge_grab`). The hit list has to carry enough for that.
+`timeline.edge_grab`). The hit list has to carry enough for that.
 
 There is a larger hazard, and the sentence above ("resolved against the previous
 frame's `hits`") walks into it. Today a press is tested against geometry

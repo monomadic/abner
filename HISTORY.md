@@ -1,5 +1,29 @@
 # abner — history
 
+## 2026-12-13 — R21. The timeline's own fields grouped into `TimelineState`
+
+`src/app/timeline.rs` defines `TimelineState`, `App::timeline`, holding the nine
+`App` fields that only timeline code (and the constructor and tests) used, with
+the `cut_` prefix dropped: `frames`, `gop`, `thumbs`, `chapter_first`,
+`chapter_seen`, `chapter_wheel`, `posters`, `edge_grab`, `hot`. `TimelineState::new`
+gives the values `App::new` gave (`posters` starts true, so no derived
+`Default`). Uses are renamed and nothing else changed; the five fields tests set
+or read are `pub(super)`.
+
+R21 listed 21 candidates; by its own rule (every use outside `timeline.rs` in the
+constructor or a test) the other 12 stay on `App`, because code in `mod.rs` reads
+them: `cut_tab` (scroll routing), `cut_scrub_press`, `cut_band_base` and
+`cut_drag` (`mouse_up`; `cut_drag` also in `tick` and `crop_page.rs`),
+`cut_hover_at` and `cut_prefetch` (`prefetch_hover`), `frame_changes`,
+`cut_thumb` and `split_preview` (`tick`, frame-detail drawing), `cut_picks`
+(the picked segment lookup), `cut_last_t` (`tick`) and `split_tool`
+(`crop_page.rs`'s cursor). Moving those needs that code moved first.
+
+No behaviour change: `--cut`, `--mask` and `--crop` captures match the R20
+build's. The capture helper used until now took the first on-screen Abner window,
+which can be another Abner the user has open; it now takes the window owned by
+the process it started.
+
 ## 2026-12-13 — R20. Launch window, rail and shell in their own files
 
 Three commits, everything moved byte for byte (each new file differs from the
