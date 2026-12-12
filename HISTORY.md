@@ -1,5 +1,19 @@
 # abner — history
 
+## 2026-12-12 — Clippy 1.98 is clean again
+
+`cargo clippy --all-targets -- -D warnings` failed on `main` with 27 errors, most
+from lints new in clippy 1.98, which blocked the "both checks pass" rule of the
+restructuring tasks (docs/REWRITE-TASKS.md). Fixed with no behaviour change:
+`chunks_exact(N)` → `as_chunks::<N>()` for pixel loops (same chunks, remainder
+dropped as before); `#[allow(clippy::too_many_arguments)]` on four functions, as
+the repo already does elsewhere; `Event::Archived` boxes its `preview_disk::Writer`
+(328 bytes against 72 for the next variant); collapsed `if let` chains, a match
+guard for the fullscreen `F` key, `then_some` where the value is a plain
+expression, `filter` + `map` for a `filter_map(… .then(…))`; an empty
+`if matches!(…) {}` in `cut_action` removed; and `fit_alpha_crop` moved above
+`spatial.rs`'s test module, unchanged.
+
 ## 2026-12-11 — Timeline edge drags close up on release, tweened
 
 Since the lanes close up over removed material (2026-12-10), an edge drag

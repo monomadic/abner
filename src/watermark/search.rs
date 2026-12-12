@@ -164,7 +164,7 @@ impl Search {
         if self.scale == 1 {
             for row in y..y + height {
                 let start = (row * stride + x) * 4;
-                for pixel in rgba[start..start + w * 4].chunks_exact(4) {
+                for pixel in rgba[start..start + w * 4].as_chunks::<4>().0 {
                     rgb.extend_from_slice(&pixel[..3]);
                 }
             }
@@ -176,13 +176,13 @@ impl Search {
                 .for_each(|(row, output)| {
                     let top = row * scale;
                     let bottom = (top + scale).min(height);
-                    for (col, pixel) in output.chunks_exact_mut(3).enumerate() {
+                    for (col, pixel) in output.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                         let left = col * scale;
                         let right = (left + scale).min(width);
                         let mut sum = [0u64; 3];
                         for py in top..bottom {
                             let start = ((y + py) * stride + x + left) * 4;
-                            for input in rgba[start..start + (right - left) * 4].chunks_exact(4) {
+                            for input in rgba[start..start + (right - left) * 4].as_chunks::<4>().0 {
                                 for c in 0..3 {
                                     sum[c] += u64::from(input[c]);
                                 }
@@ -351,7 +351,7 @@ mod tests {
             for search in batch {
                 let [x, y, w, h] = search.region;
                 assert_eq!(search.scale, 1);
-                assert!(x >= 1 && y >= 1 && x + w <= size[0] - 1 && y + h <= size[1] - 1);
+                assert!(x >= 1 && y >= 1 && x + w < size[0] && y + h < size[1]);
             }
         }
         assert_eq!(&batches[0][0].region[..2], &[1, 1]);

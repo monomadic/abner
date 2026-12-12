@@ -133,42 +133,6 @@ impl JobInputs {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn crop_affects_only_its_interval_and_preserves_canvas() {
-        let mut f = abner_processor_api::Frame {
-            width: 4,
-            height: 2,
-            pixels: (0..24).collect(),
-            pts: 0,
-            duration: 1,
-            time_base: [1, 1],
-        };
-        let before = f.pixels.clone();
-        let crops = vec![ClipCrop {
-            start: 1.,
-            end: 2.,
-            crop: Crop {
-                x: 1.,
-                y: 0.,
-                w: 2.,
-                h: 2.,
-            },
-        }];
-        apply_crop(&mut f, &crops);
-        assert_eq!(f.pixels, before);
-        f.pts = 1;
-        apply_crop(&mut f, &crops);
-        assert_eq!(f.width, 4);
-        assert_eq!(f.height, 2);
-        assert_eq!(&f.pixels[0..3], &[0, 0, 0]);
-        assert_eq!(&f.pixels[3..9], &before[3..9]);
-        assert_eq!(&f.pixels[9..12], &[0, 0, 0]);
-    }
-}
-
 /// Fit a crop into the original canvas with transparent padding. Interpolate
 /// premultiplied colors so RGB in transparent source pixels stays invisible.
 pub(crate) fn fit_alpha_crop(
@@ -215,4 +179,40 @@ pub(crate) fn fit_alpha_crop(
         }
     }
     std::sync::Arc::new(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn crop_affects_only_its_interval_and_preserves_canvas() {
+        let mut f = abner_processor_api::Frame {
+            width: 4,
+            height: 2,
+            pixels: (0..24).collect(),
+            pts: 0,
+            duration: 1,
+            time_base: [1, 1],
+        };
+        let before = f.pixels.clone();
+        let crops = vec![ClipCrop {
+            start: 1.,
+            end: 2.,
+            crop: Crop {
+                x: 1.,
+                y: 0.,
+                w: 2.,
+                h: 2.,
+            },
+        }];
+        apply_crop(&mut f, &crops);
+        assert_eq!(f.pixels, before);
+        f.pts = 1;
+        apply_crop(&mut f, &crops);
+        assert_eq!(f.width, 4);
+        assert_eq!(f.height, 2);
+        assert_eq!(&f.pixels[0..3], &[0, 0, 0]);
+        assert_eq!(&f.pixels[3..9], &before[3..9]);
+        assert_eq!(&f.pixels[9..12], &[0, 0, 0]);
+    }
 }

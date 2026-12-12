@@ -1800,7 +1800,7 @@ mod tests {
         let id = p.descriptors[p.selected].id.clone();
         assert!(p.pipeline_space(false));
         assert!(p.pipeline_space(true));
-        assert_eq!(p.picker.as_ref().unwrap().members, [id.clone()]);
+        assert_eq!(p.picker.as_ref().unwrap().members, std::slice::from_ref(&id));
         p.key(Key::Space);
         assert!(p.picker.as_ref().unwrap().members.is_empty());
         p.key(Key::Enter);

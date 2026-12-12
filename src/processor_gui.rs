@@ -720,7 +720,7 @@ const PROGRESS_H: f32 = crate::render_log::HEADER_H + 8.0 + LOG_ROWS as f32 * cr
 enum Event {
     Frame(u64, Preview),
     Progress(u64, usize, usize),
-    Archived(u64, preview_disk::Writer),
+    Archived(u64, Box<preview_disk::Writer>),
     Done(u64, Result<(), String>),
 }
 fn stage_status(name: &str, progress: &Progress) -> String {
@@ -935,7 +935,7 @@ impl Worker {
                     && result.is_ok() && request.cancel.check().is_ok()
                     && preview_disk::warn(writer.finish()).is_some()
                 {
-                    let _ = tx.send(Event::Archived(generation, writer));
+                    let _ = tx.send(Event::Archived(generation, Box::new(writer)));
                 }
                 active_worker.lock().unwrap().clear();
                 if tx.send(Event::Done(generation, result)).is_err() {
@@ -4102,7 +4102,7 @@ impl Panel {
                         self.status = format!("Preparing temporal context · {done}/{total} frames");
                     }
                     Event::Archived(g, writer) if g == self.generation => {
-                        self.publish_render(writer);
+                        self.publish_render(*writer);
                     }
                     Event::Done(g, result) if g == self.generation => {
                         self.busy = false;
@@ -4528,6 +4528,7 @@ impl Panel {
         (dims[0] > 0 && base.w > 0.).then(|| dims[0] as f32 / (base.w * scale.max(0.1)))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_preview(&self, items: &mut Vec<Item>, area: RectPx, slot: usize, view: (f32, (f32, f32)),
         show_ui: bool, settings: &crate::config::Compare, mut draw: impl FnMut(&mut Vec<Item>, CanvasVideo)) {
         let mode = if self.comparing() { self.comparison } else { Mode::Overlay };
@@ -4583,6 +4584,7 @@ impl Panel {
 
     /// `view` is the app's shared zoom/center, which the viewer's canvas
     /// applies exactly as the timeline's does.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(&self, items: &mut Vec<Item>, viewport: PageViewport, slot: usize, view: (f32, (f32, f32)), show_ui: bool,
         settings: &crate::config::Compare, draw_video: impl FnMut(&mut Vec<Item>, CanvasVideo)) {
         let vp = viewport.size;
@@ -4960,7 +4962,7 @@ impl Panel {
             else if self.busy || self.render_result.is_some() { format!("{state} · {:.1}s", elapsed.as_secs_f64()) }
             else { state.into() };
         crate::render_log::Head { lamp, state, failed, fraction, step: self.frame_bar(),
-            live: self.busy.then(|| (elapsed.as_secs_f64(), line)), closable, tools: 0.0 }
+            live: self.busy.then_some((elapsed.as_secs_f64(), line)), closable, tools: 0.0 }
     }
     /// The Render Log pane under the transport. `outer` is the clip in
     /// force, put back after the rows' own.

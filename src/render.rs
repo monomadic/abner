@@ -221,12 +221,12 @@ fn srgb_to_linear(c: f32) -> f64 {
 /// Premultiply in linear light before the GPU filters video textures.
 fn video_texture_pixels(rgba: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     use std::borrow::Cow;
-    if rgba.chunks_exact(4).all(|pixel| pixel[3] == 255) {
+    if rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255) {
         return Cow::Borrowed(rgba);
     }
     let linear = filmcraft_color::srgb_u8_to_linear_table();
     let mut pixels = rgba.to_vec();
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         let alpha = f32::from(pixel[3]) / 255.;
         if pixel[3] != 255 {
             for channel in &mut pixel[..3] {

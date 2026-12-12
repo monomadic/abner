@@ -2525,13 +2525,12 @@ impl App {
         let slot = self.active;
         let path = self.videos[slot].info.path.clone();
         // Keep Abner's recovery state independent of the container edit.
-        if timeline && let Some(cut) = self.cut.as_mut() {
-            if let Err(error) = cut.save_project() {
-                cut.status = format!("Recovery state save failed: {error}");
-                let status = cut.status.clone();
-                self.notice = Some((status, Instant::now()));
-                return;
-            }
+        if timeline && let Some(cut) = self.cut.as_mut()
+            && let Err(error) = cut.save_project() {
+            cut.status = format!("Recovery state save failed: {error}");
+            let status = cut.status.clone();
+            self.notice = Some((status, Instant::now()));
+            return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
         self.source_copy = Some(rx);
@@ -2569,11 +2568,10 @@ impl App {
                 }
                 self.cut = Some(Cut::open(&self.videos[slot].info.path, duration));
                 self.cut_mode = true;
-            } else if old_crop.is_some() {
-                if let Some(cut) = self.cut.as_mut() {
-                    cut.remove_inherited_crop(old_crop.unwrap());
-                    if let Err(error) = cut.save_project() { self.notify(format!("Media saved; recovery state update failed: {error}")); }
-                }
+            } else if old_crop.is_some()
+                && let Some(cut) = self.cut.as_mut() {
+                cut.remove_inherited_crop(old_crop.unwrap());
+                if let Err(error) = cut.save_project() { self.notify(format!("Media saved; recovery state update failed: {error}")); }
             }
         }
         self.fps = Self::fps_of(&self.videos);
@@ -3172,13 +3170,10 @@ impl App {
                         self.cmds.push(Cmd::ToggleFullscreen);
                     }
                 }
-                Key::Char(c) => match c.to_ascii_lowercase() {
-                    'f' => {
-                        self.fullscreen = !self.fullscreen;
-                        self.cmds.push(Cmd::ToggleFullscreen);
-                    }
-                    _ => {}
-                },
+                Key::Char(c) if c.eq_ignore_ascii_case(&'f') => {
+                    self.fullscreen = !self.fullscreen;
+                    self.cmds.push(Cmd::ToggleFullscreen);
+                }
                 _ => {}
             }
             return;
@@ -6731,8 +6726,6 @@ impl App {
             self.export();
             return;
         }
-        if matches!(action, CutAction::In | CutAction::Out | CutAction::Undo | CutAction::ToggleSplit) {
-        }
         if action == CutAction::TogglePosters { self.cut_posters = !self.cut_posters; return; }
         if let CutAction::FrameChanges(changes) = action { self.frame_changes = changes; return; }
         if let CutAction::TimeDisplay(frames) = action { self.cut_frames = frames; return; }
@@ -9604,7 +9597,7 @@ impl SourceRailLayout {
         let bounds = RectPx { x: centered(w), w, ..row };
         let overlay = self.stage == SourceStage::Overlay;
         let preview = if overlay { RectPx { x: bounds.x + 4., w: bounds.w - 8., ..thumb } } else { thumb };
-        let strip = overlay.then(|| RectPx { y: preview.y + preview.h - 38., h: 38., ..preview });
+        let strip = overlay.then_some(RectPx { y: preview.y + preview.h - 38., h: 38., ..preview });
         SourceCardLayout { row, bounds, thumb, preview, strip }
     }
 }

@@ -3914,6 +3914,7 @@ fn write_webp(
     writer.context("Pipeline returned no output frames")?.finish()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_frames<S: PacketSink>(
     frames: std::sync::mpsc::Receiver<Output>,
     mut mux: S,

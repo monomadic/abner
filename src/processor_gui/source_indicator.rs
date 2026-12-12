@@ -18,7 +18,7 @@ static STRIPS: LazyLock<[Image; 3]> = LazyLock::new(|| {
     ]
     .map(|(tint, alpha)| {
         let mut pixels = rgba.clone();
-        for pixel in pixels.chunks_exact_mut(4) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             let stripe = f32::from(pixel[3]) / 255. * 0.84;
             let opacity = alpha + stripe * (1. - alpha);
             for channel in 0..3 {
@@ -81,6 +81,7 @@ static TRIMS: LazyLock<[[Image; 2]; 3]> = LazyLock::new(|| {
 });
 
 /// Active clip summary shared by Timeline, Process and Export.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_source_summary(
     items: &mut Vec<Item>,
     sidebar: RectPx,
