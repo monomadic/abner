@@ -11,14 +11,7 @@ Effort estimates come from the 2026-09-04 comparison against switchblade.
 1. *(done 2026-09-04 — see HISTORY.md)*
 2. *(done 2026-09-04 — see HISTORY.md)*
 3. *(done 2026-09-16 — see HISTORY.md)*
-24. **The player's frame grid is the header's rate, not the file's.** `player.rs`
-    names frame `i` as `i * frame_s` and asks FilmCraft for it by that time. A file
-    whose real rate differs (a Matroska clip at 23.98 with a 23.976 header: 301 ms
-    adrift after 30 minutes) gets frame times that disagree with the container's,
-    a frame count that is short, and about one real frame in 6000 that a frame step
-    never shows. Keyframe steps were made to survive it (HISTORY 2026-12-10); the fix
-    is per-frame timestamps from the packet table, as animations already carry in
-    `starts`. Sync and frame precision are the product, so this is first.
+24. *(done 2026-12-13 — see HISTORY.md)*
 
 ## Next
 
@@ -138,6 +131,21 @@ Effort estimates come from the 2026-09-04 comparison against switchblade.
     switchblade's copy only if the owner wants the two to stay identical. Check
     with `top -pid` on a paused window and on the launch window (the backdrop
     paces itself at the clip's rate, so it is not idle).
+33. **What item 24 left on the header's rate.** R54 moved the player, frame step
+    and the seek bar's snap onto each clip's real frame times (`grid.rs`). R49's
+    table (REWRITE-TASKS, Phase 9) lists the rest, still on `fps`: the "frame
+    before" subtractions (resume target `duration − 1/fps`, the shell's last-frame
+    clamp, the cut edge's `now − 1/fps`), the frame number in the footer and the
+    timeline (`(t · fps).round()`, read `frame_at` instead), `App::fps_of` (the
+    FIRST clip's rate, still the step's fallback and tolerance), `split_target`'s
+    `ceil(t · fps)` before the scan lands, the Process page's source side
+    (`source_frame` / `source_seek` / `Panel::shown`) and the watermark plan.
+    Animations still keep their own `starts` path beside `Grid`. And one check
+    first: the timeline's `Cut::frames` / `keys`, the exports and GOP repair read
+    the container's raw times, which keep a Matroska file's start offset where the
+    player now uses FilmCraft's rebased ones, so on `offset.mkv` (R54's test clip)
+    the timeline and the export ranges may sit 1.5 s off what is shown. Measure
+    that before anything else here; `video_times` could serve both.
 
 ## Later
 
@@ -166,8 +174,7 @@ Effort estimates come from the 2026-09-04 comparison against switchblade.
     says what would be organised differently; [REWRITE-TASKS.md](docs/REWRITE-TASKS.md)
     breaks it into tasks R1 to R60, each one commit, worked in the order its "Order"
     section gives (not by number). R1 to R7 and R53 are done, and R60 became items
-    26 to 31 here. Item 24 above is its R49 and R54
-    and comes straight after the job work. Tasks marked "Owner decision", "Deferred"
+    26 to 31 here. Item 24 above was its R49 and R54 (done 2026-12-13). Tasks marked "Owner decision", "Deferred"
     or "Gated" there wait for their condition.
 
 ## Ideas (unscheduled, from the README)

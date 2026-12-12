@@ -1,5 +1,43 @@
 # abner — history
 
+## 2026-12-13 — R54. The frame grid: frames are the file's own (TASKS.md item 24)
+
+The player named frame `i` as `i × period` from the header's rate and asked
+FilmCraft for it by that time, so a file whose real rate differs got frame times
+the container disagrees with, a short frame count, and frames a step never
+showed. Now `src/grid.rs` holds each clip's real frame start times (`SourceTime`
+µs, `FrameIndex`, `Grid`), built when the player opens from a new FilmCraft call,
+`MediaSource::video_times` (fork branch `abner-video-times`, commit `ad7a1486`,
+pushed; the pin moved in `Cargo.toml` and `crates/processing`). MP4 and fully
+indexed Matroska give the whole table; a lazily opened Matroska file gives the
+spans read so far, the piecewise grid the owner chose in R49: exact there,
+rate-estimated between, extended as the reader moves without re-keying cached
+frames. A source with no table keeps today's rate grid and requests exactly.
+Cache keys and requests are the real starts, so `shown_pts` is the container's
+time. Frame step goes to the next / previous start on the FOCUSED clip's grid
+(it used the first clip's rate ± half periods), and the seek bar snaps to it.
+
+Five commits (steps 1–5). Found and fixed on the way:
+- A cold exact seek into an unread part of a lazy Matroska file was snapped on
+  the rate's guess and landed a frame off (1.43 s → 1.48 s); `Player::seek` now
+  snaps only where the frame is known (`exact_seeks_land_alike_cold_and_warm`).
+- Real times showed two things the rate grid had papered over in exports: the
+  shared export fixture's `-shortest` left a gap in its video (333 ms, then
+  458 ms), where the grid invented two frames; the owner chose to fix the
+  fixture, so a processed export refuses a source with gaps. And Matroska's 1 ms
+  times make 30 fps frames 33 or 34 ms long, so the processed export's
+  constant-rate check now allows 2 ms, as its contiguity check does.
+
+New tests on R49's clips (`r54_clip`: 25 fps under a 24 fps header, 30-then-15
+fps, timestamps from 1.5 s): stepping reaches every container frame once at its
+own time, the frame count is the container's (for lazy Matroska once its end is
+read), and two clips of different real rates stay within a frame. All earlier
+sync and seek tests pass unchanged. Left on the header's rate, as TASKS.md item
+33: the "frame before" subtractions, the frame-number labels, `fps_of`, the
+Process page's source side, the watermark plan, and a check that the timeline
+and exports (raw container times) agree with the player on a Matroska file that
+starts at an offset.
+
 ## 2026-12-12 — R49. The frame grid: survey and design, approved
 
 REWRITE-TASKS R49 classes every use of the header's rate (bug path, origin, or

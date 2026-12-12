@@ -105,7 +105,8 @@ one text system) have to show a benefit before they spread. Work in this order:
    R60 (the job-service design) is done: it became TASKS.md items 26 to 31.
    R8's HISTORY entry states what `Job` and `Stream` actually changed (one way
    to deliver a result and wake the loop) and what they did not (see R53).
-2. **The frame grid: TASKS.md item 24.** R49, then R54. This is a correctness
+2. **The frame grid: TASKS.md item 24.** R49, then R54 (both done 2026-12-13;
+   what R54 left is TASKS.md item 33). This is a correctness
    fix, the only one in this file, and it is first in TASKS.md's "Now" list.
 3. **Split the large files. Low risk, and may be interleaved with any other
    step.** `app.rs`: R16 to R26, then R58. Stop before R27. `media_io.rs`: R55,
@@ -1454,29 +1455,7 @@ start R54 on an unread design.
 
 ### R54. Implement the frame grid — closes TASKS.md item 24
 
-**Needs:** R49 read by the owner. Added by the review. **This task changes
-behaviour:** it is a bug fix.
-
-Follow R49's design. In order, one commit each:
-
-1. `SourceTime`, `FrameIndex` and `Grid` with unit tests on hand-made tables:
-   constant rate; a rate that differs from a nominal one by 1 part in 6000; a
-   variable-rate table; `frame_at` at, just before and just after a boundary.
-2. Build the `Grid` when a player opens and make the player's bug-path uses
-   read it. A clip with no table gets the rate-built grid, and every existing
-   test passes unchanged at this point.
-3. Frame step and `quantize` in `app.rs` read the grid.
-4. The new tests, on R49's test clips: every real frame is reached by stepping
-   from 0 to the end, none twice; the frame count equals the container's; after
-   stepping N frames `t` equals the container's timestamp for frame N; two
-   clips with different real rates stay within a frame of each other at the
-   same `t`.
-5. Move item 24 from TASKS.md to HISTORY.md, and correct CLAUDE.md's "Framestep"
-   paragraph, which describes the half-period offsets.
-
-The sync suite is the acceptance test (CLAUDE.md: "sync IS the product"). Stop
-and report if any existing sync or seek test needs its expectation changed: say
-which and why before changing it.
+*(done 2026-12-13, see HISTORY.md)*
 
 ### R48. `SourceTime` and `TimelineTime` in `cut.rs` only — **Gated**
 

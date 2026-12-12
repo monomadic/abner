@@ -154,10 +154,18 @@ from one to the other, keeping its number.
   backing scale) — below 1 for a clip smaller than its fit; a pinch never goes lower
   than where it starts, and the footer reads `1:1`. **Speed** (`[`/`]`, Backspace) just scales the master clock's dt —
   decoders need no notion of rate (backpressure absorbs slow, frame-dropping in
-  `take_upto` absorbs fast). Framestep = exact seek to
-  `t + 0.5/fps` (forward) / `t − 1.5/fps` (back) — half-period offsets so pts rounding
-  can't re-land on the same frame — then the delivered frame's true pts is ADOPTED as
-  `t` (`pending` flags + `take_next`). The clock wraps at the shortest stream duration
+  `take_upto` absorbs fast). **Frames are the file's own** (2026-12-13, `src/grid.rs`):
+  each player builds a `Grid` from FilmCraft's frame start times (`video_times`), so a
+  file whose real rate differs from its header's keeps every frame; where FilmCraft has
+  none it is the header's rate, and a lazily opened Matroska file is exact in the spans
+  read so far and rate-estimated between them (its frame count too, until its end is
+  read). `frame_at` is the frame on screen (last start ≤ t); an exact seek lands on
+  `frame_from` (first start ≥ t − ¼ period), and `Player::seek` snaps only where the
+  frame is known, leaving an unread part to the reader. Framestep = exact seek to the
+  next / previous frame's start on the FOCUSED clip's grid (`Player::grid_frame_time`;
+  the old half-period nudges only until its reader has opened), then the delivered
+  frame's true pts is ADOPTED as `t` (`pending` flags + `take_next`); the seek bar
+  snaps with `grid_snap`. The clock wraps at the shortest stream duration
   and exact-seeks everyone to 0.
   **Seeks coalesce** (2026-10-14): `seek_all` moves `t` at once but, while any
   `Video::seeking` player hasn't landed (`SEEK_SETTLE` bounds the wait), parks the
@@ -502,7 +510,8 @@ shadow, a gradient, round-capped lines, a text effect.
 - Building needs no ffmpeg headers or libraries: decoding is FilmCraft's pure-Rust codecs,
   git-pinned in `Cargo.toml` to a fork revision one commit past switchblade's (it carries the
   VP9 and AV1 VideoToolbox decoders until storytold/filmcraft#2180 and #2608 merge, and on
-  top, branch `abner-hevc-main10`, `VtProfile::HevcMain10` for the export's Main 10; move the
+  top, branch `abner-hevc-main10`, `VtProfile::HevcMain10` for the export's Main 10, and on
+  that, branch `abner-video-times`, `MediaSource::video_times` for the frame grid; move the
   pin to upstream `main` once all of them are there, together with switchblade's). Startup probing, preview
   color validation, thumbnails and waveform decoding need no FFmpeg/FFprobe process.
   Native export, text subtitle extraction and decoded-frame inspection live in `src/media_io.rs`;
