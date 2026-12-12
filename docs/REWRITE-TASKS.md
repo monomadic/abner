@@ -1398,6 +1398,13 @@ impl Grid {
     (a flush mid-session), and the walk competes with playback for the disk;
     on a network volume that is the slow part.
   Either way, measure a cold large 4K MKV in R54 step 2.
+
+  **Owner's answer (2026-12-12): the piecewise grid.** R54 follows it:
+  `video_times` returns the indexed spans, `Grid` holds exact spans with the rate
+  between them, and a growing window extends the `Grid` without re-keying frames
+  already cached (their times were exact when cached). R54 step 1's unit tests add
+  a table with gaps: `frame_at` and `time_of` inside a span, between spans, and
+  across a span joining its neighbour.
 - **Requests:** frame `i` is asked for at `time_of(i)` exactly (FilmCraft's
   nearest rounding lands on it); the quarter-period offset and `grid_index` go.
   Cache keys are `time_of(i)` in µs, so `shown_pts` is the container's time.
