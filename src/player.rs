@@ -520,6 +520,23 @@ impl Player {
         self.shared.space.notify_all();
     }
 
+    /// The start (seconds) of the frame `step` frames from the one shown at `time`, on this
+    /// clip's frame grid (`step` 0: the shown frame's own start), clamped to the clip. None
+    /// until the reader has opened the source, and for animations (`animation_frame_time`).
+    pub(crate) fn grid_frame_time(&self, time: f64, step: i32) -> Option<f64> {
+        let grid = self.shared.grid.lock().unwrap().clone()?;
+        let index = grid.frame_at(SourceTime(us(time))).0.saturating_add_signed(step as i64).min(grid.len() - 1);
+        Some(grid.time_of(FrameIndex(index)).0 as f64 / 1e6)
+    }
+
+    /// `time` snapped to the nearer of the shown frame's start and the next frame's, on
+    /// this clip's frame grid. None as `grid_frame_time`.
+    pub(crate) fn grid_snap(&self, time: f64) -> Option<f64> {
+        let here = self.grid_frame_time(time, 0)?;
+        let next = self.grid_frame_time(time, 1)?;
+        Some(if next > here && time - here >= next - time { next } else { here })
+    }
+
     pub(crate) fn animation_frame_time(&self, time: f64, step: i32) -> Option<f64> {
         let (starts, _) = self.shared.animation.get()?;
         let index = starts.partition_point(|&ms| ms * 1000 <= us(time).max(0) as u64).saturating_sub(1);

@@ -2783,13 +2783,18 @@ impl App {
         if let Some(time) = self.videos.get(self.active).and_then(|v| v.player.animation_frame_time(t, 0)) {
             return time;
         }
+        // The focused clip's own frame starts (R54); the header rate until its reader opens.
+        if let Some(time) = self.videos.get(self.active).and_then(|v| v.player.grid_snap(t)) {
+            return time;
+        }
         let d = 1.0 / self.fps.max(1.0);
         (t / d).round() * d
     }
 
-    /// Step one frame. Targets sit half a frame period past/before the
-    /// current frame so pts rounding can't land on the same frame; the
-    /// delivered frame's true pts is then adopted as the clock.
+    /// Step one frame: to the start of the next / previous frame on the focused clip's
+    /// frame grid (R54), which an exact seek lands on; the delivered frame's pts is then
+    /// adopted as the clock. Before the clip's reader has opened, targets sit half a
+    /// frame period past/before the current frame at the header rate.
     fn step(&mut self, dir: i32) {
         let d = 1.0 / self.fps;
         self.playing = false;
@@ -2799,6 +2804,7 @@ impl App {
             .filter(|v| v.delivered && !v.pending && self.queued_seek.is_none() && (v.shown_pts - self.t).abs() < d)
             .map_or(self.t, |v| v.shown_pts);
         let target = self.videos.get(self.active).and_then(|v| v.player.animation_frame_time(self.t, dir))
+            .or_else(|| self.videos.get(self.active).and_then(|v| v.player.grid_frame_time(from, dir)))
             .unwrap_or_else(|| if dir > 0 { from + 0.5 * d } else { (from - 1.5 * d).max(0.0) });
         self.seek_all(target, true);
         self.step_seek = true;
