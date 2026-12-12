@@ -90,6 +90,12 @@ Effort estimates come from the 2026-09-04 comparison against switchblade.
     Do it when winit 0.31 ships (0.31.0-beta.2 as of 2026-09-04).
 11. *(done 2026-11-20 — strict all-target Clippy cleanup; see HISTORY.md)*
 
+25. **Restructuring, one step at a time.** [REWRITE-NOTES.md](docs/REWRITE-NOTES.md)
+    says what would be organised differently; [REWRITE-TASKS.md](docs/REWRITE-TASKS.md)
+    breaks it into tasks R1 to R52, in order, each one commit. Phases 1 to 3 (one job
+    type, one action vocabulary, `app.rs` split by page) need no decisions; the tasks
+    marked "Owner decision" there wait for one.
+
 ## Ideas (unscheduled, from the README)
 
 12. **Loupe** — a magnifier following the pointer showing A|B split at 4–8× inside the ring.
