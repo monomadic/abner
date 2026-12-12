@@ -67,18 +67,35 @@ impl<T> Drop for Done<T> {
 impl<T: Send + 'static> Job<T> {
     /// Run `f` on a new thread. When it returns, send the value and call `wake`.
     pub(crate) fn spawn(wake: &Notify, f: impl FnOnce(&Cancel) -> T + Send + 'static) -> Job<T> {
+        Self::build(std::thread::Builder::new(), wake, f).expect("failed to spawn thread")
+    }
+
+    /// `spawn` on a thread with this name (names show in profiles). Fails
+    /// only if the thread cannot be started.
+    pub(crate) fn spawn_named(name: &str, wake: &Notify, f: impl FnOnce(&Cancel) -> T + Send + 'static) -> std::io::Result<Job<T>> {
+        Self::build(std::thread::Builder::new().name(name.into()), wake, f)
+    }
+
+    /// A job that has already finished with `value`: no thread, no wake.
+    pub(crate) fn ready(value: T) -> Job<T> {
+        let (tx, rx) = channel();
+        let _ = tx.send(value);
+        Job { rx, cancel: Cancel::default() }
+    }
+
+    fn build(thread: std::thread::Builder, wake: &Notify, f: impl FnOnce(&Cancel) -> T + Send + 'static) -> std::io::Result<Job<T>> {
         let (tx, rx) = channel();
         let cancel = Cancel::default();
         let worker = cancel.clone();
         let done = Done { tx: Some(tx), wake: wake.clone() };
-        std::thread::spawn(move || {
+        thread.spawn(move || {
             let value = f(&worker);
             if let Some(tx) = &done.tx {
                 let _ = tx.send(value);
             }
             // `done` drops here (or during an unwind): sender gone, then one wake.
-        });
-        Job { rx, cancel }
+        })?;
+        Ok(Job { rx, cancel })
     }
 }
 
@@ -213,6 +230,20 @@ mod tests {
         assert!(matches!(job.poll(), Poll::Ready(7)));
         std::thread::sleep(Duration::from_millis(20));
         assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_named_job_runs_on_its_named_thread() {
+        let mut job = Job::spawn_named("job-test", &no_wake(), |_| std::thread::current().name().map(str::to_owned))
+            .expect("spawn");
+        assert!(matches!(settle(&mut job), Poll::Ready(Some(name)) if name == "job-test"));
+    }
+
+    #[test]
+    fn a_ready_job_has_its_value_at_once() {
+        let mut slot = Some(Job::ready(3));
+        assert_eq!(take(&mut slot), Some(Some(3)));
+        assert!(slot.is_none());
     }
 
     #[test]

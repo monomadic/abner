@@ -1,5 +1,36 @@
 # abner — history
 
+## 2026-12-12 — R6. The thumbnail workers are `Job`s
+
+`Job::spawn_named(name, wake, f)` keeps a worker's thread name (it returns the
+`io::Error` if the thread cannot start; `Job::spawn` is now built on the same
+code and still panics as `thread::spawn` did), and `Job::ready(value)` is a job
+that has already finished, with no thread.
+
+Recent row: `recent::spawn_thumbs` started one `recent-thumb` thread per file on
+ONE shared channel, so each entry of `RecentRow::workers` carried several
+results. It now returns one `Job` per file, `workers` is `Vec<Job<ThumbResult>>`,
+and `drain` polls each. A thread that cannot start still yields
+`(path, Err("could not start a worker"))`, now as a `Job::ready`.
+`spawn_thumbs` and `RecentRow::refresh` take the wake (`App` passes `self.wake`).
+
+Timeline posters: every `cut-thumb` worker sends exactly one message, so
+`CutThumbs`'s shared `tx`/`rx` became `jobs: Vec<Job<ThumbMsg>>`. `reset` clears
+the jobs where it made a new channel (both discard what the old workers send).
+The loop body in `tick_cut_thumbs` is unchanged; only its header went from
+`while let … try_recv()` to a `for` over the jobs that finished this tick, which
+are taken in the order they were spawned rather than the order they finished.
+A failed spawn still marks the key failed. The "attention owns the decoder"
+check (no new job while a seek is landing) is untouched.
+
+Kept as it was, for R7/R53 to judge: a `cut-thumb` worker that panics leaves its
+key in `pending` (no message ever names it), as before.
+
+Seen while checking, not caused here:
+`app::tests::split_guide_previews_pixels_without_moving_clock_and_restores_on_leave`
+failed once in twelve full-suite runs with this change (`app.rs` line 13408) and
+passes alone; ten more full runs with the change all passed.
+
 ## 2026-12-12 — R5. `job::Stream`; the timeline's frame and wave readers use it
 
 `job.rs` gains `Stream<T>`: `spawn(wake, f)` hands the worker a `send` that

@@ -541,7 +541,7 @@ struct RecentRow {
     groups: Vec<recent::Group>,
     stale: bool,
     tiles: Vec<RecentTile>,
-    workers: Vec<std::sync::mpsc::Receiver<recent::ThumbResult>>,
+    workers: Vec<Job<recent::ThumbResult>>,
     /// Which clip's frame each atlas cell holds (tile `slot` owns cells
     /// `slot * STACK..`), so a cell is uploaded only when what it shows
     /// changes.
@@ -588,7 +588,7 @@ impl RecentRow {
 
     /// Pick up a new list: keep tiles already probed, spawn workers for
     /// the rest.
-    fn refresh(&mut self) {
+    fn refresh(&mut self, wake: &crate::player::Notify) {
         self.stale = false;
         let mut old = std::mem::take(&mut self.tiles);
         // Probed once per FILE: a clip in two groups shares the job, and
@@ -618,7 +618,7 @@ impl RecentRow {
             }
         }
         if !fresh.is_empty() {
-            self.workers.push(recent::spawn_thumbs(&fresh));
+            self.workers.extend(recent::spawn_thumbs(&fresh, wake));
         }
         self.hover = None;
     }
@@ -626,12 +626,10 @@ impl RecentRow {
     /// Take whatever the workers finished.
     fn drain(&mut self) {
         let mut done = Vec::new();
-        self.workers.retain(|rx| loop {
-            match rx.try_recv() {
-                Ok(r) => done.push(r),
-                Err(std::sync::mpsc::TryRecvError::Empty) => break true,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => break false,
-            }
+        self.workers.retain_mut(|job| match job.poll() {
+            job::Poll::Ready(r) => { done.push(r); false }
+            job::Poll::Pending => true,
+            job::Poll::Gone => false,
         });
         for (path, result) in done {
             let result = result.map_err(|e| {
@@ -738,8 +736,8 @@ struct CutThumbs {
     path: Option<std::path::PathBuf>,
     pending: Vec<i64>,
     failed: Vec<i64>,
-    tx: std::sync::mpsc::Sender<ThumbMsg>,
-    rx: std::sync::mpsc::Receiver<ThumbMsg>,
+    /// One `cut-thumb` worker per poster being decoded.
+    jobs: Vec<Job<ThumbMsg>>,
     play: Option<ThumbPlay>,
     hover: Option<i64>,
     uploads: Vec<ThumbUpload>,
@@ -747,8 +745,7 @@ struct CutThumbs {
 
 impl CutThumbs {
     fn new() -> Self {
-        let (tx, rx) = std::sync::mpsc::channel();
-        Self { cells: Vec::new(), path: None, pending: Vec::new(), failed: Vec::new(), tx, rx, play: None, hover: None, uploads: Vec::new() }
+        Self { cells: Vec::new(), path: None, pending: Vec::new(), failed: Vec::new(), jobs: Vec::new(), play: None, hover: None, uploads: Vec::new() }
     }
 
     fn slot_of(&self, key: i64) -> Option<usize> {
@@ -756,7 +753,7 @@ impl CutThumbs {
     }
 
     fn reset(&mut self) {
-        let (tx, rx) = std::sync::mpsc::channel(); self.tx = tx; self.rx = rx;
+        self.jobs.clear();
         self.uploads.clear();
         self.cells.clear();
         self.pending.clear();
@@ -4025,7 +4022,7 @@ impl App {
             // recent row, so it spawns no thumbnail workers either.
             if self.video_splash {
                 if self.recent.stale {
-                    self.recent.refresh();
+                    self.recent.refresh(&self.wake);
                 }
                 self.recent.drain();
             }
@@ -7361,7 +7358,13 @@ impl App {
         let tiles = self.frame_tiles();
         for &(index, at, _, key, _) in &tiles { wants.push((self.frame_thumb_key(index, key), at)); }
         let wanted = |key: i64| wants.iter().any(|w| w.0 == key);
-        while let Ok((path, key, result)) = self.cut_thumb.rx.try_recv() {
+        let mut done = Vec::new();
+        self.cut_thumb.jobs.retain_mut(|job| match job.poll() {
+            job::Poll::Ready(msg) => { done.push(msg); false }
+            job::Poll::Pending => true,
+            job::Poll::Gone => false,
+        });
+        for (path, key, result) in done {
             self.cut_thumb.pending.retain(|k| *k != key);
             if Some(&path) != self.cut_thumb.path.as_ref() { continue; }
             let rgba = match result {
@@ -7388,17 +7391,20 @@ impl App {
             let room = cb.cells.len() + cb.pending.len() < recent::ATLAS || cb.cells.iter().any(|c| !wanted(c.key));
             if cb.slot_of(key).is_some() || cb.pending.contains(&key) || cb.failed.contains(&key) || !room { continue; }
             self.cut_thumb.pending.push(key);
-            let (tx, path) = (self.cut_thumb.tx.clone(), info.path.clone());
+            let path = info.path.clone();
             let previous = if key < 0 && (-1-key) % 2 == 1 {
                 let i = ((-1-key) / 2) as usize;
                 i.checked_sub(1).and_then(|p| self.cut.as_ref().unwrap().frames.get(p).copied())
             } else { None };
-            let spawn = std::thread::Builder::new().name("cut-thumb".into()).spawn(move || {
+            let spawn = Job::spawn_named("cut-thumb", &self.wake, move |_cancel| {
                 let result = if key < 0 { recent::timeline_frame(&path, at, previous) } else { recent::frame(&path, at) }
                     .map_err(|e| format!("{e:#}"));
-                let _ = tx.send((path, key, result));
+                (path, key, result)
             });
-            if spawn.is_err() { self.cut_thumb.pending.retain(|k| *k != key); self.cut_thumb.failed.push(key); }
+            match spawn {
+                Ok(job) => self.cut_thumb.jobs.push(job),
+                Err(_) => { self.cut_thumb.pending.retain(|k| *k != key); self.cut_thumb.failed.push(key); }
+            }
         }
         let hover = self.cut_thumb_hover(&rects);
         self.cut_thumb.hover = hover;

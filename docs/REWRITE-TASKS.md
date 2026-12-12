@@ -184,19 +184,7 @@ The fields, as of `e88e059`:
 
 ### R6. Convert the thumbnail workers
 
-**Needs:** R5.
-
-- `RecentRow::workers: Vec<Receiver<recent::ThumbResult>>` becomes
-  `Vec<Job<recent::ThumbResult>>`. The thread is spawned in `src/recent.rs`
-  with `thread::Builder` and a name; add a `Job::spawn_named(name, wake, f)` if
-  you need to keep the thread name (keep it: names show in profiles).
-- `CutThumbs` holds both `tx` and `rx` of one channel shared by many short
-  workers. Read `tick_cut_thumbs` and the `cut-thumb` spawn site first. If each
-  worker sends one message, a `Vec<Job<ThumbMsg>>` replaces the shared channel.
-  If workers send several messages each, leave `CutThumbs` as it is and write
-  one line in this task's HISTORY entry saying why.
-- Timeline thumbnail jobs must still not start while a seek is landing
-  (CLAUDE.md: "attention owns the decoder"). That check stays where it is.
+*(done 2026-12-12, see HISTORY.md)*
 
 ### R7. Survey the receivers that stay
 
