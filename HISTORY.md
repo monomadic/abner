@@ -1,5 +1,38 @@
 # abner — history
 
+## 2026-12-13 — R22. Mask, Crop and autodetect fields in state structs
+
+Three commits, each a field grouping and a rename of every use, nothing else:
+- `MaskState` (`App::mask_page`, in `mask_page.rs`): 15 fields, `mask_` dropped —
+  `erase`, `view`, `coverage`, `undo`, `redo`, `history_id`, `status`, `save`;
+  `brush_diameter`, `brush_slider_drag`, `painting`, `stroke_last`,
+  `stroke_before`, `editor_baseline`, `leave_prompt` keep their names.
+  `MaskState::new` takes the configured brush size.
+- `CropState` (`App::crop_page`, in `crop_page.rs`): `drag`, `last_click`,
+  `aspect`, `export`.
+- `DetectState` (`App::detect`, in `detect.rs`): `range`, `drag`, `panel`,
+  `samples`, `samples_drag`, `sensitivity_drag`, `area`, `area_visible`,
+  `result`, `watermark_task`.
+
+Fields keep their declaration order and doc comments; `masks`, `mask_mode` and
+`crop` stay on `App`. R22 asked for R21's method, whose rule moves a field only
+if nothing outside its page reads it; every one of the 29 fails that (the
+shared editor code R19 left in `mod.rs` — `begin_editor`, `finish_editor`,
+`record_mask`, `paint_at_cursor`, `active_marquee`, `apply_watermark` — and
+`tick`, `activate`, `mouse_down`, `cursor_moved` read them, and the pages read
+each other's). The owner chose to group them anyway, so every field is
+`pub(super)`; the later task that makes the state structs' fields private is
+where those uses get settled.
+
+No behaviour change: `--mask`, `--crop`, `--crop x,y,w,h` and
+`--processor-mask-ask` captures match the build before each commit, and the 12
+autodetect tests pass. Four tests fail on this branch before and after R22,
+from the Render page commits `f931ade` and `44c08f0` made in the same checkout:
+`canvas_bar_metrics_match_across_all_pages`,
+`fullscreen_process_inspector_slides_over_the_picture_and_accepts_input`,
+`processor_drag_shows_landings_and_settles_without_release` (also the old
+flaky one) and `processor_scrub_release_supersedes_old_decode_and_skips_hidden_sources`.
+
 ## 2026-12-13 — R21. The timeline's own fields grouped into `TimelineState`
 
 `src/app/timeline.rs` defines `TimelineState`, `App::timeline`, holding the nine

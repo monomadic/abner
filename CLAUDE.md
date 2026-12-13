@@ -144,7 +144,8 @@ from one to the other, keeping its number.
   atlas (binding 8, mode 14) holds the frames. See HISTORY 2026-09-30 and 2026-10-20.
 - `src/app/mod.rs` — master clock, modes, input, UI overlay (page code beside it, each an
   `impl App` block: `timeline.rs` cut mode, `mask_page.rs`, `crop_page.rs`, `detect.rs`
-  autodetect, `launch.rs` the launch window, `rail.rs` the sources rail, `shell.rs`
+  autodetect (each page's own fields are a state struct on `App`: `timeline`,
+  `mask_page`, `crop_page`, `detect`), `launch.rs` the launch window, `rail.rs` the sources rail, `shell.rs`
   `Workspace`, controls, header, transport and footer; `tests.rs` the tests; code two of them call stays in `mod.rs`). **Zoom** is photo-style: one
   shared `(zoom, center)` where `center` is the content point (0..1) held mid-view —
   the default fit leaves a 24-point margin at the nearest canvas edge. New clips
@@ -291,7 +292,7 @@ from one to the other, keeping its number.
   false, so painting can't run into a drag; `C` again drops it. `S` then writes the mask
   AND the video pixels under it at the same size (`<name>.mask.png` + `<name>.crop.png`). `E` (marquee up) re-encodes the whole clip cut to the same rectangle
   (floored to even sides) as ProRes 422 Proxy, `<name>.crop.mov`, via Filmcraft
-  on a worker (`mask::export_prores`, its own `crop_export` job). With the marquee up the mask
+  on a worker (`mask::export_prores`, its own `crop_page.export` job). With the marquee up the mask
   tint is NOT drawn (the footage shows plain, everything outside dimmed near-black at
   `CROP_DIM` 0.95 — linear blending, so lower reads grey). `A`/Shift-A step the ratio
   presets (`ASPECTS`: custom, 16:9, 3:2, 4:3, 1:1, 3:4, 2:3, 9:16, 2.39:1), and the same list is a row of

@@ -152,7 +152,7 @@ The fields, as of `e88e059`:
 
 | Field | File | Kind |
 | --- | --- | --- |
-| `mask_save`, `crop_export`, `frame_copy`, `source_copy` | `app.rs` (`App`) | one-shot |
+| `mask_page.save`, `crop_page.export`, `frame_copy`, `source_copy` | `app.rs` (`App`) | one-shot |
 | `KeyIndex::rx` | `app.rs` | one-shot |
 | `scan`, `cue_rx`, `encode`, `export` | `cut.rs` (`Cut`) | one-shot |
 | `frame_rx`, `wave_rx` | `cut.rs` (`Cut`) | streaming |
@@ -279,7 +279,7 @@ run to the end.
   new starts while a seek is landing.
 
 Exports do not pile up within a window (each slot refuses a second start:
-`source_copy`, `crop_export`, `Cut::export`, the export queue's one worker), but
+`source_copy`, `crop_page.export`, `Cut::export`, the export queue's one worker), but
 closing a window does not stop the timeline export, crop export or
 `source_copy`. With `Desktop` opening a new `Runner` per window, each closed
 window can leave one of each running to the end of its clip. And on storage that
@@ -364,7 +364,7 @@ and are imported by `action.rs`.
 3. Find every place that decides whether a control is dimmed or dead without
    calling `control_dead`. Search: `grep -rn "control_dead\|\.dead\b\|disabled" src/app/`.
    One is known: the `build_hud` line that tests
-   `matches!(control.action, Action::Save) && self.mask_save.is_some()`. Move
+   `matches!(control.action, Action::Save) && self.mask_page.save.is_some()`. Move
    each such test into `action_state` and make the call site ask it.
 4. Find where a control is drawn as selected (the current tab, the current
    view, erase on, the mask view). Move each test into `checked` the same way.
@@ -543,19 +543,7 @@ uses `self.cut_drag` with no visibility changes.
 
 ### R22. Group the Mask, Crop and autodetect fields
 
-**Needs:** R19. Same method as R21, three commits:
-
-- `MaskState`: `mask_erase`, `mask_view`, `brush_diameter`, `brush_slider_drag`,
-  `mask_coverage`, `painting`, `stroke_last`, `stroke_before`, `mask_undo`,
-  `mask_redo`, `mask_history_id`, `mask_status`, `mask_save`, `editor_baseline`,
-  `leave_prompt`. `masks: Vec<Option<Mask>>` and `mask_mode` stay on `App`
-  (the Process page and drawing read them).
-- `CropState`: `crop_drag`, `last_click`, `aspect`, `crop_export`. `crop:
-  Option<Crop>` stays on `App` if other pages read it; check.
-- `DetectState`: `detection_range`, `detection_drag`, `detection_panel`,
-  `detection_samples`, `detection_samples_drag`, `detection_sensitivity_drag`,
-  `detection_area`, `detection_area_visible`, `detection_result`,
-  `watermark_task`.
+*(done 2026-12-13, see HISTORY.md)*
 
 ### R23. Group the launch, rail and capture-flag fields
 

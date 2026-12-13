@@ -2,7 +2,7 @@
     fn autodetect_panel_controls_counts_without_seeking_or_painting() {
         let clip=test_clip().expect("video fixture");let mut app=mk_app(&clip,1);
         app.begin_editor(false,None);let before=app.t;
-        assert!(!app.detection_panel);assert_eq!(app.detection_sample_count(),Some(64));
+        assert!(!app.detect.panel);assert_eq!(app.detection_sample_count(),Some(64));
         app.activate(Action::Autodetect);
         for width in [720.,900.,1280.] {
             app.vp=(width,800.);
@@ -11,10 +11,10 @@
             assert!(app.content_rect(0).y>=p.y+p.h);
             app.mouse_down(count.x+count.w,count.y+4.);app.mouse_up();
             assert_eq!(app.detection_sample_count(),None);
-            assert!(!app.detection_samples_drag);
+            assert!(!app.detect.samples_drag);
         }
         assert_eq!(app.t,before);assert!(!app.mask_page.painting);
-        app.activate(Action::Autodetect);assert!(!app.detection_panel);
+        app.activate(Action::Autodetect);assert!(!app.detect.panel);
     }
 
     #[test]
@@ -22,7 +22,7 @@
         let clip=test_clip().expect("video test fixture");let mut app=mk_app(&clip,1);
         app.videos[0].info.duration=134.;app.t=70.;
         app.begin_editor(false,None);
-        let range=app.detection_range.unwrap();
+        let range=app.detect.range.unwrap();
         assert_eq!(range,crate::watermark::Range{start:0.,end:134.});
         let times=range.samples(134.,60.).unwrap();
         assert_eq!(times[0],0.);
@@ -37,13 +37,13 @@
         let duration=app.videos[0].info.duration;let playhead=app.t;let track=app.detection_track();
         assert!(app.detection_press(track.x,track.y+6.));
         app.cursor_moved(track.x+track.w*0.25,track.y+6.);app.mouse_up();
-        let range=app.detection_range.unwrap();assert!(range.start>0.&&range.end<=duration);
+        let range=app.detect.range.unwrap();assert!(range.start>0.&&range.end<=duration);
         assert_eq!(app.t,playhead,"selection edits must not move the playhead");
         // On the Process page Whole clip is the setup column's button.
         let whole=app.embedded_editor_controls().into_iter().find(|c|matches!(c.action,Action::DetectRange(1))).unwrap();
         app.activate(whole.action);
-        assert_eq!(app.detection_range,Some(crate::watermark::Range{start:0.,end:duration}));
-        app.finish_editor(false);assert!(app.detection_range.is_none()&&app.detection_drag.is_none());
+        assert_eq!(app.detect.range,Some(crate::watermark::Range{start:0.,end:duration}));
+        app.finish_editor(false);assert!(app.detect.range.is_none()&&app.detect.drag.is_none());
     }
 
     #[test]
@@ -194,9 +194,9 @@
         app.activate(Action::DetectRange(1));
         assert!(app.detection_range_whole());
         app.activate(Action::DetectWhere(true));
-        assert!(app.detection_area.is_some() && app.detection_area_visible);
+        assert!(app.detect.area.is_some() && app.detect.area_visible);
         app.activate(Action::DetectWhere(false));
-        assert!(app.detection_area.is_none());
+        assert!(app.detect.area.is_none());
         // No brush while the setup is up.
         let canvas = app.canvas();
         app.mouse_down(canvas.x + canvas.w / 2., canvas.y + canvas.h / 2.); app.mouse_up();
@@ -205,30 +205,30 @@
         // A miss offers the next move and leaves the mask alone.
         let len = app.masks[0].as_ref().unwrap().pixels.len();
         let duration = app.videos[0].info.duration;
-        app.detection_range = Some(crate::watermark::Range { start: 0., end: duration * 0.5 });
+        app.detect.range = Some(crate::watermark::Range { start: 0., end: duration * 0.5 });
         app.apply_watermark(crate::watermark::Proposal { pixels: vec![0; len], samples: 1, evidence: None, barely_changes: true }, None);
-        assert!(matches!(&app.detection_result, Some(Detection::Nothing(why)) if why.contains("barely changes")));
+        assert!(matches!(&app.detect.result, Some(Detection::Nothing(why)) if why.contains("barely changes")));
         assert!(app.embedded_editor_controls().iter().any(|c| matches!(c.action, Action::DetectRetry(0))));
         assert!(app.embedded_editor_controls().iter().any(|c| matches!(c.action, Action::DetectRetry(1)) && c.label == "Whole clip"));
         app.activate(Action::DetectDiscard);
-        assert!(app.detection_result.is_none());
+        assert!(app.detect.result.is_none());
         // A hit is held as a proposal until it is added.
         let mut found = vec![0; len]; found[..500].fill(255);
         app.apply_watermark(crate::watermark::Proposal { pixels: found, samples: 64, evidence: None, barely_changes: false }, None);
         app.activate(Action::DetectOffset(-1));
-        assert!(matches!(app.detection_result, Some(Detection::Proposal(DetectionReview { added: 500, .. }))));
+        assert!(matches!(app.detect.result, Some(Detection::Proposal(DetectionReview { added: 500, .. }))));
         assert_eq!(count(&app), 0, "nothing joins the mask before Add to mask");
         let frame = app.tick(0., (1280., 800.), 1.);
         assert!(frame.items.iter().any(|i| matches!(i, Item::Mask { style, .. } if *style == 3.)));
         app.key(Key::Enter);
         assert_eq!(count(&app), 500);
-        assert!(app.editor.is_some() && !app.detection_panel, "back at the brush, still editing");
+        assert!(app.editor.is_some() && !app.detect.panel, "back at the brush, still editing");
         app.activate(Action::UndoMask);
         assert_eq!(count(&app), 0, "one undo removes the detection");
         // Esc inside the setup is back to the brush, not out of the editor.
         app.activate(Action::Autodetect);
         app.key(Key::Escape);
-        assert!(app.editor.is_some() && !app.detection_panel);
+        assert!(app.editor.is_some() && !app.detect.panel);
     }
 
     struct TestProcessor;
@@ -370,7 +370,7 @@
             app.videos[0].spatial_id, mask.id, mask.revision,
         );
         task.region = Some(region);
-        app.watermark_task = Some(task);
+        app.detect.watermark_task = Some(task);
         send.send(Ok(crate::watermark::Proposal {
             pixels: vec![0; mask.pixels.len()], samples: 64, evidence: Some(evidence), barely_changes: false,
         })).unwrap();
@@ -396,7 +396,7 @@
         assert!(track.x >= bar.x && track.x + track.w < shrink.r.x);
 
         app.mouse_down(track.x + track.w * 0.5, track.y + 2.);
-        assert!(app.detection_sensitivity_drag);
+        assert!(app.detect.sensitivity_drag);
         app.cursor_moved(track.x + track.w + 10., track.y + 2.);
         let (new_id, new_revision, adjusted) = preview(&mut app);
         assert_eq!(new_id, id);
@@ -404,14 +404,14 @@
         assert_eq!(adjusted.iter().filter(|&&p| p == DETECT_PREVIEW_PIXEL).count(), 64);
         assert_eq!(adjusted[at(11, 11)], DETECT_PREVIEW_PIXEL, "offset applies after thresholding");
         assert_eq!(adjusted[at(25, 10)], 0, "the tiny island is filtered before grow");
-        assert!(app.watermark_task.is_none());
+        assert!(app.detect.watermark_task.is_none());
         assert!(app.masks[0].as_ref().unwrap().pixels.iter().all(|&p| p == 0));
 
         app.cursor_moved(track.x, track.y + 2.);
         assert!(preview(&mut app).2.iter().all(|&p| p == 0));
         app.cursor_moved(track.x + track.w, track.y + 2.);
         app.mouse_up();
-        assert!(!app.detection_sensitivity_drag);
+        assert!(!app.detect.sensitivity_drag);
         assert_eq!(*preview(&mut app).2, *adjusted);
 
         let add = app.embedded_editor_controls().into_iter()
@@ -421,7 +421,7 @@
         assert!(committed.iter().zip(adjusted.iter()).all(|(&p, &shown)| {
             p == if shown == DETECT_PREVIEW_PIXEL { 255 } else { 0 }
         }));
-        assert!(app.watermark_task.is_none());
+        assert!(app.detect.watermark_task.is_none());
         assert_eq!(app.mask_page.undo.len(), 1);
     }
 
@@ -450,7 +450,7 @@
             app.videos[0].spatial_id, mask.id, mask.revision,
         );
         task.region = Some([10, 10, 8, 8]);
-        app.watermark_task = Some(task);
+        app.detect.watermark_task = Some(task);
         send.send(Ok(crate::watermark::Proposal { pixels: original, samples: 64, evidence: None, barely_changes: false })).unwrap();
         app.poll_watermark();
 
@@ -493,7 +493,7 @@
         assert!(app.control_dead(&Action::DetectOffset(-1)));
         assert!(app.control_dead(&Action::DetectAccept));
         app.key(Key::Enter);
-        assert!(app.detection_result.is_some());
+        assert!(app.detect.result.is_some());
         assert!(!app.can_undo_mask());
 
         click(&mut app, |action| matches!(action, Action::DetectOffset(1)));
@@ -549,13 +549,13 @@
         // The Process page's keys: M paints the focused stage's mask (not the
         // source's), D opens the same editor with Autodetect up.
         app.key(Key::Char('d'));
-        assert!(app.editor.as_ref().is_some_and(|e|matches!(e.owner,crate::spatial::Owner::Plugin{..})) && app.detection_panel);
+        assert!(app.editor.as_ref().is_some_and(|e|matches!(e.owner,crate::spatial::Owner::Plugin{..})) && app.detect.panel);
         app.key(Key::Escape);
-        assert!(app.editor.is_some() && !app.detection_panel, "Esc inside Autodetect is back to the brush");
+        assert!(app.editor.is_some() && !app.detect.panel, "Esc inside Autodetect is back to the brush");
         app.key(Key::Escape);
         assert!(app.editor.is_none());
         app.key(Key::Char('m'));
-        assert!(app.editor.as_ref().is_some_and(|e|matches!(e.owner,crate::spatial::Owner::Plugin{..})) && !app.detection_panel);
+        assert!(app.editor.as_ref().is_some_and(|e|matches!(e.owner,crate::spatial::Owner::Plugin{..})) && !app.detect.panel);
         app.key(Key::Escape);
         assert!(app.editor.is_none() && app.processors.open);
     }
@@ -588,7 +588,7 @@
         app.activate(Action::DetectionArea);
         assert_eq!(app.detection_search_region(),Some(region));
         app.finish_editor(false);
-        assert!(app.detection_area.is_none() && !app.detection_area_visible);
+        assert!(app.detect.area.is_none() && !app.detect.area_visible);
     }
 
     #[test]
@@ -670,11 +670,11 @@
         assert_eq!(dims(&app),0);
         let mask=app.masks[0].as_ref().unwrap();
         let (task,_sender,_)=crate::watermark::Task::test_pending(app.videos[0].spatial_id,mask.id,mask.revision);
-        app.watermark_task=Some(task);
+        app.detect.watermark_task=Some(task);
         let mut items=Vec::new();app.build_mask_layer(&mut items);
         assert!(items.iter().any(|i|matches!(i,Item::Mask{..})),"the mask stays drawn");
         assert!(items.iter().any(|i|matches!(i,Item::Rect(r) if r.color==CROP_LINE)),"dashed outline");
-        app.detection_area=None;assert_eq!(dims(&app),0,"no area, nothing to outline");
+        app.detect.area=None;assert_eq!(dims(&app),0,"no area, nothing to outline");
     }
 
     #[test]
@@ -684,7 +684,7 @@
         let source=app.videos[0].spatial_id;
         let mask=app.masks[0].as_ref().unwrap();
         let (task,sender,cancel)=crate::watermark::Task::test_pending(source,mask.id,mask.revision);
-        app.watermark_task=Some(task);
+        app.detect.watermark_task=Some(task);
         let mask=app.masks[0].as_mut().unwrap();mask.paint((10.,10.),(10.,10.),3.);
         let painted=mask.pixels.clone();
         sender.send(Ok(crate::watermark::Proposal{pixels:vec![255;painted.len()],samples:16, evidence: None, barely_changes: false})).unwrap();
@@ -692,13 +692,13 @@
         assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
         let mask=app.masks[0].as_ref().unwrap();
         let (task,_,cancel)=crate::watermark::Task::test_pending(source,mask.id,mask.revision);
-        app.watermark_task=Some(task);app.activate(Action::ResetEdit);
+        app.detect.watermark_task=Some(task);app.activate(Action::ResetEdit);
         assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
         let mask=app.masks[0].as_ref().unwrap();
         let (task,_,cancel)=crate::watermark::Task::test_pending(source,mask.id,mask.revision);
-        app.watermark_task=Some(task);app.finish_editor(false);
+        app.detect.watermark_task=Some(task);app.finish_editor(false);
         assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
-        assert!(app.watermark_task.is_none());
+        assert!(app.detect.watermark_task.is_none());
     }
 
     #[test]
@@ -720,16 +720,16 @@
         let before=app.t;
         let r=app.controls().into_iter().find(|c|matches!(c.action,Action::Autodetect)).unwrap().r;
         app.mouse_down(r.x+r.w/2.,r.y+r.h/2.);app.mouse_up();
-        assert!(app.detection_panel);
+        assert!(app.detect.panel);
         let r=app.detection_run();app.mouse_down(r.x+r.w/2.,r.y+r.h/2.);app.mouse_up();
-        assert!(app.watermark_task.is_some());
-        assert!(tick_until(&mut app,Duration::from_secs(30),|a|a.watermark_task.is_none()),"detection did not finish");
+        assert!(app.detect.watermark_task.is_some());
+        assert!(tick_until(&mut app,Duration::from_secs(30),|a|a.detect.watermark_task.is_none()),"detection did not finish");
         assert!(app.can_undo_mask(),"{}",app.mask_page.status);
         assert_eq!(app.t,before,"background sampling must not move the playhead");
         let mask=app.masks[0].as_ref().unwrap();
         assert_eq!(mask.pixels[70*160+120],255);
-        app.detection_samples=7;app.detect_watermark();
-        assert!(tick_until(&mut app,Duration::from_secs(30),|a|a.watermark_task.is_none()));
+        app.detect.samples=7;app.detect_watermark();
+        assert!(tick_until(&mut app,Duration::from_secs(30),|a|a.detect.watermark_task.is_none()));
         assert!(!app.mask_page.status.contains("failed"),"{}",app.mask_page.status);
         app.finish_editor(true);assert_eq!(app.masks[0].as_ref().unwrap().pixels[70*160+120],255);
         assert!(!app.mask_mode);

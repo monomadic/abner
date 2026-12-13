@@ -212,14 +212,8 @@ struct SegmentDialog {
 
 pub struct App {
     editor: Option<crate::spatial::Editor>,
-    detection_range:Option<crate::watermark::Range>,
-    detection_drag:Option<bool>,
-    detection_panel:bool,
-    detection_samples:usize,
-    detection_samples_drag:bool,
-    detection_sensitivity_drag: bool,
-    detection_area:Option<Crop>,
-    detection_area_visible:bool,
+    /// Autodetect's own state (`detect.rs`).
+    detect: DetectState,
     processors: crate::processor_gui::Panel,
     segment_dialog: Option<Box<SegmentDialog>>,
     export_page: crate::export_page::Page,
@@ -244,10 +238,7 @@ pub struct App {
     pending_mask_ask: bool,
     /// `--processor-autodetect[-run]`: 1 opens the setup, 2 also runs it.
     pending_autodetect: u8,
-    /// What the last in-place detection returned, held for review.
-    detection_result: Option<Detection>,
     cursor_inside: bool,
-    watermark_task: Option<crate::watermark::Task>,
     // One explicit undo restores the draft before the most recent detection.
     /// The crop editor's own state (`crop_page.rs`).
     crop_page: CropState,
@@ -495,9 +486,7 @@ impl App {
         let wrap = Self::wrap_of(&videos);
         Self {
             editor: None,
-            detection_range:None, detection_drag:None,
-            detection_panel:false,detection_samples:3,detection_samples_drag:false,detection_sensitivity_drag:false,
-            detection_area:None, detection_area_visible:false,
+            detect: DetectState::new(),
             processors: crate::processor_gui::Panel::default(),
             segment_dialog: None,
             export_page: crate::export_page::Page::default(),
@@ -506,9 +495,8 @@ impl App {
             masks: (0..videos.len()).map(|_| None).collect(),
             mask_mode: false,
             mask_page: MaskState::new(cfg.mask.brush_size),
-            pending_processor_mask: false, pending_mask_ask: false, pending_autodetect: 0, detection_result: None,
+            pending_processor_mask: false, pending_mask_ask: false, pending_autodetect: 0, 
             cursor_inside: false,
-            watermark_task: None,
             crop_page: CropState::new(),
             frame_copy: None,
             wake: std::sync::Arc::new(|| {}),
@@ -658,9 +646,9 @@ impl App {
         self.editor=Some(crate::spatial::Editor{owner,source:self.active,return_mode,original_mask});
         if return_mode != WorkspacePage::Process { self.processors.close(); }
         self.export_page.open=false;self.cut_mode=false;
-        self.detection_area=None;self.detection_area_visible=false;
-        self.detection_panel=false;
-        self.detection_range=(!crop).then(||crate::watermark::Range{start:0.,end:self.videos[self.active].info.duration});
+        self.detect.area=None;self.detect.area_visible=false;
+        self.detect.panel=false;
+        self.detect.range=(!crop).then(||crate::watermark::Range{start:0.,end:self.videos[self.active].info.duration});
         self.mask_mode=true;self.playing=false;self.show_ui=true;self.ensure_mask();
         self.crop=if crop {Some(saved_crop.unwrap_or_else(||self.full_crop()))}else{None};
         self.mask_page.erase=false;self.mask_page.view=0;self.mask_page.leave_prompt=None;
@@ -670,12 +658,12 @@ impl App {
         self.seek_all(self.t,true);
     }
     fn finish_editor(&mut self, apply:bool) {
-        self.mask_page.leave_prompt=None;self.mask_page.editor_baseline=None;self.detection_result=None;
-        self.watermark_task = None;
+        self.mask_page.leave_prompt=None;self.mask_page.editor_baseline=None;self.detect.result=None;
+        self.detect.watermark_task = None;
         self.clear_mask_history();
-        self.detection_range=None;self.detection_drag=None;
-        self.detection_panel=false;self.detection_samples_drag=false;self.detection_sensitivity_drag=false;
-        self.detection_area=None;self.detection_area_visible=false;
+        self.detect.range=None;self.detect.drag=None;
+        self.detect.panel=false;self.detect.samples_drag=false;self.detect.sensitivity_drag=false;
+        self.detect.area=None;self.detect.area_visible=false;
         let Some(e)=self.editor.take() else{return};
         let draft=self.masks[e.source].take();
         self.masks[e.source]=e.original_mask;
@@ -757,7 +745,7 @@ impl App {
 
     /// Search handles share crop geometry, but never alter the source crop or mask.
     fn active_marquee(&self) -> Option<Crop> {
-        self.crop.or_else(|| self.detection_area.filter(|_| self.detection_area_visible))
+        self.crop.or_else(|| self.detect.area.filter(|_| self.detect.area_visible))
     }
 
     fn dropdown_open(&self) -> bool {
@@ -812,7 +800,7 @@ impl App {
             };
             if review {
                 self.mask_page.status.clear();
-                self.detection_result = Some(Detection::Nothing(message));
+                self.detect.result = Some(Detection::Nothing(message));
             } else if proposal.barely_changes {
                 self.mask_page.status = message;
             } else {
@@ -836,7 +824,7 @@ impl App {
             };
             review.refresh(mask);
             self.mask_page.status = if weak { "Weak candidates · raise sensitivity".into() } else { String::new() };
-            self.detection_result = Some(Detection::Proposal(review));
+            self.detect.result = Some(Detection::Proposal(review));
             return;
         }
         let added = proposal.pixels.iter().zip(mask.pixels.iter())
@@ -856,7 +844,7 @@ impl App {
         if self.mask_page.undo.len()>MASK_HISTORY {self.mask_page.undo.remove(0);}
     }
     fn refresh_detection_review(&mut self) {
-        if let Some(Detection::Proposal(review)) = &mut self.detection_result {
+        if let Some(Detection::Proposal(review)) = &mut self.detect.result {
             review.refresh(self.masks[self.active].as_ref().unwrap());
         }
     }
@@ -868,8 +856,8 @@ impl App {
             Action::Cut(CutAction::SaveProject) => self.source_copy.is_some() || self.metadata_edit_for_active().is_none(),
             Action::UndoMask => !self.can_undo_mask(),
             Action::RedoMask => !self.can_redo_mask(),
-            Action::DetectAccept => !matches!(&self.detection_result, Some(Detection::Proposal(review)) if review.added > 0),
-            Action::DetectOffset(delta) => !matches!(&self.detection_result, Some(Detection::Proposal(review))
+            Action::DetectAccept => !matches!(&self.detect.result, Some(Detection::Proposal(review)) if review.added > 0),
+            Action::DetectOffset(delta) => !matches!(&self.detect.result, Some(Detection::Proposal(review))
                 if (DETECT_OFFSET_MIN..=DETECT_OFFSET_MAX).contains(&(review.offset + delta))),
             _ => false,
         }
@@ -1907,7 +1895,7 @@ impl App {
                 self.finish_editor(false);
             } else {
                 self.begin_editor(crop, Some((id, key)));
-                if autodetect && self.editor.is_some() { self.detection_panel = true; }
+                if autodetect && self.editor.is_some() { self.detect.panel = true; }
             }
             return;
         }
@@ -2020,8 +2008,8 @@ impl App {
                 match k {
                     Key::Escape=>{self.toggle_detection_panel();return}
                     Key::Enter=>{
-                        if matches!(self.detection_result,Some(Detection::Proposal(_))) {self.activate(Action::DetectAccept)}
-                        else if self.watermark_task.is_none()&&self.detection_result.is_none() {self.activate(Action::DetectRun)}
+                        if matches!(self.detect.result,Some(Detection::Proposal(_))) {self.activate(Action::DetectAccept)}
+                        else if self.detect.watermark_task.is_none()&&self.detect.result.is_none() {self.activate(Action::DetectRun)}
                         return}
                     _=>{}
                 }
@@ -2245,8 +2233,8 @@ impl App {
     fn select(&mut self, idx: usize) {
         if self.editor.is_some() {return}
         if self.active != idx {
-            self.detection_area=None;self.detection_area_visible=false;
-            self.watermark_task=None;
+            self.detect.area=None;self.detect.area_visible=false;
+            self.detect.watermark_task=None;
         }
         let reopen_cut = self.cut_mode && self.active != idx;
         self.active = idx;
@@ -2306,16 +2294,16 @@ impl App {
             self.processors.pointer(x, y, viewport);
             return;
         }
-        if self.detection_sensitivity_drag {
+        if self.detect.sensitivity_drag {
             self.set_detection_sensitivity(x);
             self.cursor = (x, y);
             return;
         }
-        if self.detection_samples_drag {self.set_detection_samples(x);self.cursor=(x,y);return;}
+        if self.detect.samples_drag {self.set_detection_samples(x);self.cursor=(x,y);return;}
         if self.mask_page.brush_slider_drag {self.set_brush_from_slider(x);self.cursor=(x,y);return;}
-        if let Some(end)=self.detection_drag {
+        if let Some(end)=self.detect.drag {
             let track=self.detection_track();let info=&self.videos[self.active].info;let duration=info.duration;
-            if let Some(range)=&mut self.detection_range {range.set_edge(end,((x-track.x)/track.w).clamp(0.,1.) as f64*duration,duration,info.fps);}
+            if let Some(range)=&mut self.detect.range {range.set_edge(end,((x-track.x)/track.w).clamp(0.,1.) as f64*duration,duration,info.fps);}
             self.cursor=(x,y);self.cursor_inside=true;return;
         }
 
@@ -2499,7 +2487,7 @@ impl App {
         }
         if self.mask_mode && self.processors.open {
             self.cursor = (x,y); self.cursor_inside = true;
-            if self.inplace_mask() && !self.detection_panel {
+            if self.inplace_mask() && !self.detect.panel {
                 let track = self.brush_slider();
                 if contains(RectPx { x: track.x - 8., y: track.y - 10., w: track.w + 16., h: 24. }, x, y) {
                     self.mask_page.brush_slider_drag = true; self.set_brush_from_slider(x); return;
@@ -2509,7 +2497,7 @@ impl App {
             if let Some(track) = self.autodetect_sensitivity_track(&controls)
                 && contains(RectPx { x: track.x - 5., y: track.y - 17., w: track.w + 10., h: 28. }, x, y)
             {
-                self.detection_sensitivity_drag = true;
+                self.detect.sensitivity_drag = true;
                 self.set_detection_sensitivity(x);
                 return;
             }
@@ -2643,7 +2631,7 @@ impl App {
     pub fn mouse_up(&mut self) {
         if let Some(d) = &mut self.segment_dialog { d.panel.release(); return; }
         self.export_page.release_text();
-        self.detection_drag=None;self.detection_samples_drag=false;self.detection_sensitivity_drag=false;self.mask_page.brush_slider_drag=false;
+        self.detect.drag=None;self.detect.samples_drag=false;self.detect.sensitivity_drag=false;self.mask_page.brush_slider_drag=false;
         // Dragged shut: the toggle reopens the rail at the width it had.
         if let Some((_, from)) = self.source_resize.take()
             && !self.sidebar_visible { self.source_width = Some(from); }
@@ -2870,7 +2858,7 @@ impl App {
         if self.export_page.open { return self.export_page.base_rect(self.page_viewport(),self.show_ui,&self.videos[self.active].info); }
         let dims = (self.videos[idx].info.width,self.videos[idx].info.height);
         let mut cell = self.video_cell(idx);
-        if self.mask_mode && self.crop.is_none() && self.detection_panel && self.show_ui {
+        if self.mask_mode && self.crop.is_none() && self.detect.panel && self.show_ui {
             let reserved=132f32.min((cell.h-80.).max(0.));cell.y+=reserved;cell.h-=reserved;
         }
         // The Process viewer meets the header and the embedded editor's bar
@@ -3232,7 +3220,7 @@ impl App {
             }
             match std::mem::take(&mut self.pending_autodetect) {
                 0 => {}
-                run => { self.detection_panel = self.editor.is_some(); if run == 2 && self.detection_panel { self.detect_watermark(); } }
+                run => { self.detect.panel = self.editor.is_some(); if run == 2 && self.detect.panel { self.detect_watermark(); } }
             }
         }
         self.processors.editor_bar = self.mask_mode && !self.inplace_mask();
@@ -3282,7 +3270,7 @@ impl App {
                 let disabled = self.control_dead(&c.action);
                 let primary = inplace && (matches!(c.action, Action::ApplyEdit | Action::LeaveApply | Action::DetectAccept)
                     || matches!(c.action, Action::DetectRun) && c.label == "Detect");
-                let compact_review = matches!(&self.detection_result, Some(Detection::Proposal(_)))
+                let compact_review = matches!(&self.detect.result, Some(Detection::Proposal(_)))
                     && self.autodetect_compact(bar.content().w)
                     && matches!(c.action, Action::DetectAccept | Action::DetectRun | Action::DetectDiscard);
                 if compact_review || matches!(c.action, Action::DetectOffset(_)) {
@@ -3291,7 +3279,7 @@ impl App {
                 else if primary { ButtonBar::primary(&mut items, c.r, &c.label, hovered, disabled); }
                 else { c.draw(&mut items, hovered, disabled); }
             }
-            if let Some(Detection::Proposal(review)) = &self.detection_result
+            if let Some(Detection::Proposal(review)) = &self.detect.result
                 && let Some(shrink) = controls.iter().find(|c| matches!(c.action, Action::DetectOffset(-1)))
                 && let Some(grow) = controls.iter().find(|c| matches!(c.action, Action::DetectOffset(1)))
             {
@@ -3314,7 +3302,7 @@ impl App {
             }
             let sensitivity = self.autodetect_sensitivity_track(&controls);
             if let Some(track) = sensitivity
-                && let Some(Detection::Proposal(review)) = &self.detection_result
+                && let Some(Detection::Proposal(review)) = &self.detect.result
             {
                 let t = f32::from(review.sensitivity) / f32::from(crate::watermark::MAX_SENSITIVITY);
                 let label = format!("Sensitivity {}%", review.sensitivity * 10);
@@ -3325,7 +3313,7 @@ impl App {
                     x: track.x + track.w * t - 4., y: track.y - 2., w: 8., h: 8.,
                 }, WORKSPACE_TEXT) }));
             }
-            if inplace && self.mask_page.leave_prompt.is_none() && self.detection_panel {
+            if inplace && self.mask_page.leave_prompt.is_none() && self.detect.panel {
                 let c = bar.content();
                 let end = controls.iter().filter(|d| contains(bar.r, d.r.x, d.r.y)).map(|d| d.r.x).fold(c.x + c.w, f32::min);
                 let start = sensitivity.map_or(c.x + 2., |track| track.x + track.w + 16.);
@@ -3342,7 +3330,7 @@ impl App {
                 }
             }
             items.push(Item::Clip(None));
-            if inplace { if self.detection_panel { self.draw_autodetect_setup(&mut items); } else { self.draw_mask_inspector(&mut items); } }
+            if inplace { if self.detect.panel { self.draw_autodetect_setup(&mut items); } else { self.draw_mask_inspector(&mut items); } }
         }
         if self.show_ui {self.draw_detection_range(&mut items);}
 
@@ -3567,7 +3555,7 @@ impl App {
     /// Autodetect inside the in-place mask editor: the setup takes the
     /// inspector column, the range sits on the transport and the bar under
     /// the picture runs it. The picture is never covered.
-    fn autodetect_setup(&self) -> bool { self.inplace_mask() && self.detection_panel }
+    fn autodetect_setup(&self) -> bool { self.inplace_mask() && self.detect.panel }
 
     fn inplace_mask(&self) -> bool {
         self.processors.open && self.mask_mode && self.crop.is_none() && self.show_ui && self.editor.is_some()
@@ -3589,7 +3577,7 @@ impl App {
                     Control::new(apply, if matches!(to, Leave::Close) { "Apply" } else { "Apply & switch" }, false, Action::LeaveApply),
                 ];
             }
-            if self.detection_panel { return self.autodetect_controls(); }
+            if self.detect.panel { return self.autodetect_controls(); }
             let c = bar.content();
             let done = bar.trailing(84.);
             let cancel = RectPx { x: done.x - ButtonBar::GAP - 72., w: 72., ..done };
@@ -3600,7 +3588,7 @@ impl App {
                 ("Erase", 60., Action::Erase(true), self.mask_page.erase, ButtonBar::GROUP_GAP),
                 ("Undo", 52., Action::UndoMask, false, ButtonBar::GAP),
                 ("Redo", 52., Action::RedoMask, false, ButtonBar::GROUP_GAP),
-                ("Autodetect", 96., Action::Autodetect, self.detection_panel, 0.),
+                ("Autodetect", 96., Action::Autodetect, self.detect.panel, 0.),
             ] {
                 if x + w > cancel.x - ButtonBar::GROUP_GAP { break; }
                 out.push(Control::new(RectPx { x, w, ..c }, label, selected, action));
@@ -3619,7 +3607,7 @@ impl App {
         buttons.extend([("Reset",Action::ResetEdit),("Cancel",Action::CancelEdit),("Apply",Action::ApplyEdit)]);
         let bar=ButtonBar::at(v.x,HEADER_H,v.w);
         let rects=bar.row(buttons.len(),116.);
-        buttons.into_iter().zip(rects).map(|((label,action),r)| Control::new(r,label,matches!(action,Action::Autodetect)&&self.detection_panel,action)).collect()
+        buttons.into_iter().zip(rects).map(|((label,action),r)| Control::new(r,label,matches!(action,Action::Autodetect)&&self.detect.panel,action)).collect()
 
     }
 
@@ -3644,7 +3632,7 @@ impl App {
         }
         match action {
             Action::LaunchEditor(crop)=>{self.begin_editor(crop,None);return}
-            Action::ResetEdit=>{self.watermark_task=None;self.clear_mask_history();if self.crop.is_some(){self.crop=Some(self.full_crop())}else{let v=&self.videos[self.active];self.masks[self.active]=Some(Mask::new(v.info.width,v.info.height));}return}
+            Action::ResetEdit=>{self.detect.watermark_task=None;self.clear_mask_history();if self.crop.is_some(){self.crop=Some(self.full_crop())}else{let v=&self.videos[self.active];self.masks[self.active]=Some(Mask::new(v.info.width,v.info.height));}return}
             Action::ApplyEdit=>{
                 // Done on a processor's mask shows what the mask does.
                 let render=self.inplace_mask()&&self.editor.as_ref().is_some_and(|e|matches!(e.owner,crate::spatial::Owner::Plugin{..}));
@@ -3652,9 +3640,9 @@ impl App {
                 if render {self.processors.render_frame();}
                 return}
             Action::DetectRun=>{self.detect_watermark();return}
-            Action::DetectDiscard=>{self.detection_result=None;self.mask_page.status.clear();return}
+            Action::DetectDiscard=>{self.detect.result=None;self.mask_page.status.clear();return}
             Action::DetectOffset(delta) => {
-                if let Some(Detection::Proposal(review)) = &mut self.detection_result {
+                if let Some(Detection::Proposal(review)) = &mut self.detect.result {
                     let offset = (review.offset + delta).clamp(DETECT_OFFSET_MIN, DETECT_OFFSET_MAX);
                     if review.offset != offset {
                         review.offset = offset;
@@ -3665,30 +3653,30 @@ impl App {
             }
             Action::DetectAccept => {
                 if self.control_dead(&action) { return; }
-                if let Some(Detection::Proposal(review)) = self.detection_result.take() {
+                if let Some(Detection::Proposal(review)) = self.detect.result.take() {
                     let pixels = review.preview.pixels.iter().map(|&p| u8::from(p == DETECT_PREVIEW_PIXEL));
                     self.merge_detection(pixels, review.added, review.samples);
-                    self.detection_panel = false;
-                    self.detection_area_visible = false;
+                    self.detect.panel = false;
+                    self.detect.area_visible = false;
                     self.crop_page.drag = None;
                 }
                 return;
             }
             Action::DetectWhere(area)=>{
-                self.watermark_task=None;self.mask_page.status.clear();
-                if !area {self.detection_area=None;self.detection_area_visible=false;self.crop_page.drag=None;}
-                else if !self.detection_area_visible {self.toggle_detection_area();}
+                self.detect.watermark_task=None;self.mask_page.status.clear();
+                if !area {self.detect.area=None;self.detect.area_visible=false;self.crop_page.drag=None;}
+                else if !self.detect.area_visible {self.toggle_detection_area();}
                 return}
             Action::DetectRange(which)=>{
                 let (t,d)=(self.t,self.videos[self.active].info.duration);
-                self.watermark_task=None;self.mask_page.status.clear();
-                self.detection_range=Some(if which==0 {crate::watermark::Range::near(t,d)} else {crate::watermark::Range{start:0.,end:d}});
+                self.detect.watermark_task=None;self.mask_page.status.clear();
+                self.detect.range=Some(if which==0 {crate::watermark::Range::near(t,d)} else {crate::watermark::Range{start:0.,end:d}});
                 return}
             Action::DetectRetry(what)=>{
                 match what {
-                    0=>self.detection_samples=(self.detection_samples+1).min(7),
-                    1=>self.detection_range=Some(crate::watermark::Range{start:0.,end:self.videos[self.active].info.duration}),
-                    _=>{self.detection_area=None;self.detection_area_visible=false;}
+                    0=>self.detect.samples=(self.detect.samples+1).min(7),
+                    1=>self.detect.range=Some(crate::watermark::Range{start:0.,end:self.videos[self.active].info.duration}),
+                    _=>{self.detect.area=None;self.detect.area_visible=false;}
                 }
                 self.detect_watermark();
                 return}
@@ -3900,7 +3888,7 @@ impl App {
             ui_label(items,canvas.x+canvas.w/2.,label_y,13.,WORKSPACE_TEXT,mode_label,Align::Center,canvas.w-24.);
         }
         if !self.mask_page.status.is_empty() {
-            ui_label(items,canvas.x+canvas.w/2.,canvas.y+canvas.h-if self.detection_range.is_some()||self.crop.is_some(){42.}else{16.},10.,WORKSPACE_TEXT,&self.mask_page.status,Align::Center,canvas.w-24.);
+            ui_label(items,canvas.x+canvas.w/2.,canvas.y+canvas.h-if self.detect.range.is_some()||self.crop.is_some(){42.}else{16.},10.,WORKSPACE_TEXT,&self.mask_page.status,Align::Center,canvas.w-24.);
         }
     }
 
@@ -4996,7 +4984,7 @@ use mask_page::{Leave, MaskState};
 mod crop_page;
 use crop_page::{CropGrab, CropState};
 mod detect;
-use detect::{Detection, DetectionReview};
+use detect::{Detection, DetectionReview, DetectState};
 mod launch;
 use launch::{Backdrop, RecentRow};
 #[cfg(test)]

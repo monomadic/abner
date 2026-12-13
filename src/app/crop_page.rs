@@ -118,8 +118,8 @@ impl App {
     pub(super) fn set_marquee(&mut self, c: Crop) {
         if self.crop.is_some() { self.crop=Some(c); }
         else {
-            self.detection_area=Some(c);
-            self.watermark_task=None;
+            self.detect.area=Some(c);
+            self.detect.watermark_task=None;
         }
         self.mask_page.status.clear();
     }

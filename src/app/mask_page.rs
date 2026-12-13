@@ -73,7 +73,7 @@ impl App {
         }
         // Autodetect's setup owns the picture: a drag there is the search area's.
         if self.autodetect_setup() {return false;}
-        if self.detection_panel && contains(self.detection_panel_rect(),self.cursor.0,self.cursor.1) {return false;}
+        if self.detect.panel && contains(self.detection_panel_rect(),self.cursor.0,self.cursor.1) {return false;}
         let r = self.content_rect(self.active);
         let (x, y) = self.cursor;
         x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
@@ -96,7 +96,7 @@ impl App {
     pub(super) fn step_mask_history(&mut self,redo:bool) {
         self.commit_stroke();
         if !(if redo {self.can_redo_mask()}else{self.can_undo_mask()}) {return;}
-        self.watermark_task=None;self.mask_page.painting=false;self.mask_page.stroke_last=None;
+        self.detect.watermark_task=None;self.mask_page.painting=false;self.mask_page.stroke_last=None;
         let pixels=if redo {self.mask_page.redo.pop()}else{self.mask_page.undo.pop()}.unwrap();
         let mask=self.masks[self.active].as_mut().unwrap();
         let current=std::mem::replace(&mut mask.pixels,pixels);mask.revision+=1;
@@ -165,7 +165,7 @@ impl App {
         // While detection runs over a drawn search area the area stays at
         // full strength inside a dashed outline and the rest is dimmed: what
         // is being analysed is the only thing lit.
-        let analysing = self.detection_area.filter(|_| self.watermark_task.is_some() && self.crop.is_none());
+        let analysing = self.detect.area.filter(|_| self.detect.watermark_task.is_some() && self.crop.is_none());
         if let Some(c) = analysing {
             if let Some(style) = self.mask_style() { items.push(Item::Mask { r, id: mask.id, revision: mask.revision,
                 width: mask.width, height: mask.height, pixels: mask.pixels.clone(), style }); }
@@ -173,7 +173,7 @@ impl App {
         } else if let Some(c) = self.active_marquee() {
             self.build_crop_layer(items, c);
             self.draw_aspect_buttons(items);
-        } else if let Some(Detection::Proposal(DetectionReview { preview, .. })) = &self.detection_result {
+        } else if let Some(Detection::Proposal(DetectionReview { preview, .. })) = &self.detect.result {
             items.push(Item::Mask { r, id: preview.id, revision: preview.revision,
                 width: preview.width, height: preview.height, pixels: preview.pixels.clone(), style: 3. });
         } else {
@@ -199,7 +199,7 @@ impl App {
     pub fn mask_menu(&self) -> Option<crate::open::MaskMenu> {
         (self.ready() && self.mask_mode && self.crop.is_none()
             && self.masks.get(self.active).is_some_and(|m| m.is_some()))
-            .then(|| crate::open::MaskMenu { autodetect: self.detection_panel, enabled: self.mask_page.leave_prompt.is_none() })
+            .then(|| crate::open::MaskMenu { autodetect: self.detect.panel, enabled: self.mask_page.leave_prompt.is_none() })
     }
 
     /// Mask > Import: the PNG replaces the mask being painted, as one undo
@@ -234,10 +234,10 @@ impl App {
     /// Leaving mask mode drops the marquee and the frames it was holding
     /// for export — a full RGBA copy per video.
     pub(super) fn leave_mask_mode(&mut self) {
-        self.detection_range=None;self.detection_drag=None;
-        self.detection_panel=false;self.detection_samples_drag=false;self.detection_sensitivity_drag=false;
-        self.detection_area=None;self.detection_area_visible=false;
-        self.watermark_task = None;
+        self.detect.range=None;self.detect.drag=None;
+        self.detect.panel=false;self.detect.samples_drag=false;self.detect.sensitivity_drag=false;
+        self.detect.area=None;self.detect.area_visible=false;
+        self.detect.watermark_task = None;
         self.clear_mask_history();
         self.mouse_up();
         self.crop = None;
@@ -372,7 +372,7 @@ impl App {
     /// (and no status) when the result equals what is there.
     fn set_mask_pixels(&mut self, status: &str, f: impl FnOnce(&[u8]) -> std::sync::Arc<Vec<u8>>) {
         self.commit_stroke();
-        self.watermark_task = None;
+        self.detect.watermark_task = None;
         let Some(mask) = self.masks.get_mut(self.active).and_then(|m| m.as_mut()) else { return; };
         let previous = mask.pixels.clone();
         let next = f(&previous);

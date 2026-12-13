@@ -403,7 +403,7 @@ impl App {
             }
         } else {
             if self.vp.0-l.rail>740. {x += 118.0;}
-            let detecting=self.watermark_task.is_some();
+            let detecting=self.detect.watermark_task.is_some();
             for (label, w, action) in [
                 (if detecting {"Autodetect…"}else{"Autodetect"}, 110.0, Action::Autodetect),
                 ("Undo", 48.0, Action::UndoMask),
@@ -416,7 +416,7 @@ impl App {
                 out.push(Control::new(
                     bar.control(x,w),
                     label,
-                    matches!(action,Action::Autodetect) && self.detection_panel,
+                    matches!(action,Action::Autodetect) && self.detect.panel,
                     action,
                 ));
                 x += w + ButtonBar::GROUP_GAP;
