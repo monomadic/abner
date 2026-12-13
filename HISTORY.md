@@ -1,5 +1,23 @@
 # abner — history
 
+## 2026-12-13 — Mask editor panel: Automatic | Manual
+
+Asked for: a clearer mask selection panel, from Rob's Abner v2 mockups
+(876:7536 Manual, 876:7770 Automatic, 874:7451, 888:8421).
+
+- **One switch.** The column opens with Automatic | Manual in place of the
+  Autodetect toggle's "‹ Brush" back button; D and the bar's Autodetect still flip it.
+- **Manual.** Brush Size with a value box and a blue slider, 16/32/64/128, View, and
+  Mask: Invert, Clear, Export…, Import… (the Mask menu's panels). Coverage is one line
+  under them; shortcuts sit in a bordered box.
+- **Automatic.** Constrain Search Area is a switch, the range is two radios (entire
+  clip, around the playhead) with the handles' times under them, Frames is a stepped
+  slider with its stops named, and a full-width Detect (Stop, Run again) runs it.
+- **Keyframe scrubbing.** In the editor a scrub seeks to the nearest keyframe unless
+  the frame is cached; the clock adopts it, so Done renders the frame on screen.
+- **Not taken from the mocks.** The canvas's "Editing mask" label and blue frame, and a
+  Feather slider (the review bar's Edge ± is the same idea).
+
 ## 2026-12-13 — Outputs record their pipeline; restore it on the original
 
 Asked for: every file Abner writes should say how it was made and from what, so
