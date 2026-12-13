@@ -30,6 +30,8 @@ pub enum MenuAction {
     RestorePipeline,
     /// File > Save Pipeline…: the current pipeline as a `.abner-pipeline`.
     SavePipeline,
+    /// File > Save Package…: pipeline, original and masks as a `.abner-package`.
+    SavePackage,
     /// Frame > Copy Frame as PNG (⇧⌘C): the focused clip's frame on screen.
     CopyFrame,
     /// Edit > Copy Path: the focused clip’s absolute pathname.
@@ -66,6 +68,7 @@ impl MenuAction {
             14 => Self::SaveInPlace,
             15 => Self::RestorePipeline,
             16 => Self::SavePipeline,
+            17 => Self::SavePackage,
             _ => return None,
         })
     }

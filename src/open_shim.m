@@ -56,7 +56,7 @@ void ab_register_document(void *raw_view, uint64_t owner) {
 enum { AB_MENU_OPEN = 1, AB_MENU_REVEAL = 2, AB_MENU_EXPORT = 3, AB_MENU_CLOSE = 4, AB_MENU_COPY_FRAME = 5, AB_MENU_COPY_PATHNAME = 6,
        AB_MENU_MASK_IMPORT = 7, AB_MENU_MASK_EXPORT = 8, AB_MENU_MASK_CLEAR = 9, AB_MENU_MASK_AUTODETECT = 10,
        AB_MENU_COPY_FILE = 11, AB_MENU_UNDO = 12, AB_MENU_REDO = 13, AB_MENU_SAVE_IN_PLACE = 14,
-       AB_MENU_RESTORE_PIPELINE = 15, AB_MENU_SAVE_PIPELINE = 16 };
+       AB_MENU_RESTORE_PIPELINE = 15, AB_MENU_SAVE_PIPELINE = 16, AB_MENU_SAVE_PACKAGE = 17 };
 
 static NSMenuItem *ab_item(NSMenu *menu, NSString *title, SEL action, NSString *key,
                            NSEventModifierFlags mods, NSInteger tag, id target) {
@@ -102,6 +102,7 @@ void ab_sync_menus(int mode, bool has_clips, bool can_export, bool can_save_in_p
         // Shown only while the focused clip carries a pipeline Abner can read.
         ab_item(file, @"Restore Original Pipeline…", @selector(menuAction:), @"", 0, AB_MENU_RESTORE_PIPELINE, target);
         ab_item(file, @"Save Pipeline…", @selector(menuAction:), @"", 0, AB_MENU_SAVE_PIPELINE, target);
+        ab_item(file, @"Save Package…", @selector(menuAction:), @"", 0, AB_MENU_SAVE_PACKAGE, target);
         [file addItem:[NSMenuItem separatorItem]];
         ab_item(file, @"Close", @selector(menuAction:), @"w", cmd, AB_MENU_CLOSE, target);
 

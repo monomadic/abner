@@ -140,6 +140,8 @@ pub enum Cmd {
     /// File > Save Pipeline…: ask where (this path is the suggestion), then
     /// `App::save_pipeline_to`.
     SavePipeline(std::path::PathBuf),
+    /// File > Save Package…: ask where, then `App::save_package_to`.
+    SavePackage(std::path::PathBuf),
 }
 
 /// The pointer shape the crop marquee wants under the cursor; main.rs maps it
@@ -1251,6 +1253,7 @@ impl App {
             },
             M::RestorePipeline => if self.can_restore_pipeline() { self.restore_pipeline_menu(); },
             M::SavePipeline => if self.ready() { self.save_pipeline_menu(); },
+            M::SavePackage => if self.ready() { self.save_package_menu(); },
             M::Reveal => if self.ready() {
                 self.cmds.push(Cmd::Reveal(self.videos[self.active].info.path.clone()));
             },

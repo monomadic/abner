@@ -45,6 +45,29 @@ One JSON document (`format: "abner-pipeline"`, `version: 1`):
   timeline's `<clip>.abner.json` sidecar remains the editable state of a clip
   being worked on. Restoring a pipeline writes into that same timeline model.
 
+## Packages
+
+A `.abner-package` holds everything a render needs in one file: the pipeline,
+the original and the masks. File > **Save Package…** writes one from the
+current state, and `abner pipeline package FILE` writes one from a recorded
+pipeline. It is a stored (uncompressed) zip, so any unzip tool opens it, and
+storing costs nothing because video does not compress further:
+
+```text
+pipeline.abner-pipeline     the document, flattened onto its original;
+                            source.path names the member below
+media/<original name>       the original, byte for byte
+masks/<stage>/<input>.png   each mask as an 8-bit grey PNG
+```
+
+The mask PNGs are there to look at and edit. On open, a PNG replaces the mask in
+the document, so a mask can be fixed in an image editor without opening Abner.
+Opening a package from Finder, a drop or the command line unpacks the original
+into `~/Library/Caches/abner/packages/<quick hash>/`, or does nothing if a
+matching copy is already there. It checks the copy against the recorded hash,
+then restores the pipeline onto it. `abner pipeline unpack PKG [DIR]` does the
+unpacking alone.
+
 ## Restoring
 
 File > **Restore Original Pipeline…** appears only while the focused clip
@@ -101,6 +124,8 @@ abner pipeline show final.mkv --flat     # folded onto the first original
 abner pipeline save final.mkv            # → final.mkv.abner-pipeline
 abner pipeline find final.abner-pipeline /Volumes/archive --verify
 abner pipeline check final.mkv           # what would differ running it here
+abner pipeline package final.mkv         # → final.mkv.abner-package
+abner pipeline unpack job.abner-package  # unpack the original, print its path
 abner --restore-pipeline final.mkv       # open the app and restore (captures)
 ```
 
