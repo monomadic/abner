@@ -25,8 +25,9 @@ from one to the other, keeping its number.
   hidden title, and `FullSizeContentView` so the wgpu surface runs UNDER the strip —
   a transparent bar alone shows the default system grey, not the app's clear, so the
   only way to match exactly is to let the same GPU clear paint it. The traffic lights
-  stay, floating over the content; the header's sidebar toggle starts at x=78 to
-  clear them and the mode selector 54px after it (x=14 in borderless fullscreen).
+  stay, floating over the content; the header (sidebar key at x=101, 20 in borderless
+  fullscreen) is laid out by the figleaf export of Figma 77:778 (`app/header_bar.rs`,
+  regenerate, never edit; FIGMA.md, "Header bar").
   The title is still SET, just hidden, so anything reading it sees the clip names.
   The Dock icon for the BARE binary is `include_bytes!`'d from `assets/app-icon.png`
   (the icon SLOT — `packaging/build-app.sh` renders the bundle's `.icns` from the same
@@ -289,7 +290,7 @@ from one to the other, keeping its number.
   `RAIL_MIN_W` and the mini strip, the rail folds into the mini strip (`show_sources`
   off; back out in the same drag reopens it; released shut, the drag's starting width is
   restored for the next open), and a click on the mini strip's FOCUSED keycap reopens it. The shared header keeps the left sidebar toggle at
-  x=78 (14 in fullscreen), with the tabs immediately after it. Sources and Timeline
+  x=101 (20 in fullscreen), with the tabs placed by Figma 77:778's flexible spaces. Sources and Timeline
   share source cards, a count badge, the focused inspector, and the collapsed 44px
   keycap strip. Process and Export use the same slide timing and default width. Their compact strip reopens the panel.
   The visibility choice follows the user across tabs. In Timeline a click on a card
