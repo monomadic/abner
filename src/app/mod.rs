@@ -249,10 +249,8 @@ pub struct App {
     cursor_inside: bool,
     watermark_task: Option<crate::watermark::Task>,
     // One explicit undo restores the draft before the most recent detection.
-    /// The ProRes crop export (`E`), a Filmcraft render on a worker. Separate
-    /// from `mask_page.save` because it runs for as long as the clip takes to
-    /// encode, and a PNG save shouldn't queue behind it.
-    crop_export: Option<Job<Result<String, String>>>,
+    /// The crop editor's own state (`crop_page.rs`).
+    crop_page: CropState,
     /// Frame > Copy Frame as PNG: the encode runs on a worker; the runner
     /// takes the bytes (`take_frame_png`) and puts them on the pasteboard,
     /// which only it can reach.
@@ -266,16 +264,8 @@ pub struct App {
     /// it is up the pointer moves/resizes it instead of painting, and `S`
     /// exports what it holds instead of the whole frame.
     crop: Option<Crop>,
-    /// What the pointer grabbed, and where inside it (image px), so the
-    /// marquee doesn't jump to the cursor on the first move.
-    crop_drag: Option<(CropGrab, (f32, f32))>,
-    /// When and where the last marquee press landed, for double-click.
-    last_click: Option<(std::time::Instant, (f32, f32))>,
     /// The same for a press on the player, where a double-click is fullscreen.
     canvas_click: Option<(std::time::Instant, (f32, f32))>,
-    /// Index into `ASPECTS` (`A` cycles): the marquee's locked ratio, 0 for
-    /// free. A tool setting, so it outlives hiding the marquee.
-    aspect: usize,
     /// Cut mode (`T`): the timeline edit of ONE clip. The model outlives
     /// leaving the mode, so a detour through Input doesn't lose the edit;
     /// it is dropped when the clip list changes.
@@ -519,15 +509,12 @@ impl App {
             pending_processor_mask: false, pending_mask_ask: false, pending_autodetect: 0, detection_result: None,
             cursor_inside: false,
             watermark_task: None,
-            crop_export: None,
+            crop_page: CropState::new(),
             frame_copy: None,
             wake: std::sync::Arc::new(|| {}),
             notice: None,
             crop: None,
-            crop_drag: None,
-            last_click: None,
             canvas_click: None,
-            aspect: 0,
             cut: None,
             cut_video: 0,
             key_index: None,
@@ -748,7 +735,7 @@ impl App {
     fn full_crop(&self) -> Crop {
         let mask = self.masks[self.active].as_ref().unwrap();
         let full = Crop::full(mask.width, mask.height);
-        match ASPECTS[self.aspect].1 {
+        match ASPECTS[self.crop_page.aspect].1 {
             Some(r) => full.with_aspect(r, mask.width, mask.height),
             None => full,
         }
@@ -2290,7 +2277,7 @@ impl App {
         let viewport = self.page_viewport();
         if self.fullscreen_rail_available() {
             let captured = self.processors.card_pressed() || self.processors.inspector_interacting() || self.processors.modal_open() || self.dropdown_open();
-            let canvas_drag = self.drag.is_some() || self.mask_page.painting || self.crop_drag.is_some();
+            let canvas_drag = self.drag.is_some() || self.mask_page.painting || self.crop_page.drag.is_some();
             if x <= FULLSCREEN_RAIL_EDGE && !captured && !canvas_drag {
                 self.fullscreen_rail_open = true;
             }
@@ -2344,7 +2331,7 @@ impl App {
             return;
         }
         if self.export_page.open { self.cursor=(x,y);self.cursor_inside=true;self.export_page.drag_text(x);return; }
-        if self.show_ui && !(self.mask_mode && (self.mask_page.painting || self.crop_drag.is_some() || contains(self.canvas(), x, y))) && self.processors.pointer(x, y, self.page_viewport()) {
+        if self.show_ui && !(self.mask_mode && (self.mask_page.painting || self.crop_page.drag.is_some() || contains(self.canvas(), x, y))) && self.processors.pointer(x, y, self.page_viewport()) {
             self.cursor = (x, y);
             self.apply_processor_transport();
             return;
@@ -2373,7 +2360,7 @@ impl App {
         }
         if self.mask_mode {
             self.cursor = (x, y);
-            if self.crop_drag.is_some() {
+            if self.crop_page.drag.is_some() {
                 self.crop_drag_to(x, y);
             } else if self.mask_page.painting {
                 self.paint_at_cursor();
@@ -2596,14 +2583,14 @@ impl App {
             if self.active_marquee().is_some() {
                 // Double-click inside the marquee: back out to the whole frame.
                 let now = std::time::Instant::now();
-                let double = self.last_click.is_some_and(|(t, (lx, ly))| {
+                let double = self.crop_page.last_click.is_some_and(|(t, (lx, ly))| {
                     now - t < DOUBLE_CLICK && (x - lx).abs() < 4.0 && (y - ly).abs() < 4.0
                 });
-                self.last_click = Some((now, (x, y)));
+                self.crop_page.last_click = Some((now, (x, y)));
                 if double && matches!(self.crop_hit(x, y), Some(CropGrab::Move)) {
                     self.set_marquee(self.full_crop());
-                    self.crop_drag = None;
-                    self.last_click = None;
+                    self.crop_page.drag = None;
+                    self.crop_page.last_click = None;
                     self.mask_page.status.clear();
                     return;
                 }
@@ -2688,7 +2675,7 @@ impl App {
         self.mask_page.stroke_last = None;
         self.drag = None;
         self.scrubbing = false;
-        self.crop_drag = None;
+        self.crop_page.drag = None;
         // The lanes held open what the edge drag removed; close it up now,
         // tweened, so the clips are seen moving to where they end up.
         if matches!(self.cut_drag.take(), Some(CutDrag::Edge(_))) && let Some(cut) = &mut self.cut {
@@ -2958,7 +2945,7 @@ impl App {
         if !self.cut_boot.is_empty() { self.boot_cut(); }
         for (slot, what, done) in [
             (&mut self.mask_page.save, "Save", "Saved"),
-            (&mut self.crop_export, "Export", "Exported"),
+            (&mut self.crop_page.export, "Export", "Exported"),
         ] {
             match job::take(slot) {
                 Some(Some(result)) => {
@@ -3683,13 +3670,13 @@ impl App {
                     self.merge_detection(pixels, review.added, review.samples);
                     self.detection_panel = false;
                     self.detection_area_visible = false;
-                    self.crop_drag = None;
+                    self.crop_page.drag = None;
                 }
                 return;
             }
             Action::DetectWhere(area)=>{
                 self.watermark_task=None;self.mask_page.status.clear();
-                if !area {self.detection_area=None;self.detection_area_visible=false;self.crop_drag=None;}
+                if !area {self.detection_area=None;self.detection_area_visible=false;self.crop_page.drag=None;}
                 else if !self.detection_area_visible {self.toggle_detection_area();}
                 return}
             Action::DetectRange(which)=>{
@@ -4002,7 +3989,7 @@ impl App {
             }
             let disabled = self.control_dead(&control.action)
                 || matches!(control.action, Action::Save) && self.mask_page.save.is_some()
-                || matches!(control.action, Action::Export) && self.crop_export.is_some();
+                || matches!(control.action, Action::Export) && self.crop_page.export.is_some();
             if sources {
                 let r = control.r;
                 if contains(l.canvas, r.x, r.y) { continue; } // Painted with the picture.
@@ -5007,7 +4994,7 @@ fn fmt_size(b: u64) -> String {
 mod mask_page;
 use mask_page::{Leave, MaskState};
 mod crop_page;
-use crop_page::CropGrab;
+use crop_page::{CropGrab, CropState};
 mod detect;
 use detect::{Detection, DetectionReview};
 mod launch;

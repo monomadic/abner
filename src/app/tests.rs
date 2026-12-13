@@ -2262,7 +2262,7 @@
         app.start_crop(None);
         // 320x180 → 1:1 lands on the largest centred square.
         for _ in 0..4 { app.key(Key::Char('a')); }
-        assert_eq!(ASPECTS[app.aspect].0, "ratio 1:1");
+        assert_eq!(ASPECTS[app.crop_page.aspect].0, "ratio 1:1");
         assert_eq!(app.crop, Some(Crop { x: 70.0, y: 0.0, w: 180.0, h: 180.0 }));
         // Drag the SE handle (screen 4·250, 40 + 4·180) in: stays square.
         pointer_down(&mut app, 250.0, 180.0);
@@ -2272,15 +2272,15 @@
         assert!((c.w - c.h).abs() < 1e-3 && c.w < 180.0, "{c:?}");
         // Every preset snaps to its largest fit — no ratchet from the drag.
         for _ in 0..4 { app.key(Key::Char('a')); }
-        assert_eq!(ASPECTS[app.aspect].0, "ratio 2.39:1");
+        assert_eq!(ASPECTS[app.crop_page.aspect].0, "ratio 2.39:1");
         let wide = app.crop.unwrap();
         assert!((wide.w - 320.0).abs() < 1e-3 && (wide.w / wide.h - 2.39).abs() < 1e-3, "{wide:?}");
         // On to free: the rect stays, the lock goes; Shift-A walks back.
         app.key(Key::Char('a'));
-        assert_eq!(app.aspect, 0);
+        assert_eq!(app.crop_page.aspect, 0);
         assert_eq!(app.crop, Some(wide));
         app.key(Key::Char('A'));
-        assert_eq!(ASPECTS[app.aspect].0, "ratio 2.39:1");
+        assert_eq!(ASPECTS[app.crop_page.aspect].0, "ratio 2.39:1");
     }
 
     /// The canvas's ratio buttons: one per preset on the canvas's bottom
@@ -2305,10 +2305,10 @@
         };
         press(&mut app, "2:3");
         assert_eq!(app.crop, Some(Crop { x: 100.0, y: 0.0, w: 120.0, h: 180.0 }));
-        assert!(app.crop_drag.is_none(), "a button press never grabs the marquee");
+        assert!(app.crop_page.drag.is_none(), "a button press never grabs the marquee");
         assert!(app.aspect_buttons().iter().any(|b| b.label == "2:3" && b.selected));
         press(&mut app, "Custom");
-        assert_eq!(app.aspect, 0);
+        assert_eq!(app.crop_page.aspect, 0);
         assert_eq!(app.crop, Some(Crop { x: 100.0, y: 0.0, w: 120.0, h: 180.0 }));
         app.key(Key::Char('c'));
         assert!(app.aspect_buttons().is_empty());
@@ -2327,8 +2327,8 @@
         app.start_crop(Some([10.0, 20.0, 101.0, 61.0]));
         assert!(app.crop.is_some());
         app.key(Key::Char('e'));
-        assert!(app.crop_export.is_some());
-        assert!(tick_until(&mut app, Duration::from_secs(30), |a| a.crop_export.is_none()));
+        assert!(app.crop_page.export.is_some());
+        assert!(tick_until(&mut app, Duration::from_secs(30), |a| a.crop_page.export.is_none()));
         assert!(app.mask_page.status.starts_with("Exported"), "{}", app.mask_page.status);
         let out = mask::crop_video_path(&source);
         assert_eq!(out, dir.join("clip.crop.mov"));

@@ -51,7 +51,7 @@ impl App {
             self.detection_area=Some(c);
         }
         self.detection_area_visible= !self.detection_area_visible;
-        self.mask_page.painting=false;self.mask_page.stroke_last=None;self.crop_drag=None;
+        self.mask_page.painting=false;self.mask_page.stroke_last=None;self.crop_page.drag=None;
     }
 
     pub(super) fn detection_search_region(&self) -> Option<[usize;4]> {
@@ -98,7 +98,7 @@ impl App {
 
     pub(super) fn toggle_detection_panel(&mut self) {
         self.detection_panel= !self.detection_panel;self.detection_result=None;self.detection_sensitivity_drag=false;
-        if !self.detection_panel {self.detection_area_visible=false;self.crop_drag=None;}
+        if !self.detection_panel {self.detection_area_visible=false;self.crop_page.drag=None;}
     }
 
     pub(super) fn detection_press(&mut self,x:f32,y:f32)->bool {

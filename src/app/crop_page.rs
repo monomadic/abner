@@ -1,5 +1,35 @@
 use super::*;
 
+/// The crop editor's state (R22): the marquee drag, the double-click
+/// timer, the aspect preset and the ProRes crop export. `crop` stays on
+/// `App`: the other pages and drawing read it.
+pub(super) struct CropState {
+    /// The ProRes crop export (`E`), a Filmcraft render on a worker. Separate
+    /// from `mask_page.save` because it runs for as long as the clip takes to
+    /// encode, and a PNG save shouldn't queue behind it.
+    pub(super) export: Option<Job<Result<String, String>>>,
+    /// What the pointer grabbed, and where inside it (image px), so the
+    /// marquee doesn't jump to the cursor on the first move.
+    pub(super) drag: Option<(CropGrab, (f32, f32))>,
+    /// When and where the last marquee press landed, for double-click.
+    pub(super) last_click: Option<(std::time::Instant, (f32, f32))>,
+    /// Index into `ASPECTS` (`A` cycles): the marquee's locked ratio, 0 for
+    /// free. A tool setting, so it outlives hiding the marquee.
+    pub(super) aspect: usize,
+}
+
+impl CropState {
+    /// The values `App::new` gave these fields.
+    pub(super) fn new() -> Self {
+        Self {
+            export: None,
+            drag: None,
+            last_click: None,
+            aspect: 0,
+        }
+    }
+}
+
 /// What a press on the crop marquee took hold of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CropGrab {
@@ -15,7 +45,7 @@ impl App {
     /// Show the marquee at the full frame, or hide it again. Hiding drops
     /// the rect: `S` goes back to exporting the whole mask.
     pub(super) fn toggle_crop(&mut self) {
-        self.crop_drag = None;
+        self.crop_page.drag = None;
         self.mask_page.painting = false;
         self.mask_page.stroke_last = None;
         self.mask_page.status.clear();
@@ -48,18 +78,18 @@ impl App {
     /// rect where it is, just unlocked).
     pub(super) fn cycle_aspect(&mut self, step: isize) {
         let n = ASPECTS.len() as isize;
-        self.set_aspect((self.aspect as isize + step).rem_euclid(n) as usize);
+        self.set_aspect((self.crop_page.aspect as isize + step).rem_euclid(n) as usize);
     }
 
     /// Lock the marquee to preset `index` and snap it to that ratio's
     /// largest fit about its centre: `A`, and the canvas's ratio buttons.
     pub(super) fn set_aspect(&mut self, index: usize) {
-        self.aspect = index;
+        self.crop_page.aspect = index;
         let mask = self.masks[self.active].as_ref().unwrap();
-        if let (Some(c), Some(r)) = (self.crop, ASPECTS[self.aspect].1) {
+        if let (Some(c), Some(r)) = (self.crop, ASPECTS[self.crop_page.aspect].1) {
             self.crop = Some(c.with_aspect(r, mask.width, mask.height));
         }
-        self.crop_drag = None;
+        self.crop_page.drag = None;
         self.mask_page.status.clear();
     }
 
@@ -81,7 +111,7 @@ impl App {
         widths.iter().enumerate().map(|(i, &w)| {
             let r = RectPx { x, y, w, h: ASPECT_BUTTON_H };
             x += w + ASPECT_GAP;
-            Button::new(r, aspect_label(ASPECTS[i].0), i == self.aspect, i)
+            Button::new(r, aspect_label(ASPECTS[i].0), i == self.crop_page.aspect, i)
         }).collect()
     }
 
@@ -140,7 +170,7 @@ impl App {
             CropGrab::Corner(corner) => corner.of(c),
             CropGrab::Edge(edge) => edge.of(c),
         };
-        self.crop_drag = Some((hit, (point.0 - hx, point.1 - hy)));
+        self.crop_page.drag = Some((hit, (point.0 - hx, point.1 - hy)));
     }
 
     pub fn crop_cursor(&self) -> Option<CropCursor> {
@@ -182,7 +212,7 @@ impl App {
         if !self.mask_mode || self.active_marquee().is_none() || !self.cursor_inside || !self.ready() {
             return None;
         }
-        let grab = match self.crop_drag {
+        let grab = match self.crop_page.drag {
             Some((grab, _)) => Some(grab),
             None => {
                 let (x, y) = self.cursor;
@@ -193,7 +223,7 @@ impl App {
         };
         Some(match grab {
             None => CropCursor::Crosshair,
-            Some(CropGrab::Move) if self.crop_drag.is_some() => CropCursor::Grabbing,
+            Some(CropGrab::Move) if self.crop_page.drag.is_some() => CropCursor::Grabbing,
             Some(CropGrab::Move) => CropCursor::Grab,
             Some(CropGrab::Corner(Corner::Nw | Corner::Se)) => CropCursor::NwseResize,
             Some(CropGrab::Corner(Corner::Ne | Corner::Sw)) => CropCursor::NeswResize,
@@ -203,11 +233,11 @@ impl App {
     }
 
     pub(super) fn crop_drag_to(&mut self, x: f32, y: f32) {
-        let (Some(c), Some((grab, (ox, oy)))) = (self.active_marquee(), self.crop_drag) else { return };
+        let (Some(c), Some((grab, (ox, oy)))) = (self.active_marquee(), self.crop_page.drag) else { return };
         let mask = self.masks[self.active].as_ref().unwrap();
         let (w, h) = (mask.width, mask.height);
         let (px, py) = self.image_point(x, y);
-        let aspect=if self.crop.is_some(){ASPECTS[self.aspect].1}else{None};
+        let aspect=if self.crop.is_some(){ASPECTS[self.crop_page.aspect].1}else{None};
         let next = match grab {
             CropGrab::Move => c.moved_to(px - ox, py - oy, w, h),
             CropGrab::Corner(corner) => match aspect {
@@ -228,7 +258,7 @@ impl App {
     /// of `S`'s still: same rectangle, every frame.
     pub(super) fn export_crop(&mut self) {
         let Some(c) = self.crop else { return };
-        if self.crop_export.is_some() { return; }
+        if self.crop_page.export.is_some() { return; }
         let mask = self.masks[self.active].as_ref().unwrap();
         let rect = c.pixels(mask.width, mask.height);
         let (_, _, w, h) = mask::even_rect(rect);
@@ -240,7 +270,7 @@ impl App {
         };
         let warnings = self.movie_warnings.0.clone();
         self.mask_page.status = format!("Exporting {} ({w}×{h})…", name_of(&dest));
-        self.crop_export = Some(Job::spawn(&self.wake, move |_cancel| {
+        self.crop_page.export = Some(Job::spawn(&self.wake, move |_cancel| {
             job.run(&Default::default(), &warnings)
                 .map(|_| format!("{} ({w}×{h} ProRes Proxy)", name_of(&dest)))
                 .map_err(|e| e.to_string())
@@ -272,7 +302,7 @@ impl App {
                 format!("{}, {}", x + w, y + h)));
         }
         if r.w >= CROP_LABEL_MIN.0 && r.h >= CROP_LABEL_MIN.1 {
-            let (name, locked) = ASPECTS[self.aspect];
+            let (name, locked) = ASPECTS[self.crop_page.aspect];
             let ratio = ratio_label(w, h, locked.filter(|_|self.crop.is_some()).map(|_| name));
             items.push(chip(r.x + r.w / 2.0, r.y + r.h / 2.0, Align::Center, VAlign::Middle,
                 format!("{w}x{h} - {ratio}")));
