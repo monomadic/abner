@@ -145,10 +145,27 @@ one (Timeline clips, a Process stage) and never closes a clip.
 | `Esc` | leave fullscreen |
 | `?` | show the current page's shortcuts (any key or click closes them) |
 
-In compare modes (delta/split/checker/blend) the pair is the active video vs the next
-one; `Tab` rotates which pair you're looking at. Small colored number badges match
-the source list and the `1`–`9` shortcuts. With the controls hidden, `Tab` still
-flashes the number briefly so you know where you are.
+In compare modes (delta/split/checker/blend) A is the focused clip and B is the clip
+after it, unless you pin B with `⇧1`…`⇧9` (pin A, or the same B again, to let B follow A
+once more). A label over the picture names the pair, "A 1 · a.mp4  B 3 · c.mp4", and says
+"(next)" while B follows A. `Tab` moves A. Small colored number badges match the source
+list and the `1`–`9` shortcuts.
+
+The delta view has three styles; `H` cycles them (and switches to delta), and
+`compare.delta_style` sets the default:
+
+- **abs** — grey `|A−B| × gain` per channel.
+- **heat** — the largest channel difference × gain in the Turbo colour map, with a
+  scale in the picture's corner that names the difference that saturates it.
+- **signed** — luma A − B × gain: grey is equal, warm means A is brighter, cool means
+  B is brighter.
+
+The difference is taken in linear light, as before (TASKS 17 keeps the gamma-space
+question open). `-` / `=` change the gain.
+
+Errors and refused actions (a failed save, "Join needs adjacent clips") also show for
+a few seconds as a toast over the bottom of the picture, so they are not missed in the
+status line.
 
 ## Mask painting
 
@@ -201,12 +218,14 @@ mask mode.
 
 ## Cutting
 
-`T` (or the CUT tab, or `--cut`) opens the focused clip on a timeline: a ruler,
+`T` (or the Timeline tab, or `--cut`) opens the focused clip on a timeline: a ruler,
 chapters, the picture and sound as clips, subtitles and keyframes on one time axis.
+Removed material takes no width; a red marker on the ruler shows where each cut
+closed up. Hover it for what was removed, click it to put that material back as its
+own clip (one undo step).
 
 | Key | |
 |---|---|
-| `I` / `O` | set in / out at the playhead |
 | `X` | cut the selection (or restore it, when it is an existing cut) |
 | `S` | split at the playhead — or under the pointer, where the razor line shows |
 | `K` | snap to keyframes (default) or to frames |
@@ -216,7 +235,11 @@ chapters, the picture and sound as clips, subtitles and keyframes on one time ax
 | `⌘←`, `⌃A`, or `⌃B` / `⌘→` or `⌃E` | go to the start / last frame of the clip under the playhead |
 | `⌃W` | go to the start of the next clip, if there is one |
 | `⌘A` | pick every clip |
-| `⌘E` | export `<name>.cut.<ext>` beside the source |
+| `J` | join the picked clips into one |
+| `⌫` | delete the picked clips (or the clip under the playhead) |
+| `⌘R` | **Save Cut**: the kept clips as a new file beside the source |
+| `⌘S` | **Save**: the edit written as container metadata into a new `name.save.ext` |
+| `⌘E` | open Export |
 | `Esc` | clear the selection, then leave |
 
 With keyframe snap the in point moves back and the out point forward to keyframes,
@@ -250,6 +273,14 @@ get numbered filenames. An unchanged timeline produces an exact file copy.
 Cuts on keyframes copy compressed packets. Splits inside a GOP repair that GOP
 for supported 8-bit SDR H.264 footage. Use Export for crop edits.
 
+**Save** (⌘S, Timeline's footer and the Sources toolbar when a crop is set) writes an
+edit that needs no re-encode (a trim, a crop) as container metadata. It always writes a
+new numbered file, `name.save.ext`, under a partial name that is renamed when
+complete, opens it, and shows its path. To change the source itself, use
+**File › Save In Place…**: it has no shortcut, asks first, is offered only when the
+streams would be copied untouched, and replaces the original only once the new file
+is complete.
+
 The rail narrows below 900px and the inspector hides below 600px high; the minimum
 window is 720×480. These changes keep tools and source selection reachable without
 covering the image.
@@ -258,9 +289,7 @@ covering the image.
 
 - **Loupe** — a magnifier following the pointer showing A|B split at 4–8× inside the ring
 - **Flicker** — auto-alternate A/B every N frames (temporal delta your eyes compute)
-- **Vertical split** / horizontal wipe
-- **Heatmap delta** — false-color per-pixel error with a scale
-- **Signed delta** — grey = equal, warm = A brighter, cool = B brighter
+- **Horizontal wipe**, to pair with the vertical split
 
 ## Requirements
 

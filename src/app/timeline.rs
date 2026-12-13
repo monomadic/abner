@@ -437,6 +437,10 @@ impl App {
             CutAction::Encode(t) => cut.start_encode(Some(t), self.movie_warnings.0.clone()),
             CutAction::Snap(snap) => cut.snap = snap,
         }
+        // A refused edit also pops up where the eye is, not only in the footer.
+        if let Some(cut) = &self.cut && is_refusal(&cut.status) {
+            self.alert = Some((cut.status.clone(), Instant::now()));
+        }
     }
 
     pub(super) fn cut_lanes(&self) -> CutLanes {
@@ -498,7 +502,7 @@ impl App {
             CutAction::Snap(if keyframe { Snap::Frame } else { Snap::Keyframe }), "K");
         push(self.cut_footer_split(), "Split", false, CutAction::Split, "S");
         push(self.cut_footer_join(), "Join", false, CutAction::Join, "J");
-        push(self.cut_footer_save(), "Save Changes", false, CutAction::SaveProject, "⌘S");
+        push(self.cut_footer_save(), "Save", false, CutAction::SaveProject, "⌘S");
         push(self.cut_footer_delete(), "Delete", false, CutAction::DeletePicked, "");
         push(self.cut_footer_render(), "Repair GOPs", false, CutAction::EncodeAll, "");
         if bar.w >= 900.0 {
@@ -687,10 +691,32 @@ impl App {
         if let Some((idx, path)) = restore { self.restore_split_preview(idx, &path); }
     }
 
+    /// Where each removed range closed up: a marker on the ruler per cut, by
+    /// index into `Cut::cuts`. The lanes take no width for a cut, so these
+    /// are the only place it shows; a click restores it (`Cut::restore_cut`).
+    pub(super) fn cut_seams(&self) -> Vec<(usize, RectPx)> {
+        let Some(cut) = self.cut.as_ref() else { return Vec::new() };
+        let lanes = self.cut_lanes();
+        let (v, r) = (lanes.video, lanes.ruler);
+        cut.cuts().iter().enumerate().filter_map(|(i, c)| {
+            let x = v.x + ((cut.pos(c.0) - cut.t0) * cut.pps) as f32;
+            (x >= v.x - 1. && x <= v.x + v.w + 1.).then_some((i, RectPx { x: x - 6., y: r.y, w: 12., h: r.h + 4. }))
+        }).collect()
+    }
+
     /// A press below the header in cut mode. True = it was the scrub
     /// panel's or the inspector's, whatever it hit there.
     pub(super) fn cut_press(&mut self, x: f32, y: f32) -> bool {
         let l = self.workspace();
+        if let Some(i) = self.cut_seams().into_iter().find(|(_, r)| contains(*r, x, y)).map(|(i, _)| i) {
+            self.cut_picks.clear();
+            if let Some((a, _)) = self.cut.as_mut().and_then(|c| c.restore_cut(i)) {
+                self.playing = false;
+                self.seek_all(a, true);
+                self.adopt_seek = false;
+            }
+            return true;
+        }
         if contains(l.transport, x, y) {
             let zoom = self.cut_zoom_bar();
             if l.transport.w >= 900.0 && contains(RectPx { x: zoom.x - 4.0, y: zoom.y - 10.0, w: zoom.w + 8.0, h: zoom.h + 20.0 }, x, y) {
@@ -2214,6 +2240,23 @@ impl App {
         if cut.keys.is_empty() {
             ui_label(items, k.x + 2.0, k.y + k.h / 2.0, 10.0, faint,
                 if cut.scanning() { "scanning keyframes…" } else { "no keyframes found" }, Align::Left, k.w);
+        }
+
+        // ---- removed ranges: a marker where each closed up ----
+        for (i, r) in self.cut_seams() {
+            let x = r.x + r.w / 2.;
+            let hover = self.cursor_inside && contains(r, self.cursor.0, self.cursor.1);
+            let ink = hex_color(if hover { 0xffffff } else { CUT_OUT });
+            items.push(Item::TriangleDown { r: RectPx { x: x - 5., y: r.y + r.h - 7., w: 10., h: 6. }, color: ink, radius: 0.3 });
+            line(items, x - 0.5, v.y, v.h, 1., ink);
+            if hover {
+                let (a, b) = cut.cuts()[i];
+                let right = x > tl.x + tl.w - 200.;
+                items.push(Item::Text(TextItem { tooltip: true, align: if right { Align::Right } else { Align::Left }, valign: VAlign::Middle,
+                    bg: Some(TextBg { radius: 5., pad_x: 8., pad_y: 5., ..TextBg::new(hex_color(0x26282b)) }),
+                    ..TextItem::new(if right { x - 8. } else { x + 8. }, r.y + r.h + 14., 10.5, hex_color(CUT_INK),
+                        format!("{:.2} s removed ({} – {}) · click to restore", b - a, fmt_hms(a), fmt_hms(b))) }));
+            }
         }
 
         // ---- over the rows: in / out, the razor, then the playhead ----

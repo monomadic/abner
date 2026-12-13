@@ -2777,7 +2777,7 @@
             Item::Text(t) if t.y >= footer_y => Some(t.text.as_str()),
             Item::Label(t) if t.rect.y >= footer_y && !matches!(t.string.as_str(), "􀤂" | "􀆿") => Some(t.string.as_str()), _ => None,
         }).collect();
-        assert_eq!(footer_text[..6], ["Join", "J", "Save Changes", "⌘S", "Delete", "Repair GOPs"]);
+        assert_eq!(footer_text[..6], ["Join", "J", "Save", "⌘S", "Delete", "Repair GOPs"]);
         assert!(!footer_text.contains(&"Export"));
         assert!(footer_text.contains(&"Fullscreen"));
         app.mouse_down(join.x + join.w / 2.0, join.y + join.h / 2.0);
@@ -4501,6 +4501,22 @@
         let t = app.t;
         app.key(Key::Right);
         assert!(app.t > t && app.t - t < 1.5 / app.fps, "→ steps one frame: {t} → {}", app.t);
+    }
+
+    #[test]
+    fn b_follows_a_until_pinned_and_the_pin_survives_a_focus_change() {
+        let Some(clip) = test_clip() else { return };
+        let mut app = mk_app(&clip, 3);
+        app.key(Key::Char('1'));
+        assert_eq!(app.b_index(), 1, "B is the clip after A by default");
+        app.key(Key::SetB('3'));
+        assert_eq!(app.b_index(), 2);
+        app.key(Key::Char('2'));
+        assert_eq!(app.b_index(), 2, "the pin holds while A moves");
+        app.key(Key::SetB('3'));
+        assert_eq!(app.b_index(), 2, "unpinned: B follows A again (2 → 3)");
+        app.key(Key::Char('3'));
+        assert_eq!(app.b_index(), 0, "and wraps");
     }
 
     #[test]

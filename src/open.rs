@@ -22,6 +22,9 @@ pub enum MenuAction {
     Export,
     /// File > Close (⌘W): the focused clip; an empty window closes.
     Close,
+    /// File > Save In Place…: write a metadata-only edit into the source
+    /// itself, after a confirmation. No shortcut, so it is only ever chosen.
+    SaveInPlace,
     /// Frame > Copy Frame as PNG (⇧⌘C): the focused clip's frame on screen.
     CopyFrame,
     /// Edit > Copy Path: the focused clip’s absolute pathname.
@@ -55,6 +58,7 @@ impl MenuAction {
             11 => Self::CopyFile,
             12 => Self::Undo,
             13 => Self::Redo,
+            14 => Self::SaveInPlace,
             _ => return None,
         })
     }
@@ -79,7 +83,7 @@ mod imp {
 
     unsafe extern "C" {
         fn ab_choose_files(owner: u64);
-        fn ab_sync_menus(mode: i32, has_clips: bool, can_export: bool, can_undo: bool, can_redo: bool, mask: i32, view_cb: extern "C" fn(u64, i32), menu_cb: extern "C" fn(u64, i32));
+        fn ab_sync_menus(mode: i32, has_clips: bool, can_export: bool, can_save_in_place: bool, can_undo: bool, can_redo: bool, mask: i32, view_cb: extern "C" fn(u64, i32), menu_cb: extern "C" fn(u64, i32));
         fn ab_copy_file(path: *const c_char);
         fn ab_copy_text(text: *const c_char);
         fn ab_copy_png(bytes: *const u8, len: usize);
@@ -98,9 +102,9 @@ mod imp {
     /// Main-thread only. Derive checkmarks and enabled items from App,
     /// never from menu clicks.
     /// `mask` is `App::mask_menu`: `None` hides the Mask menu.
-    pub fn sync_menus(mode: usize, has_clips: bool, can_export: bool, history: super::EditHistory, mask: Option<super::MaskMenu>) {
+    pub fn sync_menus(mode: usize, has_clips: bool, can_export: bool, can_save_in_place: bool, history: super::EditHistory, mask: Option<super::MaskMenu>) {
         let mask = mask.map_or(-1, |m| i32::from(m.autodetect) | i32::from(m.enabled) << 1);
-        unsafe { ab_sync_menus(mode as i32, has_clips, can_export, history.undo, history.redo, mask, on_view, on_menu); }
+        unsafe { ab_sync_menus(mode as i32, has_clips, can_export, can_save_in_place, history.undo, history.redo, mask, on_view, on_menu); }
     }
 
     /// Encoded PNG bytes onto the general pasteboard. Main thread.
@@ -177,7 +181,7 @@ mod imp {
 
     pub fn paste_text()->Option<String>{None}
     pub fn choose_files(_: u64) {}
-    pub fn sync_menus(_mode: usize, _has_clips: bool, _can_export: bool, _history: super::EditHistory, _mask: Option<super::MaskMenu>) {}
+    pub fn sync_menus(_mode: usize, _has_clips: bool, _can_export: bool, _can_save_in_place: bool, _history: super::EditHistory, _mask: Option<super::MaskMenu>) {}
     pub fn copy_png(_bytes: &[u8]) {}
     pub fn copy_file(_path: &std::path::Path) {}
     pub fn copy_pathname(_path: &std::path::Path) {}
@@ -290,6 +294,19 @@ pub(crate) fn export_directory(current: Option<&std::path::Path>) -> Option<std:
 
 
 pub(crate) enum RecoveryChoice { Restart, ChooseOutput, Later, Discard }
+
+/// Ask before Save In Place overwrites `path`. False when declined (or not
+/// on macOS, where there is no alert to ask with).
+pub(crate) fn confirm_save_in_place(path: &std::path::Path) -> bool {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        unsafe extern "C" { fn ab_confirm_save_in_place(name: *const std::ffi::c_char) -> bool; }
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if let Ok(name) = std::ffi::CString::new(name) { return ab_confirm_save_in_place(name.as_ptr()); }
+    }
+    let _ = path;
+    false
+}
 
 pub(crate) fn recover_encode(source: &std::path::Path, dest: &std::path::Path, resume: bool) -> RecoveryChoice {
     #[cfg(target_os = "macos")]

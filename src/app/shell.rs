@@ -364,7 +364,7 @@ impl App {
             for (label, width, compact_width, action) in [
                 ("Mask", 92., 42., Action::LaunchEditor(false)),
                 ("Crop", 92., 42., Action::LaunchEditor(true)),
-                ("Save Changes", 104., 88., Action::SaveChanges),
+                ("Save", 104., 88., Action::SaveChanges),
                 ("Pipeline", 120., 58., Action::OpenPipeline),
             ] {
                 let w = if compact { compact_width } else { width };

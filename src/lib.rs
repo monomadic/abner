@@ -619,7 +619,7 @@ impl Runner {
             if self.app.videos.is_empty() { self.files_dropped(vec![recipe.source.clone()], false); }
             if !self.app.videos.is_empty() { self.app.select_workspace_mode(app::WorkspacePage::Export); }
             if let Err(e) = self.app.recover_encode(info, recipe, &record) {
-                self.app.notify(format!("Could not restart encode: {e:#}"));
+                self.app.alert(format!("Could not restart encode: {e:#}"));
             }
         }
         Ok(())
@@ -667,6 +667,9 @@ impl Runner {
             match cmd {
                 Cmd::OpenFiles => open::choose_files(self.owner),
                 // The panels are AppKit's and modal, so they run here.
+                Cmd::ConfirmSaveInPlace(path) => {
+                    if open::confirm_save_in_place(&path) { self.app.save_in_place_confirmed(); }
+                }
                 Cmd::ImportMask(directory) => {
                     if let Some(path) = open::choose_mask_png(directory.as_deref()) { self.app.import_mask(&path); }
                 }
@@ -700,9 +703,10 @@ impl Runner {
                     let count = self.app.videos.len();
                     self.files_dropped(vec![path.clone()], false);
                     if self.app.videos.len() == count {
-                        self.app.notify(format!("Saved {}, but could not open it as a source", path.display()));
+                        self.app.alert(format!("Saved {}, but could not open it as a source", path.display()));
                     } else {
                         self.app.select_workspace_mode(app::WorkspacePage::Sources);
+                        self.app.notify(format!("Saved {}", path.display()));
                     }
                     self.animating = true;
                     if let Some(w) = &self.window { w.request_redraw(); }
@@ -725,7 +729,7 @@ impl Runner {
                             self.app.refresh_source_after_metadata_write(slot, video, timeline, start);
                             self.sync_videos();
                         }
-                        Err(error) => self.app.notify(format!("Metadata was written, but the source could not be reopened: {error}")),
+                        Err(error) => self.app.alert(format!("Metadata was written, but the source could not be reopened: {error}")),
                     }
                     self.animating = true;
                     if let Some(w) = &self.window { w.request_redraw(); }
@@ -1059,6 +1063,16 @@ impl Runner {
                     if let Some(w) = &self.window { w.request_redraw(); }
                     return;
                 }
+                // ⇧ + digit pins B for the compare views. Shift turns the digit
+                // into a symbol that depends on the layout, so read the bare key.
+                if self.mods == ModifiersState::SHIFT && !self.app.editing_text()
+                    && let WinitKey::Character(s) = &bare
+                    && let Some(c) = s.chars().next().filter(|c| ('1'..='9').contains(c)) {
+                    self.app.key(Key::SetB(c));
+                    self.apply_cmds(event_loop);
+                    if let Some(w) = &self.window { w.request_redraw(); }
+                    return;
+                }
                 let key = match &event.logical_key {
                     // A ⌘-chord a `[keys]` binding names (keys.quit = "cmd+q").
                     WinitKey::Character(s)
@@ -1278,7 +1292,7 @@ impl Runner {
     }
 
     fn sync_menus(&self) {
-        open::sync_menus(self.app.workspace_mode() as usize, self.app.ready(), self.app.can_export(), self.app.edit_history(), self.app.mask_menu());
+        open::sync_menus(self.app.workspace_mode() as usize, self.app.ready(), self.app.can_export(), self.app.can_save_in_place(), self.app.edit_history(), self.app.mask_menu());
     }
 
     fn redraw(&mut self) {

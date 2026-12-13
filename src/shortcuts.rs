@@ -32,12 +32,15 @@ pub(crate) const GLOBAL: &[Row] = &[
 
 const SOURCES: &[Row] = &[
     ("V  ⇧V", "Next / previous compare view"),
+    ("⇧1–9", "Pin clip n as B (again: B follows A)"),
+    ("H", "Delta view: abs / heat / signed"),
     ("-  =", "Delta gain, blend mix or checker size"),
     ("⇧← ⇧→", "Previous / next keyframe"),
     (",  .", "Step one frame"),
     ("T  ⌘P", "Timeline / Process"),
     ("C  M", "Crop / mask the focused clip"),
     ("⌘R", "Save Copy beside the source"),
+    ("⌘S", "Save a copy with the crop as metadata"),
     ("⌘E", "Export"),
     ("⌘⇧C", "Copy frame as PNG"),
 ];
@@ -55,7 +58,7 @@ const TIMELINE: &[Row] = &[
     ("{ }", "Previous / next chapter"),
     ("`", "Timecode / frame numbers"),
     ("⌘Z", "Undo"),
-    ("⌘S", "Save the edit beside the source"),
+    ("⌘S", "Save a copy with the edit as metadata"),
     ("⌘R", "Save Cut beside the source"),
     ("⌘E", "Export"),
     ("Esc", "Clear the picks, then leave"),

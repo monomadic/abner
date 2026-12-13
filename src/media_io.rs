@@ -2211,7 +2211,7 @@ pub(crate) fn export_with_checkpoint(
 pub(crate) fn save_metadata_edit_in_place(path: &Path, edit: MetadataEdit) -> Result<()> {
     let mkv = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mkv"));
     ensure!(mkv || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4") || e.eq_ignore_ascii_case("mov") || e.eq_ignore_ascii_case("m4v")),
-        "Lossless metadata Save Changes currently supports MP4, MOV and MKV sources");
+        "Lossless metadata Save currently supports MP4, MOV and MKV sources");
     ensure!(!mkv || edit.crop.is_none(), "Matroska crop metadata is not supported by the current writer; use Export");
     ensure!(edit.range.0.is_finite() && edit.range.1.is_finite() && edit.range.0 >= 0. && edit.range.1 > edit.range.0,
         "invalid metadata edit range");
@@ -2239,6 +2239,24 @@ pub(crate) fn save_metadata_edit_in_place(path: &Path, edit: MetadataEdit) -> Re
         anyhow::bail!("could not replace source with metadata-edited copy: {error}; staged file retained at {}", temp.display());
     }
     Ok(())
+}
+
+/// ⌘S: the metadata edit applied to a new numbered sibling (`name.save.ext`),
+/// written beside it under a partial name and renamed once complete, so an
+/// interrupted save never leaves a file that looks finished.
+pub(crate) fn save_metadata_copy(path: &Path, edit: MetadataEdit) -> Result<PathBuf> {
+    let dest = (1u64..).map(|n| sibling_path(path, "save", n))
+        .find(|d| d.as_ref().map_or(true, |d| !d.exists())).unwrap()?;
+    let mut partial = dest.file_stem().unwrap_or_default().to_os_string();
+    partial.push(format!(".partial-{}.", std::process::id()));
+    partial.push(dest.extension().unwrap_or_default());
+    let partial = dest.with_file_name(partial);
+    if let Err(error) = export_metadata_copy(path, &partial, edit) {
+        let _ = std::fs::remove_file(&partial);
+        return Err(error);
+    }
+    std::fs::rename(&partial, &dest).with_context(|| format!("could not move the saved copy to {}", dest.display()))?;
+    Ok(dest)
 }
 
 pub(crate) fn export_metadata_copy(path: &Path, dest: &Path, edit: MetadataEdit) -> Result<Vec<String>> {

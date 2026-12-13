@@ -1,5 +1,23 @@
 # abner — history
 
+## 2026-12-13 — Pick B, read the delta, see the cuts, save without overwriting
+
+From the same UI review (items 5–10).
+
+- **The pair.** B was always "the clip after A". ⇧1–9 pins any clip as B (again
+  unpins), and compare modes label the pair on the canvas.
+- **Delta (TASKS 15, 16).** `compare.delta_style` / `H`: abs, heat (turbo ramp) and
+  signed (warm = A brighter, cool = B brighter), each with a legend scaled by gain.
+- **Cuts.** The lanes close up over removed ranges, so a cut was invisible. Each now
+  has a marker on the ruler: hover shows what was removed, click restores it.
+- **Errors.** Refusals and failures were a footer line that was easy to miss; they
+  also toast over the canvas for 6 s.
+- **Save.** ⌘S wrote the metadata edit over the source. It now writes a numbered
+  copy beside it (temp file, then rename) and opens that; overwriting is File > Save
+  In Place…, with no shortcut and a confirmation, and only for metadata/container
+  edits. The Timeline footer's "Save Changes" (truncated to "Save Char") is "Save".
+- **README** brought up to date with the tabs, keys and the above.
+
 ## 2026-12-13 — One meaning per verb and per key; ⌘Z reopens a closed clip
 
 From a UI review (items 1–4). Each fixes a place where the same word or key did

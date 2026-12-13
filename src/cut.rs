@@ -609,6 +609,23 @@ impl Cut {
         true
     }
 
+    /// Put removed range `index` back, as its own clip: its ends become
+    /// splits, so the material returns between the clips it was cut from.
+    /// One undo step. Returns the restored range.
+    pub fn restore_cut(&mut self, index: usize) -> Option<(f64, f64)> {
+        let (a, b) = *self.edit.cuts.get(index)?;
+        self.undo.push(self.edit.clone());
+        self.edit.cuts.remove(index);
+        for t in [a, b] {
+            if t > EPS && t < self.duration - EPS && !self.edit.splits.iter().any(|s| (s - t).abs() < EPS) {
+                self.edit.splits.push(t);
+            }
+        }
+        self.edit.splits.sort_by(f64::total_cmp);
+        self.status = format!("Restored {:.2} s", b - a);
+        Some((a, b))
+    }
+
     /// A boundary at `t` (snapped to the nearest keyframe). False when it would
     /// land on an existing boundary or inside removed material.
     pub fn split(&mut self, t: f64) -> bool {
@@ -2037,6 +2054,20 @@ mod tests {
         // 50 s in the source is 30 s out (20 s were cut before it).
         let meta = ffmetadata(&out);
         assert!(meta.starts_with(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=10000\nEND=30000\ntitle=Chapter 1"));
+    }
+
+    #[test]
+    fn restoring_a_cut_keeps_its_ends_as_splits_and_undoes_in_one_step() {
+        let mut c = Cut::new(Path::new("x.mp4"), 60.0, std::sync::Arc::new(|| {}));
+        c.edit.cuts = vec![(10.0, 20.0), (40.0, 50.0)];
+        let before = c.edit.clone();
+        assert_eq!(c.restore_cut(0), Some((10.0, 20.0)));
+        assert_eq!(c.edit.cuts, [(40.0, 50.0)]);
+        assert_eq!(c.edit.splits, [10.0, 20.0], "the restored range stays its own clip");
+        assert!(c.restore_cut(5).is_none());
+        assert!(c.undo());
+        assert_eq!(c.edit.cuts, before.cuts);
+        assert_eq!(c.edit.splits, before.splits);
     }
 }
 #[cfg(test)]

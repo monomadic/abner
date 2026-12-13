@@ -86,7 +86,7 @@ impl CanvasVideo {
             Mode::Split => (VideoMode::Split, ((cursor_x - r.x) / r.w.max(1.)).clamp(0., 1.)),
             Mode::Blend => (VideoMode::Blend, settings.blend),
             Mode::Checker => (VideoMode::Checker, settings.checker_size),
-            Mode::Delta => (VideoMode::Delta, 0.),
+            Mode::Delta => (VideoMode::Delta, settings.delta_style.code()),
             _ => return Self::source(a, r),
         };
         Self { a, b, r, uv: [0., 0., 1., 1.], mode, p0, p1: settings.delta_gain }
