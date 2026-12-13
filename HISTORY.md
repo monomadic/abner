@@ -1,5 +1,26 @@
 # abner — history
 
+## 2026-12-13 — Export: play the encode, while it renders and after
+
+The Export page's transport moved through the live preview's in-memory tail
+(128 MB of rendered frames, about five at 4K), so the seek head snapped between
+those few frames and Play stopped at their end; the encoded file opened only from
+its queue entry.
+
+- **Finished export.** It opens in the review player as soon as it is published,
+  at the frame being reviewed.
+- **Running export.** The Matroska writer leaves the segment size open and writes
+  each cluster whole, starting one at a video keyframe after 1 s, so the written
+  prefix reads as a complete file up to its last GOP. `LiveFile` publishes the bytes
+  through each whole element and the media time they reach (`media_io::LiveExport`);
+  the page's transport opens `Player::spawn_prefix` over that prefix, clamps seeks
+  to it, draws it on the seek bar, and reopens on a longer prefix when a seek or
+  playback reaches the edge (playback waits there otherwise). Follow returns to the
+  live preview. Nothing written yet: the transport does nothing.
+- **MP4/MOV targets** stay plain, unfragmented movies: a scratch Matroska packet
+  copy (`LiveTee`, no second encode) beside the working file is the live view,
+  deleted with the job.
+
 ## 2026-12-13 — Pick B, read the delta, see the cuts, save without overwriting
 
 From the same UI review (items 5–10).

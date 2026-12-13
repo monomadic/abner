@@ -387,19 +387,26 @@ impl Player {
         cache_bytes: usize,
     ) -> Option<Self> {
         let _ = (use_vt, rotation); // FilmCraft decides the decoder and applies the rotation
-        Self::spawn_mode(path, w, h, cache_bytes, false)
+        Self::spawn_mode(path, w, h, cache_bytes, false, None)
+    }
+
+    /// `spawn` over the first `len` bytes of a file still being written: a Matroska export
+    /// up to its last whole cluster (`media_io::LiveExport`). A longer prefix is a new player.
+    pub fn spawn_prefix(path: &Path, w: u32, h: u32, cache_bytes: usize, len: u64) -> Option<Self> {
+        Self::spawn_mode(path, w, h, cache_bytes, false, Some(len))
     }
 
     /// Processing reader: retain decoded planes, bit depth and color metadata.
     /// Requires native geometry; no implicit display fit or 8-bit fallback.
     pub fn spawn_native(path: &Path, w: u32, h: u32, cache_bytes: usize) -> Option<Self> {
-        Self::spawn_mode(path, w, h, cache_bytes, true)
+        Self::spawn_mode(path, w, h, cache_bytes, true, None)
     }
-    fn spawn_mode(path: &Path, w: u32, h: u32, cache_bytes: usize, native: bool) -> Option<Self> {
+    fn spawn_mode(path: &Path, w: u32, h: u32, cache_bytes: usize, native: bool, len: Option<u64>) -> Option<Self> {
         let min_dim = if crate::animated_webp::is_webp(path) { 1 } else { 2 };
         let (w, h) = (w.max(min_dim), h.max(min_dim));
         let cfg = ReaderCfg {
             path: path.to_path_buf(),
+            len,
             w,
             h,
             native,
@@ -760,6 +767,8 @@ impl Drop for Player {
 #[derive(Clone)]
 struct ReaderCfg {
     path: PathBuf,
+    /// Read only this many bytes: a file still being written (`Player::spawn_prefix`).
+    len: Option<u64>,
     w: u32,
     h: u32,
     native: bool,
@@ -785,10 +794,11 @@ fn reader(shared: &Arc<Shared>, cfg: &ReaderCfg) -> Result<(), String> {
         let _ = shared.animation.set((animation.starts_ms.clone(), animation.duration_ms));
         Arc::new(animation)
     } else {
-        fc::open_standard(&cfg.path)?
+        fc::open_prefix(&cfg.path, cfg.len)?
     };
     let (frame_s, nominal_frames) = fc::timing(&src).ok_or_else(|| "no video stream".to_string())?;
-    let sync = fc::SyncTable::open(&cfg.path);
+    // A prefix has no index yet (Matroska writes its Cues last).
+    let sync = if cfg.len.is_some() { None } else { fc::SyncTable::open(&cfg.path) };
     let animation_frames = starts.as_ref().map(|(starts, _)| (starts.len() as u64).max(1));
     // The frame grid (R54): FilmCraft's own frame start times where it has them, the
     // header's rate where it does not (today's grid), and a lazily opened Matroska file's

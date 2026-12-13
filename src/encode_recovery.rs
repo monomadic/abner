@@ -78,7 +78,7 @@ impl Export {
             };
             let warnings = crate::media_io::pipeline_export_with_inputs(&export.inputs, info, dest, &export.keeps,
                 &crate::cut::output_chapters(&chapters, &export.keeps), registry, &[], true, None, None,
-                &Default::default(), &Default::default(), None, Some(&|| false), None, |_| Ok(()))?;
+                &Default::default(), &Default::default(), None, Some(&|| false), None, None, |_| Ok(()))?;
             Ok(notify_warnings((dest.to_owned(), warnings), sender))
         })();
         if let Some(record) = record { record.remove(); }
