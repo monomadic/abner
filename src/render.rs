@@ -1522,8 +1522,10 @@ impl Gpu {
                         glyph.clips.push(figleaf::Clip::rounded_rect(c, radii));
                         label.clips.push(figleaf::Clip::rounded_rect(c, radii));
                     }
+                    // A batch range grows one item per call: one call per item.
                     push_figleaf_batch(&mut batches, clip, shapes.items().len());
                     shapes.shape(glyph);
+                    push_figleaf_batch(&mut batches, clip, shapes.items().len());
                     shapes.text(label);
                 }
                 Item::Shadow { r, inner, blur, alpha } => {
