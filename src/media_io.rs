@@ -420,7 +420,9 @@ fn mkv_track_meta(f: &filmcraft_matroska::MkvFile, meta: &mut SourceMeta) {
             // Preserve languages, binary values, repeated keys and nested tags.
             // A map of global strings cannot represent these.
             let mut tag = tag.clone();
-            tag.simple.retain(|s| s.name != "ENCODER");
+            // Nor is the source's pipeline this output's: `pipeline::stamp`
+            // writes the output's own, with the source's as its parent.
+            tag.simple.retain(|s| s.name != "ENCODER" && !crate::pipeline::is_pipeline_tag(&s.name));
             if !tag.simple.is_empty() { meta.tags.push(tag); }
             continue;
         }
@@ -459,7 +461,7 @@ fn source_meta(input: &Input, path: &Path) -> SourceMeta {
                 Err(e) => { log::warn!("{}: Matroska tags not read: {e}", path.display()); return meta }
             };
             let mkv: Vec<(String, String)> = file.global()
-                .filter(|(n, _)| *n != "ENCODER")
+                .filter(|(n, _)| *n != "ENCODER" && !crate::pipeline::is_pipeline_tag(n))
                 .map(|(n, v)| (n.to_owned(), v.to_owned())).collect();
             let title = file.title().or_else(|| mkv.iter().find(|(n, _)| n == "TITLE").map(|(_, v)| v.clone()));
             let mut mp4: Vec<(String, String)> = mkv.iter().filter_map(|(n, v)| {

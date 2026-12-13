@@ -43,7 +43,7 @@ pub(crate) enum Container {
 }
 
 impl Container {
-    fn extension(self) -> &'static str {
+    pub(crate) fn extension(self) -> &'static str {
         match self {
             Self::Mp4 => "mp4",
             Self::Mov => "mov",
@@ -746,6 +746,25 @@ impl Page {
     /// A destination chosen up front (`--export-run OUT`): the container
     /// follows its extension and the Export press skips the save panel. The
     /// file must not exist yet — an export never overwrites.
+    /// The Export this page would queue for these inputs, without queueing it
+    /// (File > Save Pipeline…).
+    pub(crate) fn export_for(&self, keeps: Vec<(f64, f64)>, chapters: Option<Vec<crate::cut::Chapter>>,
+        inputs: crate::spatial::JobInputs, chain: Vec<(String, serde_json::Value)>) -> Export {
+        Export { keeps, chapters, inputs, chain, container: self.container, prores: self.prores, lossless: self.lossless,
+            bitrate_mbps: self.bitrate_mbps, crop: self.crop }
+    }
+
+    /// A restored pipeline's output settings (`App::apply_pipeline`).
+    pub(crate) fn restore_output(&mut self, e: &crate::encode_recovery::Export) {
+        self.container = e.container;
+        self.prores = e.prores;
+        self.lossless = e.lossless;
+        self.bitrate_mbps = e.bitrate_mbps;
+        self.bitrate_edit = None;
+        self.crop = e.crop;
+        self.dirty = true;
+    }
+
     pub fn set_destination(&mut self, path: PathBuf) -> Result<(), String> {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
         let container = match ext.as_str() {
@@ -875,6 +894,8 @@ impl Page {
             .any(|page| page.busy() && page.record.as_ref() == Some(&recipe.dest)), "Output is already queued");
         let record = Record::save(&recipe, previous)?;
         let recovered = previous.is_some();
+        // What the finished output records about how it was made (`pipeline`).
+        let snapshot = recipe.clone();
         let Recipe { dest, operation, .. } = recipe;
         self.archive();
         self.record = Some(dest.clone());
@@ -1023,6 +1044,13 @@ impl Page {
                 Ok((dest, warnings))
             }))
             .unwrap_or_else(|_| Err("Export worker panicked".into()));
+            let result = result.map(|(dest, mut warnings)| {
+                let registry = registry.lock().ok();
+                if let Some(w) = crate::pipeline::stamp(&snapshot, &dest, Some(&info), registry.as_deref()) {
+                    warnings.push(w);
+                }
+                (dest, warnings)
+            });
             if (result.is_ok() || (!recovered && stop.check().is_ok())) && let Some(record) = record {
                 record.remove();
             }

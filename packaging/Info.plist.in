@@ -153,6 +153,18 @@
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
+			<string>Abner Pipeline</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.abner.pipeline</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
 			<string>Video</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
@@ -259,6 +271,27 @@
 					<string>y4m</string>
 					<string>mts</string>
 					<string>m2ts</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
+	<!-- Abner's own: a pipeline saved without its render (src/pipeline.rs). -->
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.abner.pipeline</string>
+			<key>UTTypeDescription</key>
+			<string>Abner Pipeline</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.json</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>abner-pipeline</string>
 				</array>
 			</dict>
 		</dict>

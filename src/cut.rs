@@ -823,6 +823,30 @@ impl Cut {
         to
     }
 
+    /// A restored pipeline's timeline (`App::apply_pipeline`): what the
+    /// export kept becomes the kept clips, every other part a cut, and its
+    /// clip crops, segment pipelines and chapters come back with it. One undo
+    /// step returns the edit that was here.
+    pub(crate) fn restore(&mut self, keeps: &[(f64, f64)], crops: &[crate::spatial::ClipCrop],
+        pipelines: &[crate::spatial::ClipPipeline], chapters: Option<&[Chapter]>) {
+        let mut cuts = Vec::new();
+        let mut at = 0.0;
+        for &(start, end) in keeps {
+            let (start, end) = (start.clamp(0., self.duration), end.clamp(0., self.duration));
+            if start - at > EPS { cuts.push((at, start)); }
+            at = at.max(end);
+        }
+        if self.duration - at > EPS { cuts.push((at, self.duration)); }
+        let mut splits: Vec<f64> = keeps.windows(2).filter(|w| (w[0].1 - w[1].0).abs() <= EPS).map(|w| w[0].1).collect();
+        splits.dedup();
+        self.undo.push(self.edit.clone());
+        self.edit = Edit { cuts, splits, crops: crops.to_vec(), pipelines: pipelines.to_vec() };
+        if let Some(list) = chapters {
+            self.chapters = list.to_vec();
+            self.chapters_edited = true;
+        }
+    }
+
     pub fn undo(&mut self) -> bool {
         match self.undo.pop() {
             Some(edit) => { self.edit = edit; true }
