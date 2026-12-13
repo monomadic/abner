@@ -292,75 +292,13 @@ impl App {
         }
     }
 
-    /// The brush slider's track; 4 to 512 image pixels on a log scale.
-    pub(super) fn brush_slider(&self) -> RectPx {
-        let s = self.processors.side_rect(self.vp);
-        RectPx { x: s.x + 16., y: s.y + 104., w: (s.w - 32.).max(1.), h: 4. }
-    }
+    /// The brush slider's band; 4 to 512 image pixels on a log scale.
+    pub(super) fn brush_slider(&self) -> RectPx { self.manual_layout().brush_track }
 
     pub(super) fn set_brush_from_slider(&mut self, x: f32) {
         let r = self.brush_slider();
         let t = ((x - r.x) / r.w).clamp(0., 1.);
         self.mask_page.brush_diameter = 2f32.powf(2. + 7. * t).round();
-    }
-
-    pub(super) fn mask_inspector_controls(&self) -> Vec<Control> {
-        let s = self.processors.side_rect(self.vp);
-        let (x, w) = (s.x + 16., (s.w - 32.).max(1.));
-        let row = |y: f32, n: usize, i: usize| { let bw = (w - 4. * (n - 1) as f32) / n as f32; RectPx { x: x + i as f32 * (bw + 4.), y: s.y + y, w: bw, h: 26. } };
-        let mut out = Vec::new();
-        for (i, px) in [16u16, 32, 64, 128].into_iter().enumerate() {
-            out.push(Control::new(row(120., 4, i), &px.to_string(), (self.mask_page.brush_diameter - px as f32).abs() < 0.5, Action::BrushPreset(px)));
-        }
-        for (i, label) in ["Overlay", "Mask", "Hidden"].into_iter().enumerate() {
-            out.push(Control::new(row(186., 3, i), label, self.mask_page.view == i as u8, Action::MaskView(i as u8)));
-        }
-        for (i, (label, action)) in [("Invert", Action::InvertMask), ("Clear", Action::ClearMask), ("Export", Action::Save)].into_iter().enumerate() {
-            out.push(Control::new(row(356., 3, i), label, false, action));
-        }
-        out
-    }
-
-    pub(super) fn draw_mask_inspector(&self, items: &mut Vec<Item>) {
-        let s = self.processors.side_rect(self.vp);
-        if s.w > 0. {
-            items.push(Item::Clip(None));
-            items.push(Item::Rect(RectItem::new(s, WORKSPACE_PANEL)));
-            items.push(Item::Clip(Some(s)));
-            let (x, w) = (s.x + 16., (s.w - 32.).max(1.));
-            let head = |items: &mut Vec<Item>, y: f32, t: &str| ui_label(items, x, s.y + y, 10., WORKSPACE_MUTED, t, Align::Left, w);
-            ui_label(items, x, s.y + 24., 13., WORKSPACE_TEXT, "Mask", Align::Left, w);
-            ui_label(items, x, s.y + 43., 10., WORKSPACE_MUTED, self.mask_owner_name(), Align::Left, w);
-            head(items, 72., "BRUSH");
-            ui_label(items, x, s.y + 90., 11., WORKSPACE_TEXT, if self.mask_page.erase { "Eraser size" } else { "Size" }, Align::Left, w - 70.);
-            ui_label(items, x + w, s.y + 90., 11., WORKSPACE_TEXT, format!("{:.0} px", self.mask_page.brush_diameter), Align::Right, 70.);
-            let track = self.brush_slider();
-            let t = ((self.mask_page.brush_diameter.max(1.).log2() - 2.) / 7.).clamp(0., 1.);
-            items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(track, hex_color(0x2a2a2a)) }));
-            items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(RectPx { w: track.w * t, ..track }, ACCENT) }));
-            items.push(Item::Rect(RectItem { radius: 6., ..RectItem::new(RectPx { x: track.x + track.w * t - 6., y: track.y - 4., w: 12., h: 12. }, WORKSPACE_TEXT) }));
-            head(items, 168., "VIEW");
-            head(items, 234., "COVERAGE");
-            let (id, w_px, h_px) = self.masks[self.active].as_ref().map_or((0, 0, 0), |m| (m.id, m.width, m.height));
-            let share = if self.mask_page.coverage.0 == id { self.mask_page.coverage.2 * 100. } else { 0. };
-            ui_label(items, x, s.y + 254., 12., WORKSPACE_TEXT, if share > 0. { format!("{share:.1}% of frame") } else { "Nothing painted yet".into() }, Align::Left, w);
-            ui_label(items, x, s.y + 271., 10., WORKSPACE_MUTED, format!("{w_px}×{h_px} · same mask on every frame"), Align::Left, w);
-            ui_label(items, x, s.y + 288., 10., WORKSPACE_MUTED, "Scrub the transport to check it holds.", Align::Left, w);
-            head(items, 338., "MASK FILE");
-            for c in self.mask_inspector_controls() {
-                let hovered = self.cursor_inside && contains(c.r, self.cursor.0, self.cursor.1);
-                c.draw(items, hovered, false);
-            }
-            head(items, 408., "SHORTCUTS");
-            for (i, (k, a)) in [("drag", "paint"), ("B  E", "brush, eraser"), ("+  -", "brush size"), ("⌘Z", "undo"), ("D", "autodetect"), ("Enter", "done, render frame"), ("esc", "cancel")].into_iter().enumerate() {
-                let y = s.y + 428. + i as f32 * 17.;
-                ui_label(items, x, y, 10., WORKSPACE_TEXT, k, Align::Left, 60.);
-                ui_label(items, x + 64., y, 10., WORKSPACE_MUTED, a, Align::Left, (w - 64.).max(1.));
-            }
-            items.push(Item::Clip(None));
-        }
-        // The chain and the renders stay visible, set back while editing.
-        items.push(Item::Rect(RectItem::new(self.processors.rail_rect(self.page_viewport()), [0., 0., 0., 0.78])));
     }
 
     /// One undo step that rewrites every mask pixel (invert, clear).

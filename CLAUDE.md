@@ -717,13 +717,18 @@ buttons choose preview length; Render segment runs to the segment/cache limit.
 Add Processor omits spatial controls until the processor is added. Missing required
 masks show 􀇾 on the processor row and mask tile; either opens the mask editor, which
 works in place (`App::inplace_mask`: tools on the bar under the picture, the settings
-column as the mask inspector, the view kept; HISTORY 2026-11-22), and Done clears both
+column as the mask panel, the view kept; HISTORY 2026-11-22), and Done clears both
 warnings and renders the frame. Leaving it with strokes pending (Esc, M, a tab, another
 card) asks on the same bar first (`guard_leave`). `--processor-mask` opens it for
 captures, `--processor-mask-ask` with that question up. Autodetect there is a sub-mode
 (`autodetect_setup`): the setup in the column, the range on the Process transport, the
-run on the bar, and the result held as an orange proposal until Add to mask
-(`Detection`); `--processor-autodetect[-run]` reach it. Later stages can edit source-based inputs, but
+run on the bar and the column's Detect, and the result held as an orange proposal until Add to mask
+(`Detection`); `--processor-autodetect[-run]` reach it. The panel is `app/mask_panel.rs`
+(Figma Abner v2 876:7536 / 876:7770): an Automatic | Manual switch (`Action::MaskMode`)
+over the brush or the autodetect setup, one layout (`manual_layout`, `auto_layout`) for
+drawing and hits. Scrubbing in the editor seeks to KEYFRAMES unless the target is cached
+(one mask on every frame: the picture only needs to be near), and the clock adopts the
+keyframe so Done renders what is shown. Later stages can edit source-based inputs, but
 rendering spatial bindings still requires the first enabled stage.
 The generic API lives in `crates/processor-api`; processor implementations are
 maintained independently. **`cargo build-with-plugins`** (alias → the committed,

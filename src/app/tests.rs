@@ -231,6 +231,57 @@
         assert!(app.editor.is_some() && !app.detect.panel);
     }
 
+    #[test]
+    fn mask_panel_switches_modes_and_keeps_its_controls_in_the_column() {
+        let clip = test_clip().expect("video test fixture");
+        let mut app = mk_app(&clip, 1);
+        app.activate(Action::Tool(WorkspacePage::Process));
+        app.tick(0., (1280., 800.), 1.);
+        app.begin_editor(false, Some(("test.processor".into(), "mask".into())));
+        app.tick(0., (1280., 800.), 1.);
+        let side = app.processors.side_rect(app.vp);
+        let column = |app: &App| app.mask_panel_controls();
+        for auto in [false, true] {
+            app.activate(Action::MaskMode(auto));
+            assert_eq!(app.detect.panel, auto);
+            let controls = column(&app);
+            for (i, a) in controls.iter().enumerate() {
+                assert!(a.r.x >= side.x && a.r.x + a.r.w <= side.x + side.w + 0.5 && a.r.y >= side.y, "{} stays in the column", a.label);
+                for b in &controls[i + 1..] {
+                    let apart = a.r.x + a.r.w <= b.r.x || b.r.x + b.r.w <= a.r.x || a.r.y + a.r.h <= b.r.y || b.r.y + b.r.h <= a.r.y;
+                    assert!(apart, "{} and {} overlap", a.label, b.label);
+                }
+            }
+            assert!(controls.iter().any(|c| matches!(c.action, Action::MaskMode(m) if m == auto) && c.selected));
+        }
+        // Automatic: the switch, the two ranges and Detect, all a click away.
+        let find = |app: &App, f: fn(&Action) -> bool| column(app).into_iter().find(|c| f(&c.action)).unwrap();
+        let constrain = find(&app, |a| matches!(a, Action::DetectWhere(true)));
+        app.mouse_down(constrain.r.x + 4., constrain.r.y + 4.); app.mouse_up();
+        assert!(app.detect.area.is_some());
+        let near = find(&app, |a| matches!(a, Action::DetectRange(0)));
+        app.mouse_down(near.r.x + near.r.w / 2., near.r.y + near.r.h / 2.); app.mouse_up();
+        assert_eq!(app.detect.range, Some(crate::watermark::Range::near(app.t, app.videos[0].info.duration)));
+        let detect = find(&app, |a| matches!(a, Action::DetectRun));
+        assert_eq!(detect.label, "Detect");
+        // The frames slider sits in the column and reaches All at its end.
+        let frames = app.detection_samples_track();
+        assert!(frames.x >= side.x && frames.y + frames.h <= detect.r.y);
+        app.mouse_down(frames.x + frames.w, frames.y + frames.h / 2.); app.mouse_up();
+        assert_eq!(app.detection_sample_count(), None);
+        // Manual: the brush slider and a preset.
+        let manual = find(&app, |a| matches!(a, Action::MaskMode(false)));
+        app.mouse_down(manual.r.x + 4., manual.r.y + 4.); app.mouse_up();
+        assert!(!app.detect.panel);
+        let track = app.brush_slider();
+        app.mouse_down(track.x, track.y + track.h / 2.); app.mouse_up();
+        assert_eq!(app.mask_page.brush_diameter, 4.);
+        let preset = find(&app, |a| matches!(a, Action::BrushPreset(64)));
+        app.mouse_down(preset.r.x + 4., preset.r.y + 4.); app.mouse_up();
+        assert_eq!(app.mask_page.brush_diameter, 64.);
+        assert!(app.tick(0., (1280., 800.), 1.).items.iter().any(|i| matches!(i, Item::Label(t) if t.string == "Brush Size")));
+    }
+
     struct TestProcessor;
     impl abner_processor_api::Factory for TestProcessor {
         fn descriptor(&self) -> abner_processor_api::Descriptor {
