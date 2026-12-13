@@ -734,7 +734,7 @@ package under `plugins/.launcher` (own `[workspace]`, own lockfile, so the root
 `factories()` and calls `run`, and builds it into `target/` with the user's
 `cargo build` flags as `abner-with-plugins`. Cargo cannot do this itself —
 config `include` is stable but cannot add dependencies, and manifests take no
-globs — which is why a helper exists. `build-app.sh --with-plugins` bundles it. `src/lib.rs` now owns the former
+globs — which is why a helper exists. `build-app.sh --with-plugins` bundles it. Both source each plugin's `abner-bundle.sh` `build` phase before compiling (a native runtime prefix, say), and the helper warns about a plugin link whose target has no `Cargo.toml` instead of skipping it silently. `src/lib.rs` now owns the former
 main module tree and window loop; `src/main.rs` is only the default launcher.
 
 ## Product boundary: experiment workspace
