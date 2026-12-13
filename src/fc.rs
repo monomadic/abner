@@ -224,6 +224,12 @@ pub(crate) fn open(path: &Path) -> Result<SharedSource, String> {
 }
 
 pub(crate) fn open_standard(path: &Path) -> Result<SharedSource, String> {
+    open_prefix(path, None)
+}
+
+/// `open_standard` reading only the first `len` bytes (all of them for `None`): a file still
+/// being written, read as the complete file its whole elements so far make.
+pub(crate) fn open_prefix(path: &Path, len: Option<u64>) -> Result<SharedSource, String> {
     register_hardware();
     let name = path
         .file_name()
@@ -237,7 +243,7 @@ pub(crate) fn open_standard(path: &Path) -> Result<SharedSource, String> {
         return Err(format!("{} is not a regular file", path.display()));
     }
     let file = std::fs::File::open(path).map_err(|e| format!("open: {e}"))?;
-    let len = meta.len();
+    let len = len.map_or(meta.len(), |l| l.min(meta.len()));
     let reader: filmcraft_media::SharedReader = Arc::new(FileReader { file, len });
     match filmcraft_media::reader::open_reader(
         &name,
@@ -247,9 +253,9 @@ pub(crate) fn open_standard(path: &Path) -> Result<SharedSource, String> {
     ) {
         Ok(s) => Ok(s),
         Err(MediaError::Unsupported(_)) => {
-            let bytes: Arc<[u8]> = std::fs::read(path)
-                .map_err(|e| format!("read: {e}"))?
-                .into();
+            let mut bytes = std::fs::read(path).map_err(|e| format!("read: {e}"))?;
+            bytes.truncate(len as usize);
+            let bytes: Arc<[u8]> = bytes.into();
             filmcraft_codecs::open_bytes(&name, bytes).map_err(|e| e.to_string())
         }
         Err(e) => Err(e.to_string()),
