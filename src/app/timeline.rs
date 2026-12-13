@@ -143,12 +143,12 @@ impl App {
     /// ranges snap exactly as they would by hand.
     pub fn start_cut(&mut self, ranges: Vec<f64>) {
         self.set_cut_mode(true);
-        if self.cut_mode { self.cut_boot = ranges; }
+        if self.cut_mode { self.pending.cut_boot = ranges; }
     }
 
     pub(super) fn boot_cut(&mut self) {
         let Some(cut) = self.cut.as_mut().filter(|c| !c.scanning()) else { return };
-        let ranges = std::mem::take(&mut self.cut_boot);
+        let ranges = std::mem::take(&mut self.pending.cut_boot);
         let pairs = ranges.len() / 2;
         for (i, pair) in ranges.as_chunks::<2>().0.iter().enumerate() {
             cut.set_in(pair[0]);

@@ -547,17 +547,7 @@ uses `self.cut_drag` with no visibility changes.
 
 ### R23. Group the launch, rail and capture-flag fields
 
-**Needs:** R20. Same method:
-
-- `LaunchState`: `logo_aspect`, `plate_size`, `plate_horizon`, `video_splash`,
-  `backdrop_src`, `backdrop`, `recent`, `drag_hover`.
-- `RailState`: `source_scroll`, `source_width`, `source_resize`,
-  `source_copy_drag`, `source_status`, `sidebar_visible`, `rail_slide`,
-  `show_detail`, `detail_slide`, the fullscreen rail fields.
-- `Pending` (things a CLI flag asks for once the app is ready):
-  `pending_processor_mask`, `pending_mask_ask`, `pending_autodetect`,
-  `frame_detail_boot`, `cut_boot`. Do not spend effort beyond grouping them
-  (R29 may remove some later).
+*(done 2026-12-13, see HISTORY.md)*
 
 ### R24. Move layout constants next to their surface
 
@@ -575,7 +565,7 @@ mirrors some of these by name: after the move, check
 
 **Needs:** R23.
 
-Today `rail_slide`, `side_slide`, `detail_slide` and `fullscreen_rail_slide` are
+Today `rail.slide`, `side_slide`, `rail.detail_slide` and `rail.fullscreen_slide` are
 `f32`s stepped toward a target in `tick` by a local closure named `toward`
 (search `let toward` and `_slide`), each
 with a duration constant, and `App` has a function that says whether any is
@@ -596,13 +586,13 @@ still moving.
 
 2. Replace the four fields one at a time. `get()` must return exactly the value
    the old field held at each step: read the old stepping code first. The detail
-   fold steps differently from the others (`detail_slide` has its own
+   fold steps differently from the others (`rail.detail_slide` has its own
    expression); match it, do not unify it.
 3. `RecentRow::lift`/`animate` (the tile hover) and `Cut`'s settle
    (`advance_settle`, `SETTLE_S`) are also hand-kept. Leave both alone unless
    their curves are the same linear step; say which you found.
 
-Tests: there is at least one test that sets `app.rail_slide` directly
+Tests: there is at least one test that sets `app.rail.slide` directly
 (`grep -n "_slide" src/app/tests.rs`). Keep it passing through `snap` or a
 test-only setter.
 

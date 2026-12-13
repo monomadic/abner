@@ -145,7 +145,8 @@ from one to the other, keeping its number.
 - `src/app/mod.rs` — master clock, modes, input, UI overlay (page code beside it, each an
   `impl App` block: `timeline.rs` cut mode, `mask_page.rs`, `crop_page.rs`, `detect.rs`
   autodetect (each page's own fields are a state struct on `App`: `timeline`,
-  `mask_page`, `crop_page`, `detect`), `launch.rs` the launch window, `rail.rs` the sources rail, `shell.rs`
+  `mask_page`, `crop_page`, `detect`, `launch`, `rail`; what a CLI flag asks
+  for once the app is ready is `pending`), `launch.rs` the launch window, `rail.rs` the sources rail, `shell.rs`
   `Workspace`, controls, header, transport and footer; `tests.rs` the tests; code two of them call stays in `mod.rs`). **Zoom** is photo-style: one
   shared `(zoom, center)` where `center` is the content point (0..1) held mid-view —
   the default fit leaves a 24-point margin at the nearest canvas edge. New clips
@@ -251,7 +252,7 @@ from one to the other, keeping its number.
   selects the clip for editing. In the mini strip (40px pitch),
   `SourceRailLayout` supplies visible rows and card rectangles for both drawing and input, so
   clicks, scroll and keep-visible need no second path. The toggle SLIDES the panel over 200 ms
-  (`rail_slide`, `RAIL_SLIDE_S`): `Workspace::rail` is the width the layout grants this
+  (`rail.slide`, `RAIL_SLIDE_S`): `Workspace::rail` is the width the layout grants this
   frame and `Workspace::panel` the panel's own, with `list`/`inspector` starting at
   `rail - panel` — anchor rail content on `list.x`/`panel`, never on 0/`rail`, or it
   squashes mid-slide. The **right toggle** (`inspector_toggle`, timeline only, 43px in

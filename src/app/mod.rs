@@ -210,6 +210,34 @@ struct SegmentDialog {
     owner: usize,
 }
 
+/// What a CLI flag asks for once the app is ready (R23): the Process
+/// page's mask editor and its question, autodetect, the frame detail
+/// view, and `--cut`'s ranges.
+struct Pending {
+    /// `--processor-mask`: open the focused stage's mask once it has fields.
+    processor_mask: bool,
+    /// `--processor-mask-ask`: paint one dab there and raise the question.
+    mask_ask: bool,
+    /// `--processor-autodetect[-run]`: 1 opens the setup, 2 also runs it.
+    autodetect: u8,
+    frame_detail_boot: bool,
+    /// `--cut`'s ranges, waiting for the keyframe scan.
+    cut_boot: Vec<f64>,
+}
+
+impl Pending {
+    /// The values `App::new` gave these fields.
+    fn new() -> Self {
+        Self {
+            processor_mask: false,
+            mask_ask: false,
+            autodetect: 0,
+            frame_detail_boot: false,
+            cut_boot: Vec::new(),
+        }
+    }
+}
+
 pub struct App {
     editor: Option<crate::spatial::Editor>,
     /// Autodetect's own state (`detect.rs`).
@@ -227,12 +255,8 @@ pub struct App {
     mask_mode: bool,
     /// The mask editor's own state (`mask_page.rs`).
     mask_page: MaskState,
-    /// `--processor-mask`: open the focused stage's mask once it has fields.
-    pending_processor_mask: bool,
-    /// `--processor-mask-ask`: paint one dab there and raise the question.
-    pending_mask_ask: bool,
-    /// `--processor-autodetect[-run]`: 1 opens the setup, 2 also runs it.
-    pending_autodetect: u8,
+    /// What a CLI flag asked for, done once the app is ready.
+    pending: Pending,
     cursor_inside: bool,
     // One explicit undo restores the draft before the most recent detection.
     /// The crop editor's own state (`crop_page.rs`).
@@ -289,7 +313,6 @@ pub struct App {
     /// The timeline's own state, read by timeline code alone.
     timeline: TimelineState,
     frame_changes: bool,
-    frame_detail_boot: bool,
     /// The start-of-clip thumbnails on the picture lane (posters, and the one under the pointer playing).
     cut_thumb: CutThumbs,
     split_preview: Option<SplitPreview>,
@@ -309,8 +332,6 @@ pub struct App {
     /// The clock at the last tick, so the view pages after the playhead
     /// only when it moved (and not back from wherever the user scrolled).
     cut_last_t: f64,
-    /// `--cut`'s ranges, waiting for the keyframe scan.
-    cut_boot: Vec<f64>,
     /// Master clock, seconds of content time.
     t: f64,
     playing: bool,
@@ -452,7 +473,7 @@ impl App {
             masks: (0..videos.len()).map(|_| None).collect(),
             mask_mode: false,
             mask_page: MaskState::new(cfg.mask.brush_size),
-            pending_processor_mask: false, pending_mask_ask: false, pending_autodetect: 0, 
+            pending: Pending::new(),
             cursor_inside: false,
             crop_page: CropState::new(),
             frame_copy: None,
@@ -476,7 +497,7 @@ impl App {
             processor_scrub_changed: Instant::now(),
             info_scroll: 0.0,
             timeline: TimelineState::new(),
-            frame_changes: false, frame_detail_boot: false,
+            frame_changes: false, 
             cut_thumb: CutThumbs::new(),
             split_preview: None,
             cut_picks: Vec::new(),
@@ -484,7 +505,6 @@ impl App {
             press_cmd: false, press_shift: false,
             split_tool: false,
             cut_last_t: f64::NAN,
-            cut_boot: Vec::new(),
             videos,
             active: 0,
             rail: RailState::new(),
@@ -1805,7 +1825,7 @@ impl App {
     /// `--processor-render`: what the panel's Render button does, for captures.
     /// `--processor-mask`, for captures: the tick that finds the stage's
     /// mask input opens its editor.
-    pub fn open_processor_mask(&mut self, ask: bool, autodetect: u8) { self.pending_processor_mask = true; self.pending_mask_ask = ask; self.pending_autodetect = autodetect; }
+    pub fn open_processor_mask(&mut self, ask: bool, autodetect: u8) { self.pending.processor_mask = true; self.pending.mask_ask = ask; self.pending.autodetect = autodetect; }
     pub fn render_processor_frame(&mut self) {
         self.processors.render_frame();
     }
@@ -2854,13 +2874,13 @@ impl App {
                 self.adopt_seek = false;
             } else if let Some(cut) = &mut self.cut { cut.status = "Encoded file saved, but its preview decoder could not open".into(); }
         }
-        if self.frame_detail_boot && self.cut.as_ref().is_some_and(|c| !c.scanning()) {
+        if self.pending.frame_detail_boot && self.cut.as_ref().is_some_and(|c| !c.scanning()) {
             let width = self.cut_lanes().video.w;
             if let Some(c) = &mut self.cut {
                 c.set_zoom_fraction(1.0, 0.0, width);
                 log::debug!("frame detail: {} frames, {} px/s", c.frames.len(), c.pps);
             }
-            self.frame_detail_boot = false;
+            self.pending.frame_detail_boot = false;
         }
         for (path, warnings) in self.movie_warnings.1.try_iter() {
             self.export_page.log_editor_export(path, warnings);
@@ -2870,7 +2890,7 @@ impl App {
         self.keep_chapter_visible();
         self.tick_cut_thumbs(dt);
         self.update_split_preview();
-        if !self.cut_boot.is_empty() { self.boot_cut(); }
+        if !self.pending.cut_boot.is_empty() { self.boot_cut(); }
         for (slot, what, done) in [
             (&mut self.mask_page.save, "Save", "Saved"),
             (&mut self.crop_page.export, "Export", "Exported"),
@@ -3150,15 +3170,15 @@ impl App {
         if self.processors.keeps != keeps { self.processors.keeps = keeps; }
         self.processors.input_owner(self.videos[self.active].spatial_id);
         self.processors.set_crops(self.crop_schedule());
-        if self.pending_processor_mask && self.editor.is_none() && self.processors.request_mask(false) {
-            self.pending_processor_mask = false;
+        if self.pending.processor_mask && self.editor.is_none() && self.processors.request_mask(false) {
+            self.pending.processor_mask = false;
             self.apply_processor_transport();
-            if std::mem::take(&mut self.pending_mask_ask) && let Some(m) = self.masks[self.active].as_mut() {
+            if std::mem::take(&mut self.pending.mask_ask) && let Some(m) = self.masks[self.active].as_mut() {
                 let at = (m.width as f32 * 0.75, m.height as f32 * 0.75);
                 m.stroke(at, at, m.height as f32 * 0.08, 255);
                 self.guard_leave(Leave::Tool(WorkspacePage::Sources));
             }
-            match std::mem::take(&mut self.pending_autodetect) {
+            match std::mem::take(&mut self.pending.autodetect) {
                 0 => {}
                 run => { self.detect.panel = self.editor.is_some(); if run == 2 && self.detect.panel { self.detect_watermark(); } }
             }
@@ -3454,7 +3474,7 @@ impl App {
     pub fn start_frame_detail(&mut self, changes: bool) {
         self.set_cut_mode(true);
         self.frame_changes = changes;
-        self.frame_detail_boot = true;
+        self.pending.frame_detail_boot = true;
     }
 
     fn frame_mode_rects(&self) -> [RectPx; 2] {

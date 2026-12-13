@@ -848,7 +848,7 @@
         let mut app = mk_app(&clip, 1);
         app.playing = false;
         app.start_frame_detail(false);
-        assert!(tick_until(&mut app, Duration::from_secs(10), |a| a.frame_detail() && !a.frame_detail_boot));
+        assert!(tick_until(&mut app, Duration::from_secs(10), |a| a.frame_detail() && !a.pending.frame_detail_boot));
         let cut = app.cut.as_ref().unwrap();
         assert!((cut.pps * cut.duration / cut.frames.len() as f64 - 160.0).abs() < 1e-4);
         let before = cut.pps;

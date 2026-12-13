@@ -1,5 +1,29 @@
 # abner — history
 
+## 2026-12-13 — R23. Launch, rail and CLI-flag fields in state structs
+
+Three commits, each a field grouping and a rename of every use, nothing else
+(R22's method, which the owner chose to apply whatever reads the fields):
+- `LaunchState` (`App::launch`, in `launch.rs`): `logo_aspect`, `plate_size`,
+  `plate_horizon`, `video_splash`, `backdrop_src`, `backdrop`, `recent`,
+  `drag_hover`, names unchanged.
+- `RailState` (`App::rail`, in `rail.rs`): `scroll`, `width`, `resize`,
+  `copy_drag`, `status`, `visible` (was `sidebar_visible`), `slide` (was
+  `rail_slide`), `show_detail`, `detail_slide`, and the fullscreen rail's
+  `fullscreen_open` / `fullscreen_slide`. `fullscreen_inspector_open` is the
+  inspector's, not the rail's, and stays on `App`.
+- `Pending` (`App::pending`, in `mod.rs` beside `App`, fields private since the
+  page files are its child modules): `processor_mask`, `mask_ask`,
+  `autodetect`, `frame_detail_boot`, `cut_boot`.
+
+Fields keep their declaration order and doc comments; each struct's `new` sets
+the constructor's values. `mod.rs` no longer imports `Backdrop` and `RecentRow`
+(only the struct names them; the tests still import `RecentRow`). No behaviour
+change: `--crop`, `--mask`, a 130px-rail `--crop`, `--no-detail`, `--cut` and
+`--processor-mask-ask` captures match the build before each commit, apart from
+pointer and timing noise the old build shows against itself; the launch window
+matches by eye. The same four tests fail before and after, as in R22.
+
 ## 2026-12-13 — R22. Mask, Crop and autodetect fields in state structs
 
 Three commits, each a field grouping and a rename of every use, nothing else:
