@@ -18,6 +18,10 @@ the original can be found and the pipeline re-run.
   where the steps compose, finds or asks for the original, opens it, restores
   chain, masks, timeline and Export settings, and lists every mismatch in one alert.
 - **Not yet.** MP4/MOV outputs carry nothing (no ilst writer for a custom key).
+- **Packages** (same day). `.abner-package` is a stored zip of the flattened
+  pipeline, the original and the masks as PNGs, ready to render elsewhere. File >
+  Save Package… or `abner pipeline package`. Opening one unpacks the original into
+  the cache and restores; edited mask PNGs win over the document's masks.
 
 ## 2026-12-13 — Export: play the encode, while it renders and after
 

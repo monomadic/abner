@@ -493,7 +493,9 @@ pub(crate) fn read_embedded(path: &Path) -> Result<Option<Document>> {
 
 /// A `.abner-pipeline` file or the document a media file carries.
 pub(crate) fn read_any(path: &Path) -> Result<Option<Document>> {
-    if is_pipeline_file(path) { Document::load(path).map(Some) } else { read_embedded(path) }
+    if is_pipeline_file(path) { Document::load(path).map(Some) }
+    else if crate::package::is_package_file(path) { crate::package::read_document(path).map(Some) }
+    else { read_embedded(path) }
 }
 
 pub(crate) fn is_pipeline_file(path: &Path) -> bool {
@@ -544,6 +546,8 @@ abner pipeline find FILE DIR... [--verify]
                                       list files under DIRs that are FILE's original (size + quick
                                       hash; --verify also compares the whole-file BLAKE3)
 abner pipeline check FILE             what would differ running it here (processors, build)
+abner pipeline package FILE [OUT]     FILE's pipeline, its original and mask PNGs as one .abner-package
+abner pipeline unpack PKG [DIR]       unpack a package's original (default: Abner's cache); print its path
 ";
 
 /// `abner pipeline …`: true when the arguments were this subcommand.
@@ -581,6 +585,16 @@ pub(crate) fn cli(registry: &abner_processor_api::Registry) -> Result<bool> {
                 any = true;
             }
             if !any { bail!("{} not found", d.origin().name); }
+        }
+        Some("package") if (2..=3).contains(&plain.len()) => {
+            let d = doc(plain[1])?;
+            let out = plain.get(2).map(PathBuf::from).unwrap_or_else(|| crate::package::default_out(Path::new(plain[1])));
+            for note in crate::package::write(&out, &d)? { eprintln!("{note}"); }
+            println!("{}", out.display());
+        }
+        Some("unpack") if (2..=3).contains(&plain.len()) => {
+            let d = crate::package::open(Path::new(plain[1]), plain.get(2).map(Path::new))?;
+            println!("{}", d.source.path.display());
         }
         Some("check") if plain.len() == 2 => {
             let (d, reason) = doc(plain[1])?.flatten_or_last();

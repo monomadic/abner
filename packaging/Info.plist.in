@@ -165,6 +165,18 @@
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
+			<string>Abner Package</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.abner.package</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
 			<string>Video</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
@@ -292,6 +304,23 @@
 				<key>public.filename-extension</key>
 				<array>
 					<string>abner-pipeline</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.abner.package</string>
+			<key>UTTypeDescription</key>
+			<string>Abner Package</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.zip-archive</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>abner-package</string>
 				</array>
 			</dict>
 		</dict>

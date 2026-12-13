@@ -16,6 +16,7 @@ mod dropdown;
 mod export_page;
 mod encode_recovery;
 mod pipeline;
+mod package;
 mod text_edit;
 mod app;
 mod canvas;
@@ -110,6 +111,8 @@ pipelines (no window; MKV exports record theirs, see docs/PIPELINES.md):
   pipeline save MEDIA [OUT]          write it out as a standalone .abner-pipeline
   pipeline find FILE DIR... [--verify]  find the original under DIRs by hash
   pipeline check FILE                what would differ running it here
+  pipeline package FILE [OUT]        pipeline + original + mask PNGs as one .abner-package
+  pipeline unpack PKG [DIR]          unpack a package's original and print its path
 
 capture flags:
   --crop [x,y,w,h]                  open the crop marquee (image pixels)
@@ -277,7 +280,8 @@ pub fn run(registry: abner_processor_api::Registry) -> anyhow::Result<()> {
     let mut videos = Vec::new();
     let cache_bytes = config.frame_cache_bytes();
     // `.abner-pipeline` files restore once the window's runner exists.
-    let (documents, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| pipeline::is_pipeline_file(p));
+    let (documents, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter()
+        .partition(|p| pipeline::is_pipeline_file(p) || package::is_package_file(p));
     for p in &unique_paths(paths) {
         videos.push(load_video(p, cache_bytes)?);
     }
@@ -687,10 +691,16 @@ impl Runner {
 
     fn files_dropped(&mut self, paths: Vec<PathBuf>, replace: bool) {
         // A pipeline file restores its pipeline instead of opening as a clip.
-        let (documents, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| pipeline::is_pipeline_file(p));
+        let (documents, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter()
+            .partition(|p| pipeline::is_pipeline_file(p) || package::is_package_file(p));
         for p in documents {
-            match pipeline::Document::load(&p) {
-                Ok(doc) => self.restore_pipeline(doc, Some(p)),
+            // A package unpacks its original into the cache and restores onto it.
+            let doc = if package::is_package_file(&p) { package::open(&p, None) } else { pipeline::Document::load(&p) };
+            match doc {
+                Ok(doc) => {
+                    let from = if package::is_package_file(&p) { Some(doc.source.path.clone()) } else { Some(p) };
+                    self.restore_pipeline(doc, from);
+                }
                 Err(e) => self.app.alert(format!("{}: {e:#}", p.display())),
             }
         }
@@ -737,6 +747,10 @@ impl Runner {
                 Cmd::OpenFiles => open::choose_files(self.owner),
                 // The panels are AppKit's and modal, so they run here.
                 Cmd::RestorePipeline(doc, from) => self.restore_pipeline(*doc, from),
+                Cmd::SavePackage(suggested) => {
+                    let name = suggested.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    if let Some(path) = open::export_destination(&name, suggested.parent()) { self.app.save_package_to(path); }
+                }
                 Cmd::SavePipeline(suggested) => {
                     let name = suggested.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     if let Some(path) = open::export_destination(&name, suggested.parent()) { self.app.save_pipeline_to(path); }

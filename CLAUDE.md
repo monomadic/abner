@@ -145,7 +145,11 @@ from one to the other, keeping its number.
   finds the original by hash (else asks), opens it and `App::apply_pipeline`
   restores chain + masks (`Panel::restore_chain`), timeline (`Cut::restore`) and
   Export settings, then one alert lists what differs (`Document::mismatches`).
-  `abner pipeline show|save|find|check` is the CLI (find = the file-server search).
+  `abner pipeline show|save|find|check|package|unpack` is the CLI (find = the file-server search).
+  `src/package.rs`: `.abner-package` = stored zip of the flattened document, the
+  original (`media/`) and mask PNGs (`masks/<stage>/<input>.png`, which win over the
+  document's masks on open); opening one unpacks the original into the cache by
+  quick hash and restores onto it (File > Save Package… writes one).
 - `src/recent.rs` — the launch window's recent entries: `~/.config/abner/recent`
   (written by lib.rs on every load, never by `App` — tests must not touch it) and the
   per-file Filmcraft thumbnail workers (probe + decoded frame, no cache). **An entry is a
