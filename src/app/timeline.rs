@@ -1490,8 +1490,10 @@ impl App {
     pub(super) fn build_header(&self, items: &mut Vec<Item>) {
         use figleaf::{Rect, Shape};
         let style = HeaderStyle::get(self.header_theme);
-        items.push(Item::Shape(Shape::rect(Rect::new(0., 0., self.vp.0, HEADER_H)).fill(hex_color(style.panel))));
-        items.push(Item::Shape(Shape::rect(Rect::new(0., HEADER_H - 1., self.vp.0, 1.)).fill(mix(style.panel, 0, 0.2))));
+        // HEADER_H is the export's height too (`header_matches_figma_77_778`).
+        let h = self.header_layout().height;
+        items.push(Item::Shape(Shape::rect(Rect::new(0., 0., self.vp.0, h)).fill(hex_color(style.panel))));
+        items.push(Item::Shape(Shape::rect(Rect::new(0., h - 1., self.vp.0, 1.)).fill(mix(style.panel, 0, 0.2))));
         let can_hover = self.cursor_inside && !self.dropdown_open();
         self.mode_selector().draw(items, self.cursor, can_hover, self.processors.preview_progress(), style);
         for (r, image) in [(self.sidebar_toggle(), &style.sidebar), (self.theme_toggle(), &style.theme), (self.inspector_toggle(), &style.inspector)] {

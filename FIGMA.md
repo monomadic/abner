@@ -486,24 +486,30 @@ The shared ground is currently #1d1b1b. Existing inset versus document-style
 fit policies remain explicit; full Figma canvas-style reconciliation is deferred.
 Change shared styling here rather than introducing a page-local drawing path.
 
-### Header bar (2026-12-13, Abner v2 `77:778`)
+### Header bar (2026-12-14, Abner v2 `77:778`)
 
-The header is one auto-layout row in the Figma: 8-point side padding, 4-point
-gaps, the native lights (62), the sidebar key, a flexible space with 10-point
-side padding, the four 113×30 tabs 6 apart, a blank 62-point slot that mirrors
-the lights, a second flexible space, then the theme and inspector keys. Both
-spaces fill, so the first is 20 points wider than the second; at 1440 the tabs
-start at x=479 (`mode_selector`; `header_matches_figma_77_778` pins it). The
-blank slot goes with the lights in fullscreen. Every key is the 28² `Toggle
-sidebar` instance at y=5.5, its art exported from `1273:14792`, `1275:16632`
-and `1275:17262` in Light and Dark modes (`assets/header-icons/`, 30×29 so the
-keycap's drop shadow is kept; `header_key_art`). A tab's icon, 3-point gap and
-hugging label are centred together in the tab less its 4-point right padding;
-the renderer measures the label (`Item::IconLabel`). Labels are SF Pro Rounded
-Medium 13/16, 0.5 tracking (`HEADER_TAB_FONT`). Dark's selected fill is
+The header's geometry is the figleaf plugin's export of the frame,
+`src/app/header_bar.rs`: generated, so regenerate it from the frame and
+never edit it (it needs figleaf at or past `98a2511`). `shell::HeaderLayout`
+solves it at the window's width and reads the keys, the Page Nav and its
+tab pitch from the solved boxes by node index (the `HeaderLayout` consts:
+re-check them after a re-export that adds or removes nodes). Three things the
+frame can't say are the app's: fullscreen drops the lights and the blank slot
+that mirrors them and both flexible spaces share what they leave; a fifth tab
+(Crop, Mask) keeps the row centred where the four sit; and below the narrowest
+width the row fits, the right-hand keys are pulled back in and the tabs shrink
+(Figma would overflow). Text never moves those boxes, so the app solves with a
+stand-in text backend; the renderer measures the labels when it centres a
+tab's icon and label (`Item::IconLabel`). The frame is 39 tall, so
+`HEADER_H` is 39 (`header_matches_figma_77_778` pins both).
+The export's drawing (`draw_selection`) is one fixed state (Light, Sources
+selected, the frame's Edit / Render labels), so the app draws the state
+itself: the keys' art is exported per theme from `1273:14792`, `1275:16632`
+and `1275:17262` (`assets/header-icons/`, 30×29 so the keycap's drop shadow is
+kept; `header_key_art`), labels are SF Pro Rounded Medium 13/16 with 0.5
+tracking (`HEADER_TAB_FONT`), and Dark's selected fill is
 `topbar/button-bg-selected` #373736 @ 31% composited on black, #111111.
-The labels stay Sources · Timeline · Process · Export (the Figma's are
-Sources · Edit · Render · Export).
+The labels stay Sources · Timeline · Process · Export.
 
 ### Button bar metrics (2026-11-14)
 
