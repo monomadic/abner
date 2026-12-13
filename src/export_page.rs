@@ -249,6 +249,10 @@ pub(crate) struct Page {
     review_pending: bool,
     review_fps: f64,
     review_codec: String,
+    /// An export finished on this page: open the file in the review player at the next
+    /// `poll` while this page is the one shown. Until then the pane holds only the live
+    /// preview frames, a short in-memory tail that cannot be scrubbed or replayed.
+    review_ready: bool,
     /// The Render Log pane for this job: what rendering and encoding
     /// reported. Hidden until an export starts; closing it keeps the lines.
     log: RenderLog,
@@ -303,6 +307,7 @@ impl Default for Page {
             review_pending: false,
             review_fps: 30.,
             review_codec: String::new(),
+            review_ready: false,
             log: RenderLog::default(),
             logged: Default::default(),
             failed: false,
@@ -499,6 +504,7 @@ impl Page {
         std::mem::swap(&mut self.review_pending, &mut other.review_pending);
         std::mem::swap(&mut self.review_codec, &mut other.review_codec);
         std::mem::swap(&mut self.review_fps, &mut other.review_fps);
+        std::mem::swap(&mut self.review_ready, &mut other.review_ready);
         std::mem::swap(&mut self.job, &mut other.job);
         std::mem::swap(&mut self.frames, &mut other.frames);
         std::mem::swap(&mut self.selected, &mut other.selected);
@@ -585,6 +591,7 @@ impl Page {
         self.status = if warnings.is_empty() { format!("Exported {}", path.display()) }
             else { format!("Exported with warnings: {}", path.display()) };
         self.path = Some(path);
+        self.review_ready = true;
         self.take_as_source = self.path.clone();
         self.log_status(LogKind::Info);
     }
@@ -1034,9 +1041,11 @@ impl Page {
         }
         for page in &mut self.history { page.poll_current(&mut Vec::new(), slot); }
         self.poll_current(uploads, slot);
+        if self.review_ready { self.open_output(); }
         if self.review.is_some() || self.preview_source != self.source { self.seek = None; self.original = false; }
     }
     fn open_output(&mut self) {
+        self.review_ready = false;
         let Some(path) = &self.path else { return; };
         match crate::probe::probe(path) {
             Ok(info) => {
@@ -2944,5 +2953,57 @@ mod tests {
             eprintln!("{size} {label}: {frames} frames in {s:.2}s = {:.1} fps", frames as f64 / s);
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    fn poll_for(page: &mut Page, ms: u64) -> Vec<f64> {
+        let end = Instant::now() + std::time::Duration::from_millis(ms);
+        let mut shown = vec![];
+        while Instant::now() < end {
+            page.poll(&mut vec![], 3);
+            if let Some(t) = page.current().map(Page::frame_time) && shown.last() != Some(&t) { shown.push(t); }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        shown
+    }
+
+    /// A finished export is reviewed from the file, not from the live preview's short
+    /// in-memory tail: a seek bar click after the render, then Play, plays the encode on.
+    #[test]
+    fn finished_export_scrubs_and_replays_the_encoded_file() {
+        let dir = std::env::temp_dir().join(format!("abner-review-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("export.mp4");
+        assert!(std::process::Command::new("ffmpeg")
+            .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=4:size=320x180:rate=30",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "30"])
+            .arg(&clip).status().expect("ffmpeg test fixture").success());
+        let mut page = Page::default();
+        page.open = true;
+        page.duration = 4.;
+        // The live preview kept only the last two rendered frames.
+        for count in [118, 119] {
+            let t = count as f64 / 30.;
+            page.frames.push_back(Rendered { pixels: Arc::new(vec![0; 4]), dims: [1, 1], source_pts: t,
+                output_time: t + 1. / 30., count, frame_duration: 1. / 30. });
+        }
+        page.completed_export(clip.clone(), vec![]);
+        page.poll(&mut vec![], 3);
+        assert!(page.review.is_some(), "the finished file opens for review");
+        page.apply(Action::Seek(0.25));
+        poll_for(&mut page, 400);
+        assert!(!page.review_pending, "the seek landed");
+        let landed = Page::frame_time(page.current().unwrap());
+        assert!((landed - 1.).abs() < 0.05, "{landed}");
+        page.apply(Action::Play);
+        let shown = poll_for(&mut page, 700);
+        assert!(page.playing());
+        assert!(shown.len() > 10 && *shown.last().unwrap() > landed + 0.4, "{shown:?}");
+        drop(page);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
