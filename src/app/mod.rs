@@ -329,6 +329,10 @@ pub struct App {
     /// The compare views' B, by `Video::spatial_id` so it survives clips
     /// moving slots; `None` (or B gone, or B = A) is the clip after A.
     pair_b: Option<usize>,
+    /// The metadata edit last written into a source in place, by path: while the
+    /// clip's edit still equals it, the file on disk IS the edit (an ordered
+    /// Matroska trim keeps the timeline's cuts), so nothing is unsaved.
+    on_disk: Option<(std::path::PathBuf, crate::media_io::MetadataEdit)>,
     /// A lone clip opens on the timeline (main.rs turns this on; tests leave
     /// it off so Sources stays the layout they exercise).
     cut_default: bool,
@@ -535,6 +539,7 @@ impl App {
             cut_mode: false,
             shortcut_sheet: false,
             pair_b: None,
+            on_disk: None,
             cut_default: false,
             cut_drag: None,
             cut_tab: 1,
@@ -863,7 +868,6 @@ impl App {
         match action {
             Action::CopySource => self.source_copy.is_some(),
             Action::SaveChanges => self.source_copy.is_some() || self.metadata_edit_for_active().is_none(),
-            Action::Cut(CutAction::SaveProject) => self.source_copy.is_some() || self.metadata_edit_for_active().is_none(),
             Action::UndoMask => !self.can_undo_mask(),
             Action::RedoMask => !self.can_redo_mask(),
             Action::DetectAccept => !matches!(&self.detect.result, Some(Detection::Proposal(review)) if review.added > 0),
@@ -1314,7 +1318,7 @@ impl App {
             Some("Enabled processors require rendering")
         } else if ((slot == self.active && self.export_page.crop.is_some())
             || cut.map_or(video.input_crop.is_some(), |c| !c.crops().is_empty()))
-            && !(slot == self.active && self.metadata_edit_for_active().is_some()) {
+            && !(slot == self.active && self.metadata_edit_raw().is_some()) {
             Some("Crop edits require rendering")
         } else if let Some(c) = cut.filter(|c| (!c.cuts().is_empty() || !c.splits().is_empty()) && !c.copy_ready()) {
             Some(if c.scanning() { "Checking whether cut boundaries are keyframes." } else { "A cut falls between keyframes, so the surrounding frames need re-encoding." })
@@ -1325,6 +1329,8 @@ impl App {
         use crate::processor_gui::ClipStatus;
         if let Some(reason) = self.source_copy_blocker(slot) {
             ClipStatus::Encode(reason)
+        } else if self.in_sync(slot) {
+            ClipStatus::Unmodified
         } else if (slot == self.active && self.metadata_edit_for_active().is_some()) || self.cut.as_ref().is_some_and(|cut| self.cut_video == slot
             && (cut.chapters_edited || !cut.cuts().is_empty() || !cut.splits().is_empty())) {
             ClipStatus::Copy
@@ -1405,7 +1411,21 @@ impl App {
     /// Lossless container metadata edit currently supported for one kept
     /// interval with a single crop. Multi-segment crop schedules need one
     /// output per kept clip and are routed through Export.
+    /// The active clip's unsaved metadata edit: None when there is none, it cannot
+    /// be written losslessly, or the file already holds it (`on_disk`).
     fn metadata_edit_for_active(&self) -> Option<(crate::media_io::MetadataEdit, bool)> {
+        self.metadata_edit_raw().filter(|_| !self.in_sync(self.active))
+    }
+
+    /// The source at `slot` already holds its clip's edit: written in place and
+    /// not changed since.
+    fn in_sync(&self, slot: usize) -> bool {
+        slot == self.active && self.on_disk.as_ref().is_some_and(|(path, edit)|
+            self.videos.get(slot).is_some_and(|v| &v.info.path == path)
+                && self.metadata_edit_raw().is_some_and(|(e, _)| e == *edit))
+    }
+
+    fn metadata_edit_raw(&self) -> Option<(crate::media_io::MetadataEdit, bool)> {
         let video = self.videos.get(self.active)?;
         let ext = video.info.path.extension()?;
         let matroska = ext.eq_ignore_ascii_case("mkv");
@@ -1578,6 +1598,12 @@ impl App {
                 }
                 self.cut = Some(Cut::open(&self.videos[slot].info.path, duration, self.wake.clone()));
                 self.cut_mode = true;
+                // An ordered Matroska trim keeps the cuts on the timeline; what is
+                // written is what is shown, so the clip is back in sync.
+                self.on_disk = None;
+                if matroska && slot == self.active {
+                    self.on_disk = self.metadata_edit_raw().map(|(e, _)| (self.videos[slot].info.path.clone(), e));
+                }
             } else if old_crop.is_some()
                 && let Some(cut) = self.cut.as_mut() {
                 cut.remove_inherited_crop(old_crop.unwrap());
@@ -2319,7 +2345,7 @@ impl App {
             Key::Backspace => {}
             Key::OpenPipeline | Key::Close | Key::ActualSize | Key::CmdDigit(_) | Key::Undo | Key::Redo | Key::Render | Key::PreviousKeyframe | Key::NextKeyframe | Key::KeyframeBack | Key::KeyframeForward | Key::ClipStart | Key::ClipEnd | Key::NextClip | Key::SelectAll | Key::DuplicateSources | Key::OpenFiles | Key::PrevMode | Key::NextMode | Key::Cmd(_) => {} // handled above
             // ⌘S on Sources: the crop as metadata, in a new file (as Timeline's ⌘S).
-            Key::SaveProject => if self.metadata_edit_for_active().is_some() { self.save_metadata_changes(); },
+            Key::SaveProject => if !self.cut_mode && self.metadata_edit_for_active().is_some() { self.save_metadata_changes(); },
             Key::Char('V') => self.mode = self.mode.cycle(-1),
             Key::Char(c @ '1'..='9') => {
                 let idx = c as usize - '1' as usize;
@@ -3771,7 +3797,7 @@ impl App {
         // Disabled Save Changes controls must be inert as well as dimmed.
         // The timeline footer is built as an Action::Cut and does not pass
         // through the generic disabled-action path used by some inspectors.
-        if matches!(action, Action::SaveChanges | Action::Cut(CutAction::SaveProject))
+        if matches!(action, Action::SaveChanges)
             && self.control_dead(&action)
         {
             return;
@@ -4685,7 +4711,7 @@ enum CutAction { TogglePosters, FrameChanges(bool), TimeDisplay(bool),
     Trim(bool),
     /// The start (-1) / end (1) of the clip under the playhead.
     ClipEdge(i32), NextClip, SelectAll,
-    Split, ToggleSplit, Join, Apply, DeletePicked, Undo, Export, SaveProject, EncodeAll, Encode(f64), Snap(Snap), Play, Zoom(bool), Step(i32), Keyframe(i32), Chapter(i32) }
+    Split, ToggleSplit, Join, Apply, DeletePicked, Undo, Export, EncodeAll, Encode(f64), Snap(Snap), Play, Zoom(bool), Step(i32), Keyframe(i32), Chapter(i32) }
 pub(crate) fn contains(r: RectPx, x: f32, y: f32) -> bool {
     x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
 }

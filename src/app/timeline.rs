@@ -231,7 +231,6 @@ impl App {
             Key::ClipEnd => CutAction::ClipEdge(1),
             Key::NextClip => CutAction::NextClip,
             Key::SelectAll => CutAction::SelectAll,
-            Key::SaveProject => CutAction::SaveProject,
             Key::Undo | Key::Char('u' | 'U') => CutAction::Undo,
             Key::Char('k' | 'K') => {
                 let snap = self.cut.as_ref().map(|c| c.snap);
@@ -306,7 +305,6 @@ impl App {
     }
 
     pub(super) fn cut_action(&mut self, action: CutAction) {
-        if action == CutAction::SaveProject { self.save_metadata_changes(); return; }
         if action == CutAction::Export && self.cut.as_ref().is_some_and(|c| !c.crops().is_empty() || c.has_segment_pipelines()) {
             if self.export_timeline_metadata_clips() { return; }
             self.export();
@@ -432,7 +430,6 @@ impl App {
                 if !cut.undo() { cut.status = "Nothing to undo".into(); }
             }
             CutAction::Export => cut.start_export(self.movie_warnings.0.clone()),
-            CutAction::SaveProject => {}
             CutAction::EncodeAll => cut.start_encode(None, self.movie_warnings.0.clone()),
             CutAction::Encode(t) => cut.start_encode(Some(t), self.movie_warnings.0.clone()),
             CutAction::Snap(snap) => cut.snap = snap,
@@ -502,7 +499,6 @@ impl App {
             CutAction::Snap(if keyframe { Snap::Frame } else { Snap::Keyframe }), "K");
         push(self.cut_footer_split(), "Split", false, CutAction::Split, "S");
         push(self.cut_footer_join(), "Join", false, CutAction::Join, "J");
-        push(self.cut_footer_save(), "Save", false, CutAction::SaveProject, "⌘S");
         push(self.cut_footer_delete(), "Delete", false, CutAction::DeletePicked, "");
         push(self.cut_footer_render(), "Repair GOPs", false, CutAction::EncodeAll, "");
         if bar.w >= 900.0 {
@@ -529,8 +525,8 @@ impl App {
     // The four Figma action widths, then the app's additional repair action.
     // At minimum width they share the space left by Fullscreen.
     fn cut_footer_at(&self, index: usize) -> RectPx {
-        let mut widths = [90., 80.5, 100., 100., 124.];
-        let available = self.vp.0 - 32. - 5. * FOOTER_GAP - FOOTER_BUTTON_W - 8.;
+        let mut widths = [90., 80.5, 100., 124.];
+        let available = self.vp.0 - 32. - 4. * FOOTER_GAP - FOOTER_BUTTON_W - 8.;
         let scale = ((available - widths[0]) / widths[1..].iter().sum::<f32>()).clamp(0., 1.);
         for width in &mut widths[1..] { *width *= scale; }
         let mut r = footer_button(self.vp, None, widths[index]);
@@ -540,9 +536,8 @@ impl App {
 
     fn cut_footer_split(&self) -> RectPx { self.cut_footer_at(0) }
     pub(super) fn cut_footer_join(&self) -> RectPx { self.cut_footer_at(1) }
-    fn cut_footer_save(&self) -> RectPx { self.cut_footer_at(2) }
-    pub(super) fn cut_footer_delete(&self) -> RectPx { self.cut_footer_at(3) }
-    pub(super) fn cut_footer_render(&self) -> RectPx { self.cut_footer_at(4) }
+    pub(super) fn cut_footer_delete(&self) -> RectPx { self.cut_footer_at(2) }
+    pub(super) fn cut_footer_render(&self) -> RectPx { self.cut_footer_at(3) }
 
     /// The clock follows the step controls.
     pub(super) fn cut_clock_x(&self) -> f32 {
@@ -1568,11 +1563,8 @@ impl App {
                 self.draw_cut_control(items, control);
             }
         }
-        if let Some(control) = controls.iter().find(|c| matches!(c.action, Action::Cut(CutAction::SaveProject))) {
-            self.draw_disabled_save_tooltip(items, control, false);
-        }
         // Icon buttons carry no words, so the hovered one names itself.
-        if let Some(c) = controls.iter().find(|c| matches!(c.action, Action::Cut(a) if !matches!(a, CutAction::Undo | CutAction::Export | CutAction::Split | CutAction::Join | CutAction::DeletePicked | CutAction::SaveProject))
+        if let Some(c) = controls.iter().find(|c| matches!(c.action, Action::Cut(a) if !matches!(a, CutAction::Undo | CutAction::Export | CutAction::Split | CutAction::Join | CutAction::DeletePicked))
             && contains(c.r, self.cursor.0, self.cursor.1) && self.cursor_inside) {
             let text = if c.hint.is_empty() { c.label.clone() } else { format!("{}  ·  {}", c.label, c.hint) };
             let right = c.r.x + c.r.w / 2.0 > vp.0 - 140.0;
@@ -1628,10 +1620,6 @@ impl App {
             }
             // Only the footer carries Split now.
             CutAction::Split => draw_cut_footer_button(items, r, &control.label, control.hint, true, hovered, false),
-            CutAction::SaveProject => {
-                let dead = self.control_dead(&control.action);
-                draw_cut_footer_button(items, r, &control.label, control.hint, false, hovered && !dead, dead);
-            }
             CutAction::DeletePicked => {
                 let dead = self.cut_picks.is_empty();
                 draw_cut_footer_button(items, r, &control.label, control.hint, false, hovered && !dead, dead);
