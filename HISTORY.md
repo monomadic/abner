@@ -1,5 +1,33 @@
 # abner — history
 
+## 2026-12-13 — One meaning per verb and per key; ⌘Z reopens a closed clip
+
+From a UI review (items 1–4). Each fixes a place where the same word or key did
+different things depending on the page.
+
+- **Words.** The tabs read Sources · Timeline · Process · Export (they read
+  Sources · Edit · Render, from the Signal header design, while code and docs said
+  Timeline / Process). "Render" meant four things: the Process tab, Timeline's
+  file-writing button, Sources' "Render Copy", and Process's segment preview. Now
+  file-writing buttons are **Save Copy** / **Save Cut** (⌘R) and **Export** (⌘E);
+  Process's segment button is **Segment** (⇧P) and its rail heading **Previews**.
+  ⌘R does nothing on Process, so it always writes a file. File names keep
+  `.render.` so existing outputs and numbering still match.
+- **Closing a clip.** `close_active` dropped the timeline edit whatever clip was
+  closed, and a bare ⌫ on Sources closed the focused clip with no way back. The
+  edit now follows its clip (close, duplicate and add all shift `cut_video`), ⌫
+  no longer closes, and ⌘Z reopens the last ⌘W'd clip with its crop, mask and
+  edit (`App::closed`, 16 deep, decoders not kept).
+- **Keys.** Space toggled the focused stage on Process (2026-11, `9017afa`); it is
+  play / pause there too, and B bypasses. `[`/`]` were brush size in the mask
+  editor and source walking on Process; they are speed everywhere (brush is
+  `+`/`-`). ⌫ reset speed off the timeline; `\` does now. ←/→ seeked a second on
+  Sources and stepped a frame on Timeline and Process; they step a frame
+  everywhere, ↑/↓ take the `seek_step` jump, and ⇧-arrows are keyframes on Sources
+  as on Timeline and Export.
+- **Discoverability.** `?` draws the page's shortcuts beside the shared ones
+  (`src/shortcuts.rs`), and a header tab's tooltip names its key.
+
 ## 2026-12-13 — The four failing app tests
 
 Four `app::tests` had failed since the Render page commits `f931ade` and

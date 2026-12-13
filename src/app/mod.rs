@@ -203,6 +203,22 @@ pub struct Video {
 
 type FramePngResult = Result<(Vec<u8>, u32, u32), String>;
 
+/// Closed clips kept for ⌘Z. Each holds its media description and edits,
+/// not its decoder: reopening spawns a fresh player.
+const CLOSED_KEEP: usize = 16;
+
+/// A clip closed with ⌘W: everything `reopen_closed` needs to put it back.
+struct ClosedClip {
+    index: usize,
+    info: VideoInfo,
+    input_crop: Option<Crop>,
+    spatial_id: usize,
+    linked_copy: bool,
+    mask: Option<Mask>,
+    /// The timeline edit, when the closed clip was the one it belongs to.
+    cut: Option<Cut>,
+}
+
 struct SegmentDialog {
     panel: crate::processor_gui::Panel,
     start: f64,
@@ -277,13 +293,20 @@ pub struct App {
     /// The same for a press on the player, where a double-click is fullscreen.
     canvas_click: Option<(std::time::Instant, (f32, f32))>,
     /// Cut mode (`T`): the timeline edit of ONE clip. The model outlives
-    /// leaving the mode, so a detour through Input doesn't lose the edit;
-    /// it is dropped when the clip list changes.
+    /// leaving the mode, so a detour through Input doesn't lose the edit,
+    /// and it follows its clip (`cut_video`) when other clips are added,
+    /// duplicated or closed. Closing its own clip moves it into `closed`.
     cut: Option<Cut>,
     cut_video: usize,
+    /// Clips closed with ⌘W, newest last, for ⌘Z to reopen with their mask,
+    /// crop and timeline edit (`reopen_closed`). Bounded by `CLOSED_KEEP`.
+    closed: Vec<ClosedClip>,
     /// The focused clip's keyframes for ⌥← / ⌥→ off the timeline.
     key_index: Option<KeyIndex>,
     cut_mode: bool,
+    /// `?`: the keyboard shortcuts for the page on top of everything
+    /// (`draw_shortcut_sheet`). Any key or click closes it.
+    shortcut_sheet: bool,
     /// A lone clip opens on the timeline (main.rs turns this on; tests leave
     /// it off so Sources stays the layout they exercise).
     cut_default: bool,
@@ -347,9 +370,9 @@ pub struct App {
     /// Content point (0..1 of the video) held at the view's center. All
     /// videos share it, so pan/zoom stays position-synced across streams.
     center: (f32, f32),
-    /// Playback rate multiplier (`[`/`]`, Backspace resets).
+    /// Playback rate multiplier (`[`/`]`, `\` resets).
     speed: f64,
-    /// Seconds per ← / → (config `playback.seek_step`).
+    /// Seconds per ↑ / ↓ (config `playback.seek_step`).
     seek_step: f64,
     /// Per-clip decoded-frame cache budget (`playback.frame_cache_mb`).
     cache_bytes: usize,
@@ -483,8 +506,10 @@ impl App {
             canvas_click: None,
             cut: None,
             cut_video: 0,
+            closed: Vec::new(),
             key_index: None,
             cut_mode: false,
+            shortcut_sheet: false,
             cut_default: false,
             cut_drag: None,
             cut_tab: 1,
@@ -998,10 +1023,7 @@ impl App {
         self.export_page.new_source();
         let incoming = self.videos.len();
         self.segment_dialog = None;
-        // Appending a render leaves the edited source in its original slot.
-        if self.cut.as_ref().is_none_or(|c| c.pipelines().is_empty()) {
-            self.cut = None;
-        }
+        // Arrivals are appended, so the timeline edit keeps its clip's slot.
         self.cut_mode = false;
         self.rail.status.clear();
         self.rail.scroll = 0.0;
@@ -1053,7 +1075,9 @@ impl App {
         self.videos.insert(destination, copy);
         self.masks.insert(destination, mask);
         self.segment_dialog = None;
-        self.cut = None;
+        // The timeline edit stays with its clip, which may have moved up.
+        if self.cut.is_some() && self.cut_video >= destination { self.cut_video += 1; }
+        self.cut_mode = false;
         // Insertion changes texture slots, including for paused survivors.
         for v in &mut self.videos { v.delivered = false; }
         self.seek_all(self.t, true);
@@ -1081,10 +1105,18 @@ impl App {
             return;
         }
         let idx = self.active.min(self.videos.len() - 1);
-        self.videos.remove(idx);
-        self.masks.remove(idx);
+        let video = self.videos.remove(idx);
+        let mask = self.masks.remove(idx);
+        // Only the closed clip's own timeline edit goes with it; another
+        // clip's edit follows that clip down a slot.
+        let cut = if self.cut_video == idx { self.cut.take() } else {
+            if self.cut.is_some() && self.cut_video > idx { self.cut_video -= 1; }
+            None
+        };
+        if self.closed.len() == CLOSED_KEEP { self.closed.remove(0); }
+        self.closed.push(ClosedClip { index: idx, info: video.info, input_crop: video.input_crop,
+            spatial_id: video.spatial_id, linked_copy: video.linked_copy, mask, cut });
         self.segment_dialog = None;
-        self.cut = None;
         self.cut_mode = false;
         self.cmds.push(Cmd::VideosChanged);
         self.mouse_up();
@@ -1113,6 +1145,48 @@ impl App {
         }
     }
 
+    /// ⌘Z after ⌘W: put the most recently closed clip back in its slot,
+    /// with its mask, crop and timeline edit. False when nothing is closed.
+    fn reopen_closed(&mut self) -> bool {
+        let Some(c) = self.closed.pop() else { return false };
+        let Some(player) = Player::spawn(&c.info.path, c.info.width, c.info.height,
+            crate::probe::vt_accel(&c.info.codec), c.info.rotation, self.cache_bytes) else {
+            self.notify(format!("Could not reopen {}: decoder unavailable", name_of(&c.info.path)));
+            return true;
+        };
+        let video = Video { spatial_id: c.spatial_id, input_crop: c.input_crop, linked_copy: c.linked_copy,
+            info: c.info, player, shown_pts: 0.0, delivered: false, pending: false,
+            seeking: false, stale: false, seek_sent: Instant::now(), last_frame: None };
+        let idx = c.index.min(self.videos.len());
+        if self.videos.is_empty() {
+            self.add_videos(vec![video], false);
+        } else {
+            self.finish_editor(false);
+            self.videos.insert(idx, video);
+            self.masks.insert(idx, None);
+            self.segment_dialog = None;
+            self.cut_mode = false;
+            if self.cut.is_some() && self.cut_video >= idx { self.cut_video += 1; }
+            self.fps = Self::fps_of(&self.videos);
+            self.wrap = Self::wrap_of(&self.videos);
+            // Insertion changes texture slots, as a duplicate does.
+            for v in &mut self.videos { v.delivered = false; }
+            self.seek_all(self.t, true);
+            self.select(idx);
+            self.cmds.push(Cmd::VideosChanged);
+        }
+        self.masks[idx] = c.mask;
+        if let Some(cut) = c.cut {
+            if self.cut.is_none() {
+                self.cut = Some(cut);
+                self.cut_video = idx;
+            } else {
+                self.notify("Reopened without its timeline edit: another clip's edit is open".into());
+            }
+        }
+        true
+    }
+
     /// A file drag entered or left the window (winit's `HoveredFile` /
     /// `HoveredFileCancelled`).
     pub fn set_drag_hover(&mut self, on: bool) {
@@ -1138,7 +1212,8 @@ impl App {
         if self.mask_mode {
             EditHistory { undo: self.can_undo_mask(), redo: self.can_redo_mask() }
         } else {
-            EditHistory { undo: self.cut_mode && self.cut.as_ref().is_some_and(Cut::can_undo), redo: false }
+            let reopen = !self.cut_mode && self.editor.is_none() && !self.closed.is_empty();
+            EditHistory { undo: reopen || self.cut_mode && self.cut.as_ref().is_some_and(Cut::can_undo), redo: false }
         }
     }
 
@@ -1246,7 +1321,7 @@ impl App {
             };
             let info = video.info.clone();
             let registry = self.processors.export_setup().0;
-            self.notify("Rendering timeline pipelines…".into());
+            self.notify("Saving cut through its segment pipelines…".into());
             let warnings = self.movie_warnings.0.clone();
             self.source_copy = Some(Job::spawn(&self.wake, move |_cancel| {
                 crate::media_io::next_render_path(&info.path.with_extension("mov"))
@@ -1267,7 +1342,7 @@ impl App {
                 Ok(job) => job,
                 Err(error) => { self.notify(format!("Could not save crop render: {error:#}")); return; }
             };
-            self.notify("Rendering cropped source…".into());
+            self.notify("Saving cropped copy…".into());
             let warnings = self.movie_warnings.0.clone();
             self.source_copy = Some(Job::spawn(&self.wake, move |_cancel| {
                 job.run(&Default::default(), &warnings).map(Cmd::OpenExportAsSource)
@@ -1287,7 +1362,7 @@ impl App {
             }
         } else { None };
         let warnings = self.movie_warnings.0.clone();
-        self.notify(if render.is_some() { "Rendering timeline…" } else { "Copying source…" }.into());
+        self.notify(if render.is_some() { "Saving cut…" } else { "Saving copy…" }.into());
         self.source_copy = Some(Job::spawn(&self.wake, move |_cancel| {
             match render {
                 Some(job) => job.run(&Default::default(), &warnings).map(Cmd::OpenExportAsSource),
@@ -1485,7 +1560,7 @@ impl App {
         if !self.ready() { return; }
         if let Some(cut) = self.cut.as_ref().filter(|_| self.cut_video == self.active)
             && cut.has_segment_pipelines() {
-            self.export_page.status = "Render the segment pipelines on Timeline, then export the rendered source.".into();
+            self.export_page.status = "Save Cut on Timeline (it applies the segment pipelines), then export the saved file.".into();
             return;
         }
         self.update_export_copy_availability();
@@ -1955,6 +2030,14 @@ impl App {
             return;
         }
         if self.processors.modal_open() { self.processors.key(k); return; }
+        // `?` shows the page's shortcuts; the next key closes them (and acts,
+        // unless it is `?` or Esc).
+        if std::mem::take(&mut self.shortcut_sheet) {
+            if matches!(k, Key::Escape | Key::Char('?')) { return; }
+        } else if k == Key::Char('?') && !self.editing_text() {
+            self.shortcut_sheet = true;
+            return;
+        }
         if (self.export_page.dropdown_open() || self.export_page.editing_filename()) && self.export_page.key(k) { return; }
         if self.editor.is_some() {
             if self.mask_page.leave_prompt.is_some() {
@@ -2014,15 +2097,11 @@ impl App {
             self.apply_processor_transport();
             return;
         }
-        // The Process page's own keys: [ ] walk the sources, + duplicates
-        // (the arrows step a frame inside the panel).
-        if self.processors.open && self.ready() && !self.mask_mode {
-            match k {
-                Key::Char('[') => { self.select((self.active + self.videos.len() - 1) % self.videos.len()); return; }
-                Key::Char(']') => { self.select((self.active + 1) % self.videos.len()); return; }
-                Key::Char('+' | '=') => { self.duplicate_sources(); return; }
-                _ => {}
-            }
+        // The Process page's own keys: + duplicates (the arrows step a frame
+        // inside the panel; [ ] are playback speed, as on every page).
+        if self.processors.open && self.ready() && !self.mask_mode && matches!(k, Key::Char('+' | '=')) {
+            self.duplicate_sources();
+            return;
         }
         if k == Key::OpenFiles {
             self.cmds.push(Cmd::OpenFiles);
@@ -2048,6 +2127,7 @@ impl App {
                 // Nothing left to close: ⌘W on the empty window closes
                 // it, which for a one-window app is quitting.
                 Key::Close => self.cmds.push(Cmd::CloseWindow),
+                Key::Undo => { self.reopen_closed(); }
                 Key::Escape => {
                     if self.fullscreen {
                         self.fullscreen = false;
@@ -2062,12 +2142,13 @@ impl App {
             }
             return;
         }
-        if k == Key::Backspace && !self.cut_mode && !self.mask_mode {
+        if k == Key::Close {
             self.close_active();
             return;
         }
-        if k == Key::Close {
-            self.close_active();
+        // Off the timeline and the mask editor (which keep their own undo),
+        // ⌘Z reopens the clip ⌘W closed last.
+        if k == Key::Undo && !self.cut_mode && !self.mask_mode && self.editor.is_none() && self.reopen_closed() {
             return;
         }
         if k == self.keys.fullscreen_video {
@@ -2083,8 +2164,10 @@ impl App {
             self.activate(Action::OpenPipeline);
             return;
         }
-        if !self.cut_mode {
-            k = match k { Key::PreviousKeyframe => Key::Left, Key::NextKeyframe => Key::Right, k => k };
+        // ⇧← / ⇧→ step a keyframe here as on Timeline and Export (⌥ too).
+        if !self.cut_mode && matches!(k, Key::PreviousKeyframe | Key::NextKeyframe) {
+            self.keyframe_step(if k == Key::NextKeyframe { 1 } else { -1 });
+            return;
         }
         if !self.mask_mode && matches!(k, Key::Char('t' | 'T')) {
             self.set_cut_mode(!self.cut_mode);
@@ -2114,8 +2197,8 @@ impl App {
         }
         if self.mask_mode {
             match k {
-                Key::Char(']' | '+' | '=') => { self.resize_brush(1.25); return; }
-                Key::Char('[' | '-' | '_') => { self.resize_brush(0.8); return; }
+                Key::Char('+' | '=') => { self.resize_brush(1.25); return; }
+                Key::Char('-' | '_') => { self.resize_brush(0.8); return; }
                 Key::Char('c' | 'C') => { self.toggle_crop(); return; }
                 Key::Char('s' | 'S') => { self.save_mask(); return; }
                 Key::Char('d' | 'D') if self.crop.is_none() => { self.toggle_detection_panel(); return; }
@@ -2134,8 +2217,12 @@ impl App {
         match k {
             Key::Space => self.playing = !self.playing,
             Key::Enter | Key::Tab => {} // bindable, handled above
-            Key::Left => self.seek_by(-self.seek_step),
-            Key::Right => self.seek_by(self.seek_step),
+            // The arrows step a frame on every page; ↑ / ↓ jump
+            // `playback.seek_step` seconds (forward / back, as mpv does).
+            Key::Left => self.step(-1),
+            Key::Right => self.step(1),
+            Key::Up => self.seek_by(self.seek_step),
+            Key::Down => self.seek_by(-self.seek_step),
             Key::Escape => {
                 if self.fullscreen {
                     self.fullscreen = false;
@@ -2143,8 +2230,10 @@ impl App {
                     self.cmds.push(Cmd::ToggleFullscreen);
                 }
             }
-            Key::Backspace => self.speed = 1.0,
-            Key::OpenPipeline | Key::Up | Key::Down | Key::Close | Key::ActualSize | Key::CmdDigit(_) | Key::Undo | Key::Redo | Key::Render | Key::SaveProject | Key::PreviousKeyframe | Key::NextKeyframe | Key::KeyframeBack | Key::KeyframeForward | Key::ClipStart | Key::ClipEnd | Key::NextClip | Key::SelectAll | Key::DuplicateSources | Key::OpenFiles | Key::PrevMode | Key::NextMode | Key::Cmd(_) => {} // handled above
+            // ⌫ deletes the picked item where there is one (Timeline, the
+            // Process chain) and does nothing here: it never closes a clip.
+            Key::Backspace => {}
+            Key::OpenPipeline | Key::Close | Key::ActualSize | Key::CmdDigit(_) | Key::Undo | Key::Redo | Key::Render | Key::SaveProject | Key::PreviousKeyframe | Key::NextKeyframe | Key::KeyframeBack | Key::KeyframeForward | Key::ClipStart | Key::ClipEnd | Key::NextClip | Key::SelectAll | Key::DuplicateSources | Key::OpenFiles | Key::PrevMode | Key::NextMode | Key::Cmd(_) => {} // handled above
             Key::Char('V') => self.mode = self.mode.cycle(-1),
             Key::Char(c @ '1'..='9') => {
                 let idx = c as usize - '1' as usize;
@@ -2161,6 +2250,7 @@ impl App {
                     self.zoom = 1.0;
                     self.center = (0.5, 0.5);
                 }
+                '\\' => self.speed = 1.0,
                 '[' => self.speed = (self.speed / 1.25).max(0.25),
                 ']' => self.speed = (self.speed * 1.25).min(4.0),
                 ',' | '<' => self.step(-1),
@@ -2337,6 +2427,8 @@ impl App {
     /// = ⇧ held: a clip click picks every clip from the newest pick through
     /// the clicked one.
     pub fn mouse_down_with_mods(&mut self, x: f32, y: f32, alt: bool, cmd: bool, shift: bool) {
+        // A click anywhere puts the shortcut sheet away and does nothing else.
+        if std::mem::take(&mut self.shortcut_sheet) { return; }
         self.press_cmd = cmd;
         self.press_shift = shift;
         if self.segment_dialog.is_none() && alt && self.show_ui && matches!(self.workspace_mode(), WorkspacePage::Sources | WorkspacePage::Timeline) && !self.workspace().mini && contains(self.workspace().source_list_clip(), x, y) {
@@ -3327,6 +3419,7 @@ impl App {
                 crate::workspace_theme::light(&mut items[timeline.end..]);
             }
             self.build_header(&mut items);
+            self.draw_tab_tooltip(&mut items);
             let after_header = items.len();
             if !self.export_page.open && !self.processors.open { self.build_status_line(&mut items, vp); }
             if self.ready() {
@@ -3368,6 +3461,7 @@ impl App {
                 crate::workspace_theme::light(&mut items[overlay_start..]);
             }
         }
+        if self.shortcut_sheet { self.draw_shortcut_sheet(&mut items, vp); }
         let animating = self.export_page.has_jobs() || self.export_page.playing() || self.processors.animating()
             || (self.export_page.open && self.export_page.queue_fold.animating())
             || self.playing
@@ -3920,6 +4014,52 @@ impl App {
         }
     }
 
+    /// The hovered header tab names the key that opens its page.
+    fn draw_tab_tooltip(&self, items: &mut Vec<Item>) {
+        if !self.cursor_inside || self.dropdown_open() { return; }
+        let Some((r, page)) = self.mode_selector().controls().into_iter().find_map(|c| match c.action {
+            Action::Tool(page) if contains(c.r, self.cursor.0, self.cursor.1) => Some((c.r, page)),
+            _ => None,
+        }) else { return };
+        let Some(key) = crate::shortcuts::tab_key(page) else { return };
+        items.push(Item::Text(TextItem { tooltip: true, align: Align::Center, valign: VAlign::Middle,
+            bg: Some(TextBg { radius: 5., pad_x: 8., pad_y: 5., ..TextBg::new(hex_color(0x26282b)) }),
+            ..TextItem::new(r.x + r.w / 2., r.y + r.h + 16., 10.5, hex_color(CUT_INK),
+                format!("{} · {key}   ? all shortcuts", page.label())) }));
+    }
+
+    /// `?`: the shared keys beside the page's own, on a panel over the
+    /// whole window. Rows come from `crate::shortcuts`.
+    fn draw_shortcut_sheet(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
+        use crate::shortcuts;
+        let page = self.workspace_mode();
+        let columns = [("EVERY PAGE", shortcuts::GLOBAL), (page.label(), shortcuts::page(page))];
+        const ROW: f32 = 21.;
+        const KEYS_W: f32 = 92.;
+        let col_w = ((vp.0 - 120.) / 2.).clamp(160., 340.);
+        let rows = columns.iter().map(|(_, r)| r.len()).max().unwrap_or(0) as f32;
+        let (w, h) = (2. * col_w + 72., (84. + rows * ROW).min(vp.1 - 32.));
+        let (x0, y0) = (((vp.0 - w) / 2.).max(16.), ((vp.1 - h) / 2.).max(16.));
+        items.push(Item::Clip(None));
+        items.push(Item::Rect(RectItem::new(RectPx { x: 0., y: 0., w: vp.0, h: vp.1 }, [0., 0., 0., 0.72])));
+        let panel = RectPx { x: x0, y: y0, w, h };
+        items.push(Item::Rect(RectItem { radius: 12., border_w: 1., border_color: hex_color(0x3a3a3a),
+            ..RectItem::new(panel, hex_color(0x161616)) }));
+        ui_label(items, x0 + 24., y0 + 26., 13., WORKSPACE_TEXT, "Keyboard shortcuts", Align::Left, w / 2.);
+        ui_label(items, x0 + w - 24., y0 + 26., 10., WORKSPACE_MUTED, "any key or click closes", Align::Right, w / 2. - 24.);
+        items.push(Item::Clip(Some(panel)));
+        for (i, (title, rows)) in columns.into_iter().enumerate() {
+            let x = x0 + 24. + i as f32 * (col_w + 24.);
+            ui_label(items, x, y0 + 56., 10., WORKSPACE_MUTED, title.to_uppercase(), Align::Left, col_w);
+            for (j, (keys, what)) in rows.iter().enumerate() {
+                let y = y0 + 78. + j as f32 * ROW;
+                ui_label(items, x, y, 11., WORKSPACE_TEXT, *keys, Align::Left, KEYS_W - 8.);
+                ui_label(items, x + KEYS_W, y, 11., WORKSPACE_DIM, *what, Align::Left, col_w - KEYS_W);
+            }
+        }
+        items.push(Item::Clip(None));
+    }
+
     fn build_hud(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
         let l = self.workspace();
         let panel = WORKSPACE_PANEL;
@@ -4016,9 +4156,9 @@ impl WorkspacePage {
         Self::ORDER.into_iter().filter(move |p| !matches!(p, Self::Crop | Self::Mask) || *p == self)
     }
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Sources => "Sources", Self::Timeline => "Edit", Self::Process => "Render",
+            Self::Sources => "Sources", Self::Timeline => "Timeline", Self::Process => "Process",
             Self::Export => "Export", Self::Crop => "Crop", Self::Mask => "Mask",
         }
     }

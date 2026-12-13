@@ -337,7 +337,7 @@ impl App {
             let export = bar.trailing_shortcut(if compact { 58. } else { 94. });
             let width = if self.cut_mode { 88. } else if compact { 72. } else { 114. };
             let render = bar.shortcut(export.x - ButtonBar::GAP - width, width);
-            out.push(Control::new(render, if self.cut_mode { "Render" } else { "Render Copy" }, false, Action::CopySource));
+            out.push(Control::new(render, if self.cut_mode { "Save Cut" } else { "Save Copy" }, false, Action::CopySource));
             out.push(Control::new(export, "Export", false, Action::Export));
         }
         if l.grip.h > 0.0 {

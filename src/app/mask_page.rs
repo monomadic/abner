@@ -352,7 +352,7 @@ impl App {
                 c.draw(items, hovered, false);
             }
             head(items, 408., "SHORTCUTS");
-            for (i, (k, a)) in [("drag", "paint"), ("B  E", "brush, eraser"), ("[  ]", "brush size"), ("⌘Z", "undo"), ("D", "autodetect"), ("Enter", "done, render frame"), ("esc", "cancel")].into_iter().enumerate() {
+            for (i, (k, a)) in [("drag", "paint"), ("B  E", "brush, eraser"), ("+  -", "brush size"), ("⌘Z", "undo"), ("D", "autodetect"), ("Enter", "done, render frame"), ("esc", "cancel")].into_iter().enumerate() {
                 let y = s.y + 428. + i as f32 * 17.;
                 ui_label(items, x, y, 10., WORKSPACE_TEXT, k, Align::Left, 60.);
                 ui_label(items, x + 64., y, 10., WORKSPACE_MUTED, a, Align::Left, (w - 64.).max(1.));

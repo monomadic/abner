@@ -1951,7 +1951,7 @@
                 let copy = controls.iter().find(|c| matches!(c.action, Action::CopySource)).unwrap();
                 let bar = app.workspace().surface.button_bar.unwrap();
                 let content = bar.content();
-                assert_eq!(copy.label, if cut_mode { "Render" } else { "Render Copy" });
+                assert_eq!(copy.label, if cut_mode { "Save Cut" } else { "Save Copy" });
                 assert!(copy.r.x >= content.x && copy.r.x + copy.r.w <= content.x + content.w);
                 let export = controls.iter().find(|c| matches!(c.action, Action::Export)).unwrap();
                 assert_eq!(copy.r.x + copy.r.w + ButtonBar::GAP, export.r.x);
@@ -2239,12 +2239,16 @@
         pointer_down(&mut app, 160.0, 90.0);
         app.mouse_up();
         assert!(app.masks[0].as_ref().unwrap().revision > 0);
-        // [ and ] size the brush.
+        // + and - size the brush; [ and ] stay playback speed.
         let brush = app.mask_page.brush_diameter;
-        app.key(Key::Char(']'));
+        app.key(Key::Char('+'));
         assert!(app.mask_page.brush_diameter > brush);
-        app.key(Key::Char('['));
+        app.key(Key::Char('-'));
         assert!((app.mask_page.brush_diameter - brush).abs() < 0.01);
+        app.key(Key::Char(']'));
+        assert!((app.mask_page.brush_diameter - brush).abs() < 0.01);
+        assert!(app.speed > 1.0);
+        app.key(Key::Char('\\'));
         // Leaving mask mode lets the retained frames go.
         app.key(Key::Char('m'));
         assert!(app.videos.iter().all(|v| v.last_frame.is_none()));
@@ -4314,16 +4318,18 @@
     }
 
     #[test]
-    fn backspace_closes_focused_source_and_leaves_empty_window_open() {
+    fn close_shuts_the_focused_source_and_leaves_empty_window_open() {
         let Some(clip) = test_clip() else { return };
         let mut app = mk_app(&clip, 3);
         app.key(Key::Char('2'));
         app.key(Key::Backspace);
+        assert_eq!(app.videos.len(), 3, "a bare ⌫ never closes a clip");
+        app.key(Key::Close);
         assert_eq!(app.videos.len(), 2);
         assert_eq!(app.active, 1);
         assert!(app.take_cmds().iter().any(|c| matches!(c, Cmd::VideosChanged)));
-        app.key(Key::Backspace);
-        app.key(Key::Backspace);
+        app.key(Key::Close);
+        app.key(Key::Close);
         assert!(!app.ready());
         app.take_cmds();
         app.key(Key::Backspace);
@@ -4453,9 +4459,87 @@
             "clock should run at 1.5625×: advanced {advanced:.5}"
         );
         app.key(Key::Char('m'));
-        app.key(Key::Backspace);
+        app.key(Key::Char('\\'));
         assert!((app.speed - 1.0).abs() < 1e-9);
         assert_eq!(app.videos.len(), 2, "mask mode retains speed reset");
+    }
+
+    /// The `GLOBAL` rows of `crate::shortcuts`, checked against what the
+    /// keys do on Sources, Timeline and Process.
+    #[test]
+    fn shared_keys_mean_the_same_on_every_page() {
+        let Some(clip) = test_clip() else { return };
+        let mut app = mk_app(&clip, 2);
+        assert!(tick_until(&mut app, Duration::from_secs(10), |a| a.started), "playback never started");
+        for page in [WorkspacePage::Sources, WorkspacePage::Timeline, WorkspacePage::Process] {
+            app.select_workspace_mode(page);
+            let _ = app.tick(0.0, (1280.0, 800.0), 2.0);
+            assert_eq!(app.workspace_mode(), page);
+            let playing = app.playing;
+            app.key(Key::Space);
+            assert_eq!(app.playing, !playing, "Space plays / pauses on {page:?}");
+            app.key(Key::Space);
+            app.key(Key::Char(']'));
+            assert!(app.speed > 1.0, "] is faster on {page:?}");
+            app.key(Key::Char('\\'));
+            assert!((app.speed - 1.0).abs() < 1e-9, "\\ resets speed on {page:?}");
+            app.key(Key::Backspace);
+            assert_eq!(app.videos.len(), 2, "⌫ closes nothing on {page:?}");
+            app.key(Key::Char('?'));
+            assert!(app.shortcut_sheet, "? shows the sheet on {page:?}");
+            let mut items = Vec::new();
+            app.draw_shortcut_sheet(&mut items, (1280.0, 800.0));
+            assert!(items.iter().any(|i| matches!(i, Item::Text(t) if t.text == "Play / pause")));
+            app.key(Key::Escape);
+            assert!(!app.shortcut_sheet);
+            assert_eq!(app.workspace_mode(), page, "the Esc that closes the sheet does nothing else");
+        }
+        // The arrows step a frame on Sources too (they used to seek a second).
+        app.select_workspace_mode(WorkspacePage::Sources);
+        app.playing = false;
+        assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.videos.iter().all(|v| v.delivered)));
+        let t = app.t;
+        app.key(Key::Right);
+        assert!(app.t > t && app.t - t < 1.5 / app.fps, "→ steps one frame: {t} → {}", app.t);
+    }
+
+    #[test]
+    fn closing_a_clip_keeps_other_edits_and_undo_reopens_it() {
+        let Some(clip) = test_clip() else { return };
+        let mut app = mk_app(&clip, 3);
+        // A timeline edit on clip 3.
+        app.key(Key::Char('3'));
+        app.set_cut_mode(true);
+        assert_eq!(app.cut_video, 2);
+        app.set_cut_mode(false);
+        let path = app.cut.as_ref().unwrap().path.clone();
+        // Closing clip 1 keeps clip 3's edit, now in slot 2.
+        app.key(Key::Char('1'));
+        app.key(Key::Close);
+        assert_eq!(app.videos.len(), 2);
+        assert_eq!(app.cut_video, 1);
+        assert_eq!(app.cut.as_ref().unwrap().path, path);
+        assert!(app.edit_history().undo, "Edit > Undo offers the reopen");
+        // ⌘Z reopens it in its slot; the edit follows clip 3 back up.
+        let spatial = app.closed.last().unwrap().spatial_id;
+        app.key(Key::Undo);
+        assert_eq!(app.videos.len(), 3);
+        assert_eq!(app.active, 0);
+        assert_eq!(app.videos[0].spatial_id, spatial);
+        assert_eq!(app.cut_video, 2);
+        // Closing clip 3 takes its edit along, and undo brings both back.
+        app.key(Key::Char('3'));
+        app.key(Key::Close);
+        assert!(app.cut.is_none());
+        app.key(Key::Undo);
+        assert_eq!(app.cut_video, 2);
+        assert!(app.cut.is_some());
+        // Undo also works from the empty window.
+        for _ in 0..3 { app.key(Key::Close); }
+        assert!(!app.ready());
+        app.key(Key::Undo);
+        assert!(app.ready());
+        assert!(!app.edit_history().undo || !app.closed.is_empty());
     }
 
     /// R49's test clips (R54 step 4), each a stream whose real frame times the header's

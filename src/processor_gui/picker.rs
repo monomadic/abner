@@ -659,13 +659,18 @@ impl Panel {
             || self.editing.is_some() || self.preset_name.is_some() {
             return false;
         }
+        // Outside the Add Processor list Space is play / pause, as on every
+        // page: B bypasses the focused stage instead (`bypass_focused`).
+        if self.picker.is_none() { return false; }
         if repeat { return true; }
-        if self.picker.is_some() {
-            if self.catalog_visible().contains(&self.selected) { self.toggle_candidate(); }
-        } else if self.added.get(self.selected) == Some(&true) {
+        if self.catalog_visible().contains(&self.selected) { self.toggle_candidate(); }
+        true
+    }
+    /// B: switch the focused stage of the chain on or off.
+    pub(crate) fn bypass_focused(&mut self) {
+        if self.added.get(self.selected) == Some(&true) {
             self.toggle_enabled(self.selected);
         }
-        true
     }
     pub(crate) fn pipeline_list_shortcut(&mut self, letter: &str, viewport: PageViewport) -> bool {
         if !self.open || self.dropdown.is_some() || self.preset_name.is_some() {
@@ -1830,18 +1835,20 @@ mod tests {
             assert_eq!(p.selected, expected);
         }
         assert_eq!(p.enabled, [false; 3]);
-        assert!(p.key(Key::Space));
-        assert!(p.pipeline_space(true));
+        assert!(p.key(Key::Char('b')));
+        assert!(!p.pipeline_space(true), "Space outside the picker is play / pause");
         assert_eq!(p.enabled, [true, false, false]);
         p.pipeline_list_shortcut("n", viewport);
-        assert!(p.key(Key::Space));
+        assert!(p.key(Key::Char('B')));
         assert_eq!(p.enabled, [true, false, true]);
         p.pipeline_list_shortcut("p", viewport);
-        assert!(p.key(Key::Space));
+        assert!(p.key(Key::Char('b')));
         assert_eq!(p.enabled, [false, false, true]);
         assert!(!p.toggle_play);
-        p.added.fill(false);
         assert!(p.key(Key::Space));
+        assert!(p.toggle_play, "Space plays on the Process page as everywhere");
+        p.added.fill(false);
+        assert!(p.key(Key::Char('b')));
         assert_eq!(p.added, [false; 3]);
     }
 

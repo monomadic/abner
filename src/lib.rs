@@ -41,6 +41,7 @@ mod workspace_theme;
 mod render;
 mod render_log;
 mod schedule;
+mod shortcuts;
 mod text;
 mod waker;
 
@@ -96,56 +97,18 @@ processor previews:
   --add-processor                   open the Add Processor dialog
   --reuse-window                    receive subsequent Finder opens in this window
   --new-window                      open subsequent Finder selections in separate windows
-  P                                 preview the selected length in Render
-  ⌘R                                render in the current workspace
-  Tab                               flip the Process canvas between source and rendered
-  Shift-Left / Shift-Right           previous / next rendered frame
 
 composition probes (no window):
   --list-processors                  list registered descriptors and settings
   --check-processor ID SETTINGS_JSON  process four synthetic frames
 
-keys:
-  Enter        flip to the next video (overlay mode)
-  Space        pause / play
-  < >  (, .)   frame-step back / forward
-  ← →          seek ±1s
-  [ ]          slow down / speed up playback
-  Backspace    Sources: close selected clips (or focused clip); Timeline: delete selected clips or the clip under the playhead;
-               otherwise reset playback speed
-  Option-drag  duplicate a clip in the Sources pane
-  1..9         show clip 1, 2, … directly
-  V            next view (Shift-V previous): overlay  side-by-side  delta  split  checker  blend
-  - =          adjust delta gain / blend / checker size
-  pinch        zoom on the pointer, photo-style (drag or scroll to pan; synced)
-  M            open mask editor (pauses; Enter applies, Esc cancels)
-  [ ]          change brush size in mask mode
-  D            show/hide Autodetect settings in mask mode; Cmd-Z undo
-  C            open crop: drag to move, corners to resize
-               (--crop opens there; --crop x,y,w,h sets it in image pixels)
-  S            save the mask as <name>.mask.png — with a crop up, both it
-               and the video under it (<name>.crop.png), cut to the marquee
-  E            export the cropped clip as ProRes 422 Proxy
-  D            toggle decoded / changes frame thumbnails
+capture flags:
+  --crop [x,y,w,h]                  open the crop marquee (image pixels)
+  --cut [in,out]                    open the focused clip on the timeline
   --frame-detail / --frame-changes  open at maximum frame detail
-  `            toggle Timeline time/frame display (--timeline-frames)
-  { / }        previous / next chapter in Timeline
-  T            cut mode: the focused clip on a timeline (--cut opens there;
-               --cut in,out sets the selection, in seconds)
-               K toggles keyframe / frame snap
-               X cut the selection, S split (under the pointer when it is
-               over the clips), drag a clip's edge to trim, Cmd-Z undo, ← → frame,
-               Shift-← → keyframe, E export <name>.cut.<ext> (stream copy
-               when snapped to keyframes, re-encoded otherwise)
-  Z            reset zoom
-  F            fullscreen (borderless, same Space)
-  Tab          toggle workspace controls
-  Cmd-D        duplicate the focused source
-  Cmd-O        add files
-  Cmd-W        close the focused clip (on the empty window: quit)
-  Cmd-Delete   close the focused clip
-  Cmd-Q        quit (config keys.quit)
-  Esc          leave fullscreen
+  --timeline-frames                 Timeline shows frame numbers
+
+Keys follow, page by page (`?` in the app shows the same table).
 ";
 
 /// Start the host with built-in and externally composed processor factories.
@@ -168,6 +131,7 @@ pub fn run(registry: abner_processor_api::Registry) -> anyhow::Result<()> {
     let video_splash = args.is_empty();
     if args.iter().any(|a| a == "-h" || a == "--help") {
         print!("{USAGE}");
+        print!("{}", shortcuts::help_text());
         return Ok(());
     }
     let mut mode: Option<app::Mode> = None;
@@ -736,7 +700,7 @@ impl Runner {
                     let count = self.app.videos.len();
                     self.files_dropped(vec![path.clone()], false);
                     if self.app.videos.len() == count {
-                        self.app.notify(format!("Rendered {}, but could not open it as a source", path.display()));
+                        self.app.notify(format!("Saved {}, but could not open it as a source", path.display()));
                     } else {
                         self.app.select_workspace_mode(app::WorkspacePage::Sources);
                     }

@@ -31,7 +31,7 @@ height = 800
 view = "overlay"
 # Opened clips sit paused on their first frame (startup, drops, Open With).
 start_paused = true
-# Seconds jumped by ← / →.
+# Seconds jumped by ↑ (forward) / ↓ (back). ← / → step one frame.
 seek_step = 1.0
 # Decoded-frame cache per clip, in MB. Nearby frames are retained and
 # farther frames evicted. On a cold long-GOP seek, distant pre-target frames
@@ -49,7 +49,7 @@ blend = 0.5
 checker_size = 48.0
 
 [mask]
-# Brush diameter in image pixels (1–4096; [ / ] adjust it live).
+# Brush diameter in image pixels (1–4096; + / - adjust it live).
 brush_size = 64.0
 
 [processors]

@@ -2455,7 +2455,7 @@ impl Panel {
         if self.current == Some(id) {
             self.current = None;
         }
-        self.status = "Render deleted".into();
+        self.status = "Preview deleted".into();
     }
     /// Renders of the focused source that are neither running nor queued.
     fn clearable_renders(&self) -> Vec<u64> {
@@ -2531,7 +2531,7 @@ impl Panel {
         self.status = if !self.viewing_frames().iter().any(|f| f.render == id) {
             "Settings restored · the inputs changed since this render, so render again to see it".into()
         } else {
-            format!("Render at {} restored", fmt_time(time))
+            format!("Preview at {} restored", fmt_time(time))
         };
     }
     /// ` walks the renders pane downwards (older), ~ upwards; both wrap.
@@ -2748,7 +2748,10 @@ impl Panel {
                 }
                 true
             }
-            Key::Space | Key::Char(' ') => self.pipeline_space(false),
+            // Space plays and pauses here as on every page; B bypasses the
+            // focused stage (its switch).
+            Key::Space | Key::Char(' ') => { self.toggle_play = true; true }
+            Key::Char('b' | 'B') => { self.bypass_focused(); true }
             Key::PreviousKeyframe => {
                 self.jump(false);
                 true
@@ -2757,16 +2760,14 @@ impl Panel {
                 self.jump(true);
                 true
             }
-            Key::Render => {
+            // ⇧P previews the segment. ⌘R writes a file on the other pages,
+            // so it means nothing here.
+            Key::Render => true,
+            Key::Char('P') => {
                 if self.modifies_video() { self.request_segment(); }
                 true
             }
-            Key::Char('R') => {
-                self.request_segment();
-                true
-            }
-            Key::Char('r') => true, // Reserved for Render.
-            Key::Char('p' | 'P') => {
+            Key::Char('p') => {
                 self.activate_preview();
                 true
             }
@@ -4034,7 +4035,7 @@ impl Panel {
                             while !entry.1.is_empty() && Self::frame_bytes(&entry.1) + needed > self.budget {
                                 entry.1.remove(0);
                             }
-                            self.status = format!("Rendered {:.3}s · {:.2}s processing", f.pts, f.elapsed);
+                            self.status = format!("Processed {:.3}s · {:.2}s", f.pts, f.elapsed);
                             self.log_push(LogKind::Info, self.status.clone());
                             entry.1.push(f);
                             entry.1.sort_by(|a, b| a.pts.total_cmp(&b.pts));
@@ -4059,7 +4060,7 @@ impl Panel {
                             self.frames.remove(0);
                         }
                         self.status =
-                            format!("Rendered {:.3}s · {:.2}s processing", f.pts, f.elapsed);
+                            format!("Processed {:.3}s · {:.2}s", f.pts, f.elapsed);
                         self.log_push(LogKind::Info, self.status.clone());
                         self.frames.push(f);
                         self.frames.sort_by(|a, b| a.pts.total_cmp(&b.pts));
@@ -4091,7 +4092,7 @@ impl Panel {
                             self.status = if self.changed_count == 0 && self.preview_count > 0 {
                                 "Preview complete · no pixels changed. Check processor settings and inputs.".into()
                             } else {
-                                format!("Render ready · {} frames · {} with changed pixels", self.preview_count, self.changed_count)
+                                format!("Preview ready · {} frames · {} with changed pixels", self.preview_count, self.changed_count)
                             };
                             // The worker's last report can contain diagnostics about
                             // unresolved output. Preserve it after completion too.
@@ -4188,9 +4189,9 @@ impl Panel {
                 // 0 is the whole segment; 1 an isolated frame; more, that
                 // many source frames from the playhead as one stream.
                 let status = match span {
-                    0 => "Rendering segment · stops at the preview cache limit…".into(),
-                    1 => "Rendering current frame through the enabled chain…".into(),
-                    _ => format!("Rendering {what} through the enabled chain · stops at the preview cache limit…"),
+                    0 => "Previewing segment · stops at the preview cache limit…".into(),
+                    1 => "Previewing current frame through the enabled chain…".into(),
+                    _ => format!("Previewing {what} through the enabled chain · stops at the preview cache limit…"),
                 };
                 // The newest press runs now; one in flight waits its turn.
                 self.preempt();
@@ -4334,7 +4335,7 @@ impl Panel {
             crate::app::draw_sidebar_panel(items, list);
             let hy = pane.y + SECTION_HEAD_H / 2.0 + 2.0;
             let clear = self.renders_clear(viewport);
-            crate::app::sidebar_heading_reserving(items, pane.x, hy, pane.w, "Renders", Some(self.visible_renders().count()),
+            crate::app::sidebar_heading_reserving(items, pane.x, hy, pane.w, "Previews", Some(self.visible_renders().count()),
                 if clear.is_some() { crate::app::SIDEBAR_CLEAR_RESERVE } else { 0. });
             if let Some(r) = clear {
                 crate::app::draw_sidebar_clear(items, r, "clear", over(r), !self.clearable_renders().is_empty());
@@ -4397,7 +4398,7 @@ impl Panel {
                     span_label(e.as_secs_f64() / r.frames as f64 * frames)
                 });
                 let second = match (live, queued, took, whole) {
-                    (true, _, Some(took), _) => format!("Rendering… {took}"),
+                    (true, _, Some(took), _) => format!("Processing… {took}"),
                     (_, true, ..) => "Queued".into(),
                     (_, _, Some(took), Some(whole)) => format!("{took} (~{whole} total)"),
                     (_, _, Some(took), None) => took,
@@ -7446,10 +7447,11 @@ mod tests {
         panel.open = true;
         panel.segment_start = 0.5;
         assert!(panel.key(Key::Render));
+        assert_eq!(panel.pending_preview, None, "⌘R writes files on other pages; it previews nothing here");
+        assert!(panel.key(Key::Char('P')));
         assert_eq!(panel.pending_preview, Some((0, "segment")));
         assert_eq!(panel.take_seek(), Some(0.5));
-        assert!(panel.key(Key::Char('r')));
-        assert_eq!(panel.pending_preview.take(), Some((0, "segment")), "disabled Render leaves the pending job alone");
+        panel.pending_preview = None;
         let viewport = PageViewport::new((1280., 900.), true);
         let button = panel.inspector_actions(viewport.size)[1];
         assert!(panel.click(button.x + 1., button.y + 1., viewport));
