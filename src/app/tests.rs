@@ -815,20 +815,20 @@
     fn lifted_recent_tile_grows_about_its_centre_and_keeps_its_hit_rect() {
         let mut app = App::new(Vec::new(), &crate::config::Config::default());
         let clip = || super::RecentClip { info: None, rgba: Some(vec![0; 16]), failed: false };
-        app.recent.tiles = vec![super::RecentTile {
+        app.launch.recent.tiles = vec![super::RecentTile {
             paths: vec![PathBuf::from("/a.mp4"), PathBuf::from("/b.mp4")],
             clips: vec![clip(), clip()],
         }];
         let thumbs = |app: &mut App| {
             let mut items = Vec::new();
-            app.recent.hits.clear();
+            app.launch.recent.hits.clear();
             app.push_recent_row(&mut items, 1280.0, 500.0, 900.0);
             items.into_iter().filter_map(|i| match i { Item::Thumb { r, slot, .. } => Some((slot, r)), _ => None }).collect::<Vec<_>>()
         };
         let rest = thumbs(&mut app);
-        let hit = app.recent.hits[0];
-        app.recent.hover = Some(0);
-        app.recent.lift = vec![1.0];
+        let hit = app.launch.recent.hits[0];
+        app.launch.recent.hover = Some(0);
+        app.launch.recent.lift = vec![1.0];
         let lifted = thumbs(&mut app);
         // Front frame (slot 0) and the card behind it (slot 1), both up.
         assert_eq!(rest.len(), 2);
@@ -838,7 +838,7 @@
         assert!(((r1.x + r1.w / 2.0) - (r0.x + r0.w / 2.0)).abs() < 0.01);
         assert!(((r1.y + r1.h / 2.0) - (r0.y + r0.h / 2.0)).abs() < 0.01);
         assert!((r1.w / r0.w - (1.0 + super::TILE_LIFT)).abs() < 0.02);
-        let h = app.recent.hits[0];
+        let h = app.launch.recent.hits[0];
         assert_eq!((h.x, h.y, h.w, h.h), (hit.x, hit.y, hit.w, hit.h));
     }
 

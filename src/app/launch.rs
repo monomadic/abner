@@ -1,5 +1,47 @@
 use super::*;
 
+/// The launch window's state (R23): the measured mark and plate, the
+/// backdrop video, the recent row and the drag-over highlight.
+pub(super) struct LaunchState {
+    /// A file drag is hovering the window — brightens the launch
+    /// window's drop targets. winit reports no drop POSITION, so the
+    /// whole window is one target and both zones light together.
+    pub(super) drag_hover: bool,
+    /// Width / height of the wordmark texture, handed over by the
+    /// renderer once it has decoded the image (`Gpu::logo_aspect`). The
+    /// placeholder only ever shows in tests, which draw no pixels.
+    logo_aspect: f32,
+    /// The launch plate's pixel size and the v of its measured horizon,
+    /// handed over by the renderer the same way (`Gpu::plate_horizon`).
+    plate_size: (f32, f32),
+    plate_horizon: f32,
+    /// False for launches with arguments: the empty window shows only the logo.
+    pub(super) video_splash: bool,
+    /// The launch backdrop video (none when the asset is missing or failed
+    /// to decode: the still plate stays), and its decoder while
+    /// the launch window is up.
+    pub(super) backdrop_src: Option<VideoInfo>,
+    pub(super) backdrop: Option<Backdrop>,
+    /// The launch window's recent row (`recent.rs`).
+    pub(super) recent: RecentRow,
+}
+
+impl LaunchState {
+    /// The values `App::new` gave these fields.
+    pub(super) fn new() -> Self {
+        Self {
+            drag_hover: false,
+            logo_aspect: 3.0,
+            plate_size: (1448.0, 1086.0),
+            plate_horizon: 0.616,
+            video_splash: true,
+            backdrop_src: None,
+            backdrop: None,
+            recent: RecentRow::default(),
+        }
+    }
+}
+
 /// One recent file on its way to (or on) the launch window.
 pub(super) struct RecentTile {
     /// The group's clips in slot order; `clips[i]` is `paths[i]`'s.
@@ -185,47 +227,47 @@ pub(super) struct Backdrop {
 
 impl App {
     pub fn set_logo_aspect(&mut self, aspect: f32) {
-        self.logo_aspect = aspect;
+        self.launch.logo_aspect = aspect;
     }
 
     /// The plate's proportions and horizon, measured by the renderer.
     pub fn set_plate(&mut self, size: (f32, f32), horizon: f32) {
-        self.plate_size = size;
-        self.plate_horizon = horizon;
+        self.launch.plate_size = size;
+        self.launch.plate_horizon = horizon;
     }
 
     /// The recent list (`recent::load`), most recent first. The launch
     /// window re-reads it the next time it draws.
     pub fn set_recent(&mut self, groups: Vec<recent::Group>) {
-        self.recent.groups = groups;
-        self.recent.stale = true;
+        self.launch.recent.groups = groups;
+        self.launch.recent.stale = true;
     }
 
     /// The files behind the launch window's nth recent tile, in slot
     /// order, less any that have gone missing.
     pub fn recent_group(&self, n: usize) -> Option<Vec<std::path::PathBuf>> {
-        let i = *self.recent.shown().get(n)?;
-        Some(self.recent.tiles[i].live_paths())
+        let i = *self.launch.recent.shown().get(n)?;
+        Some(self.launch.recent.tiles[i].live_paths())
     }
 
     pub(super) fn open_recent(&mut self, n: usize) {
-        if n < self.recent.shown().len() {
+        if n < self.launch.recent.shown().len() {
             self.cmds.push(Cmd::OpenRecent(n));
         }
     }
 
     /// The video the launch window plays as its floor (probed by main).
     pub fn set_backdrop(&mut self, info: VideoInfo) {
-        self.backdrop_src = Some(info);
+        self.launch.backdrop_src = Some(info);
     }
 
     /// Whether the launch window animates its plate. Off (any command-line
     /// argument) leaves the bare centered mark and no backdrop decoder.
     pub fn set_video_splash(&mut self, enabled: bool) {
-        self.video_splash = enabled;
+        self.launch.video_splash = enabled;
         if !enabled {
-            self.backdrop = None;
-            self.backdrop_src = None;
+            self.launch.backdrop = None;
+            self.launch.backdrop_src = None;
         }
     }
 
@@ -233,14 +275,14 @@ impl App {
     /// Advance the backdrop's clock and take the frame now due, spawning
     /// the decoder on the launch window's first frame.
     pub(super) fn tick_backdrop(&mut self, dt: f32) -> Option<Upload> {
-        let src = self.backdrop_src.as_ref()?;
+        let src = self.launch.backdrop_src.as_ref()?;
         // Nobody can see the floor: hold the clock and take nothing. The
         // full queue stalls the reader, so a hidden launch window costs no
         // decode, and it resumes where it left off.
         if self.hidden {
             return None;
         }
-        if self.backdrop.is_none() {
+        if self.launch.backdrop.is_none() {
             let player = Player::spawn(
                 &src.path,
                 src.width,
@@ -249,13 +291,13 @@ impl App {
                 src.rotation,
                 crate::player::SMALL_CACHE,
             )?;
-            self.backdrop = Some(Backdrop { player, t: 0.0 });
+            self.launch.backdrop = Some(Backdrop { player, t: 0.0 });
         }
-        let b = self.backdrop.as_mut()?;
+        let b = self.launch.backdrop.as_mut()?;
         if b.player.failed() {
             log::warn!("launch backdrop failed to decode; keeping the still plate");
-            self.backdrop = None;
-            self.backdrop_src = None;
+            self.launch.backdrop = None;
+            self.launch.backdrop_src = None;
             return None;
         }
         b.t += dt as f64;
@@ -282,9 +324,9 @@ impl App {
         let (w, h) = vp;
         let mut items: Vec<Item> = Vec::new();
 
-        if !self.video_splash {
+        if !self.launch.video_splash {
             let lw = (w * 0.34).clamp(240.0, 460.0).min((w - 96.0).max(1.0));
-            let lh = lw / self.logo_aspect;
+            let lh = lw / self.launch.logo_aspect;
             return FrameDesc {
                 clear: LAUNCH_BG,
                 badge_pointer: None,
@@ -314,7 +356,7 @@ impl App {
         } else {
             (w * 0.34).clamp(240.0, 460.0).min(w - 96.0)
         };
-        let lh = lw / self.logo_aspect;
+        let lh = lw / self.launch.logo_aspect;
         // The card is drawn on a 640px frame with a 391px lockup; its
         // shadow offsets are in that lockup's px and scale with the mark.
         let card = lw / 391.0;
@@ -327,11 +369,11 @@ impl App {
         let mut horizon = h * HORIZON_Y;
         let mut floor_h = 0.0;
         if splash {
-            let (pw, ph) = self.plate_size;
+            let (pw, ph) = self.launch.plate_size;
             let k = (w / pw).max(h / ph);
             let (dw, dh) = (pw * k, ph * k);
-            let y = (h * HORIZON_Y - dh * self.plate_horizon).clamp(h - dh, 0.0);
-            horizon = y + dh * self.plate_horizon;
+            let y = (h * HORIZON_Y - dh * self.launch.plate_horizon).clamp(h - dh, 0.0);
+            horizon = y + dh * self.launch.plate_horizon;
             items.push(Item::Plate {
                 r: RectPx { x: (w - dw) / 2.0, y, w: dw, h: dh },
                 alpha: LAUNCH_BG[3],
@@ -411,7 +453,7 @@ impl App {
         // formats between a blue and a red tick. A drag over the window
         // lights the instruction — the whole window is the target (winit
         // gives no drop position anyway).
-        let (msg, col) = if self.drag_hover {
+        let (msg, col) = if self.launch.drag_hover {
             ("release to open", ACCENT)
         } else {
             ("drop a video file to begin", INSTRUCTION)
@@ -427,7 +469,7 @@ impl App {
         };
         // The recent row lies on the floor between the mark and the
         // foot; only the plate has the room for it.
-        self.recent.hits.clear();
+        self.launch.recent.hits.clear();
         if splash {
             self.push_recent_row(&mut items, w, horizon + RECENT_CLEAR, foot - RECENT_CLEAR);
         }
@@ -478,7 +520,7 @@ impl App {
     /// the band `top..bottom`; left out when the band is too short or
     /// there is nothing to show. Records each tile's rect for hit testing.
     pub(super) fn push_recent_row(&mut self, items: &mut Vec<Item>, w: f32, top: f32, bottom: f32) {
-        let shown = self.recent.shown();
+        let shown = self.launch.recent.shown();
         let n = shown.len();
         let row_h = RECENT_HEAD + RECENT_STEP + STACK_RISE + TILE_H + RECENT_STEP + RECENT_META;
         if n == 0 || bottom - top < row_h {
@@ -514,14 +556,14 @@ impl App {
         let ty = y0 + RECENT_HEAD + RECENT_STEP + STACK_RISE;
         let chip = TextBg { radius: 4.0, pad_x: 4.0, pad_y: 1.0, ..TextBg::new(CHIP_BG) };
         for (slot, &i) in shown.iter().enumerate() {
-            let t = &self.recent.tiles[i];
+            let t = &self.launch.recent.tiles[i];
             let stack = t.stack();
             let rest = RectPx { x: x0 + slot as f32 * (TILE_W + TILE_GAP), y: ty, w: TILE_W, h: TILE_H };
             // The hovered tile grows about its centre by `TILE_LIFT`,
             // eased in and out; the stack and chips follow because they
             // are laid out from `r`. The hit rect stays the resting one,
             // so the edge can't flicker as the tile crosses it.
-            let lift = self.recent.lift.get(slot).copied().unwrap_or(0.0);
+            let lift = self.launch.recent.lift.get(slot).copied().unwrap_or(0.0);
             let eased = lift * lift * (3.0 - 2.0 * lift);
             let k = 1.0 + TILE_LIFT * eased;
             let r = RectPx {
@@ -530,7 +572,7 @@ impl App {
                 w: rest.w * k,
                 h: rest.h * k,
             };
-            let hot = self.recent.hover == Some(slot);
+            let hot = self.launch.recent.hover == Some(slot);
             // The cards behind, furthest first: each one step up and a
             // step narrower than the one in front of it, dimmer the
             // further back, so the stack reads from the front card's
@@ -637,7 +679,7 @@ impl App {
                     ..TextItem::new(r.x + r.w, my, 11.0, caption, fps)
                 }));
             }
-            self.recent.hits.push(rest);
+            self.launch.recent.hits.push(rest);
         }
     }
 }

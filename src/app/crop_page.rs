@@ -195,7 +195,7 @@ impl App {
             return Some(CropCursor::EwResize);
         }
         if !self.ready() {
-            return (self.cursor_inside && self.recent.hover.is_some()).then_some(CropCursor::Pointer);
+            return (self.cursor_inside && self.launch.recent.hover.is_some()).then_some(CropCursor::Pointer);
         }
         if self.inspector_path_hit(self.cursor.0, self.cursor.1) {
             return Some(CropCursor::Pointer);

@@ -384,30 +384,11 @@ pub struct App {
     fps: f64,
     /// Loop point: shortest stream duration (∞ when unknown).
     wrap: f64,
-    /// A file drag is hovering the window — brightens the launch
-    /// window's drop targets. winit reports no drop POSITION, so the
-    /// whole window is one target and both zones light together.
-    drag_hover: bool,
-    /// Width / height of the wordmark texture, handed over by the
-    /// renderer once it has decoded the image (`Gpu::logo_aspect`). The
-    /// placeholder only ever shows in tests, which draw no pixels.
-    logo_aspect: f32,
-    /// The launch plate's pixel size and the v of its measured horizon,
-    /// handed over by the renderer the same way (`Gpu::plate_horizon`).
-    plate_size: (f32, f32),
-    plate_horizon: f32,
-    /// False for launches with arguments: the empty window shows only the logo.
-    video_splash: bool,
-    /// The launch backdrop video (none when the asset is missing or failed
-    /// to decode: the still plate stays), and its decoder while
-    /// the launch window is up.
-    backdrop_src: Option<VideoInfo>,
-    backdrop: Option<Backdrop>,
+    /// The launch window's own state (`launch.rs`).
+    launch: LaunchState,
     /// The window is occluded: the backdrop's clock stops, so nothing
     /// drains its queue and backpressure parks the decoder.
     hidden: bool,
-    /// The launch window's recent row (`recent.rs`).
-    recent: RecentRow,
     cmds: Vec<Cmd>,
 }
 
@@ -568,15 +549,8 @@ impl App {
             vp: (1280.0, 800.0),
             fps,
             wrap,
-            drag_hover: false,
-            logo_aspect: 3.0,
-            plate_size: (1448.0, 1086.0),
-            plate_horizon: 0.616,
-            video_splash: true,
-            backdrop_src: None,
-            backdrop: None,
+            launch: LaunchState::new(),
             hidden: false,
-            recent: RecentRow::default(),
             cmds: Vec::new(),
         }
     }
@@ -1067,7 +1041,7 @@ impl App {
         self.center = (0.5, 0.5);
         self.drag = None;
         self.scrubbing = false;
-        self.drag_hover = false;
+        self.launch.drag_hover = false;
         self.settle_cut_default();
         self.reveal_source();
     }
@@ -1156,7 +1130,7 @@ impl App {
     /// A file drag entered or left the window (winit's `HoveredFile` /
     /// `HoveredFileCancelled`).
     pub fn set_drag_hover(&mut self, on: bool) {
-        self.drag_hover = on;
+        self.launch.drag_hover = on;
     }
 
     /// The point (logical px) lies on the sources rail, where a file drop
@@ -2332,7 +2306,7 @@ impl App {
         }
         if !self.ready() {
             self.cursor = (x, y);
-            self.recent.hover = self.recent.hit(x, y);
+            self.launch.recent.hover = self.launch.recent.hit(x, y);
             return;
         }
         if self.scrubbing {
@@ -2514,7 +2488,7 @@ impl App {
         if !self.ready() {
             // The launch window: a recent tile opens its file; anywhere
             // else is just the drop target.
-            if let Some(n) = self.recent.hit(x, y) {
+            if let Some(n) = self.launch.recent.hit(x, y) {
                 self.open_recent(n);
             }
             return;
@@ -2954,13 +2928,13 @@ impl App {
             let plate = self.tick_backdrop(dt);
             // The logo-only window (any command-line argument) draws no
             // recent row, so it spawns no thumbnail workers either.
-            if self.video_splash {
-                if self.recent.stale {
-                    self.recent.refresh(&self.wake);
+            if self.launch.video_splash {
+                if self.launch.recent.stale {
+                    self.launch.recent.refresh(&self.wake);
                 }
-                self.recent.drain();
+                self.launch.recent.drain();
             }
-            let lifting = self.recent.animate(dt);
+            let lifting = self.launch.recent.animate(dt);
             let mut desc = self.launch_frame(vp);
             if self.header_theme == crate::config::HeaderTheme::Light
                 && !desc.items.iter().any(|item| matches!(item, Item::Plate { .. }))
@@ -2968,10 +2942,10 @@ impl App {
                 desc.clear = hex_color(crate::workspace_theme::PAPER);
                 crate::workspace_theme::light(&mut desc.items);
             }
-            desc.thumbs = self.recent.uploads();
+            desc.thumbs = self.launch.recent.uploads();
             // The floor moves at the clip's own rate: wake for its next
             // frame instead of running the loop hot at the display's.
-            if let Some(b) = &self.backdrop_src {
+            if let Some(b) = &self.launch.backdrop_src {
                 desc.redraw_at =
                     Some(Instant::now() + std::time::Duration::from_secs_f64(1.0 / b.fps.max(1.0)));
             }
@@ -2991,7 +2965,7 @@ impl App {
             return desc;
         }
         // Clips are up: the backdrop's decoder has nothing left to do.
-        self.backdrop = None;
+        self.launch.backdrop = None;
         let n = self.videos.len();
 
         // A multi-frame render that just finished (or was reopened while
@@ -4986,9 +4960,9 @@ use crop_page::{CropGrab, CropState};
 mod detect;
 use detect::{Detection, DetectionReview, DetectState};
 mod launch;
-use launch::{Backdrop, RecentRow};
+use launch::LaunchState;
 #[cfg(test)]
-use launch::{RecentClip, RecentTile};
+use launch::{RecentClip, RecentRow, RecentTile};
 mod rail;
 pub(crate) use rail::draw_rail_grip;
 use rail::sliding_rail_width;
