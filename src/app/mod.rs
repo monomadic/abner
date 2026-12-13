@@ -1,0 +1,5253 @@
+//! App state and per-frame logic: the master clock, view modes, input,
+//! and the UI overlay.
+//!
+//! Sync model: one master time `t` advances by wall-clock dt while
+//! playing; every player queues `(pts, rgba)` frames and each frame the
+//! app pops everything `pts <= t` (newest wins). All streams answer to
+//! the same clock, so switching the displayed video (Tab) can never
+//! jump in time — the other stream was already decoding the same moment.
+
+use std::time::Instant;
+use crate::canvas::{BarPosition, CanvasVideo, Button, Canvas, ButtonBar, BarAction, TimelineAttachment};
+
+use crate::cut::{Cut, Snap};
+use crate::job::{self, Job};
+use crate::player::Player;
+use crate::mask::{self, Corner, Crop, Edge, Mask};
+use crate::probe::VideoInfo;
+use crate::encode_recovery::{Operation, Recipe};
+use crate::recent;
+use crate::render::{
+    Align, FrameDesc, Item, RectItem, RectPx, TextBg, TextItem, ThumbUpload, Upload, VAlign,
+    VideoMode,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Videos stacked on top of each other; Tab flips which one shows.
+    Overlay,
+    SideBySide,
+    /// Amplified |A−B| difference.
+    Delta,
+    /// Vertical wipe, divider follows the pointer.
+    Split,
+    Checker,
+    /// 50/50 (adjustable) mix.
+    Blend,
+}
+
+impl Mode {
+    const ALL: [Mode; 6] =
+        [Mode::Overlay, Mode::SideBySide, Mode::Delta, Mode::Split, Mode::Checker, Mode::Blend];
+    /// Next (or previous) view in `V`'s cycle.
+    fn cycle(self, dir: i32) -> Mode {
+        let i = Self::ALL.iter().position(|m| *m == self).unwrap() as i32;
+        Self::ALL[(i + dir).rem_euclid(Self::ALL.len() as i32) as usize]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    Left,
+    Right,
+    Up,
+    Down,
+    Enter,
+    Space,
+    Escape,
+    Tab,
+    Backspace,
+    /// ⌘W: close the focused clip.
+    Close,
+    DuplicateSources,
+    OpenPipeline,
+    OpenFiles,
+    /// ⇧ plus a digit: pin that clip as the compare views' B.
+    SetB(char),
+    /// ⌘ plus a digit: on the launch window, open that recent file; with
+    /// clips up it is the bare digit (pick that clip), as it always was.
+    CmdDigit(char),
+    /// ⌘Z: cut mode's undo.
+    Undo,
+    Redo,
+    /// ⌘R invokes the current workspace’s Render action.
+    Render,
+    /// ⌘S: save timeline edits beside the source clip.
+    SaveProject,
+    /// ⇧← / ⇧→: cut mode's previous / next keyframe. Plain arrows elsewhere.
+    PreviousKeyframe,
+    NextKeyframe,
+    /// The timeline's clip moves: ⌘← or ⌃B / ⌘→ or ⌃E to the start / end of
+    /// the clip under the playhead, ⌃W to the start of the next clip, ⌘A
+    /// picks every clip. lib.rs produces them on the timeline only.
+    ClipStart,
+    ClipEnd,
+    NextClip,
+    SelectAll,
+    /// ⌥← / ⌥→: the focused clip's previous / next keyframe, on every page
+    /// but Export.
+    KeyframeBack,
+    KeyframeForward,
+    /// ⌃⇧[ / ⌃⇧]: the previous / next header tab, in the header's order
+    /// (Sources · Timeline · Process · Crop · Mask), stopping at the ends.
+    PrevMode,
+    NextMode,
+    /// ⌘0: show the focused video at its original size (one video pixel
+    /// per screen pixel).
+    ActualSize,
+    /// ⌘ plus a character with no fixed meaning. lib.rs produces it only
+    /// for a chord a `[keys]` binding names (`quit = "cmd+q"`); every other
+    /// ⌘-chord still falls through as its bare key.
+    Cmd(char),
+}
+
+#[derive(Debug, Clone)]
+pub enum Cmd {
+    Quit,
+    CloseWindow,
+    ToggleFullscreen,
+    /// The clip list changed shape outside a drop (⌘W): the runner
+    /// re-syncs the GPU's per-slot textures and the window title.
+    VideosChanged,
+    /// Open the launch window's nth recent tile (a click or ⌘1–4). The
+    /// runner loads it through the drop path, so it is recorded again.
+    OpenRecent(usize),
+    SaveResume(recent::Group, recent::Resume),
+    OpenFiles,
+    OpenCopiedSource(std::path::PathBuf),
+    OpenExportAsSource(std::path::PathBuf),
+    OpenExportsAsSources(Vec<std::path::PathBuf>),
+    RefreshSource { slot: usize, path: std::path::PathBuf, timeline: bool, start: f64 },
+    OpenDirectory(std::path::PathBuf),
+    /// File > Reveal in Finder: select this clip in a Finder window.
+    Reveal(std::path::PathBuf),
+    CopyFile(std::path::PathBuf),
+    CopyPathname(std::path::PathBuf),
+    /// Mask > Import…: ask for a PNG (starting in this directory), then
+    /// `App::import_mask`.
+    ImportMask(Option<std::path::PathBuf>),
+    /// File > Save In Place…: ask before overwriting this source.
+    ConfirmSaveInPlace(std::path::PathBuf),
+    /// Mask > Export…: ask where (this path is the suggestion), then
+    /// `App::export_mask_to`.
+    ExportMask(std::path::PathBuf),
+}
+
+/// The pointer shape the crop marquee wants under the cursor; main.rs maps it
+/// to the window's cursor icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CropCursor {
+    /// The dimmed area outside the marquee.
+    Crosshair,
+    Grab,
+    Grabbing,
+    /// ↖↘ (top-left / bottom-right corners).
+    NwseResize,
+    /// ↗↙ (top-right / bottom-left corners).
+    NeswResize,
+    NsResize,
+    EwResize,
+    /// Over a recent tile on the launch window: it opens on click.
+    Pointer,
+    Text,
+}
+
+/// How long a seek may stay "in flight" before the app stops waiting on
+/// it (see `Video::seek_sent`).
+/// A timeline press that wobbles less than this (px) is still a click: it
+/// keeps the press's target instead of queueing a second cold seek behind it.
+const CUT_SCRUB_SLOP: f32 = 3.0;
+/// How long the pointer rests on the timeline before its frame is prefetched.
+const PREFETCH_DWELL: std::time::Duration = std::time::Duration::from_millis(60);
+// A held pointer should settle on its latest frame without requiring release.
+const PROCESSOR_SCRUB_DWELL: std::time::Duration = std::time::Duration::from_millis(40);
+const SEEK_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// One clip's keyframe times, read on a worker the first time ⌥← / ⌥→ is
+/// pressed for it outside the timeline.
+struct KeyIndex {
+    path: std::path::PathBuf,
+    keys: Vec<f64>,
+    rx: Option<Job<Result<Vec<f64>, String>>>,
+    /// Net steps pressed while the read was running.
+    queued: i32,
+}
+
+pub struct Video {
+    pub input_crop: Option<Crop>,
+    pub spatial_id: usize,
+    /// An independent item referring to existing media; never a filesystem copy.
+    pub linked_copy: bool,
+    pub info: VideoInfo,
+    pub player: Player,
+    pub shown_pts: f64,
+    pub delivered: bool,
+    /// Waiting to adopt the first frame after an exact seek while paused.
+    pub pending: bool,
+    /// A seek was sent and nothing has landed from it yet. While any
+    /// player is in this state `seek_all` holds the newest target back
+    /// (`App::queued_seek`) instead of restarting the reader — otherwise a
+    /// scrub sends a seek per pointer event, each one abandoning the
+    /// previous GOP decode, and nothing ever reaches the screen.
+    pub seeking: bool,
+    /// Off screen while the timeline shows another clip: seeks skip it and
+    /// nothing drains it, so a timeline click decodes one stream, not every
+    /// loaded one. `tick` re-seeks it to the clock once it is shown again.
+    pub stale: bool,
+    /// When the seek in flight was sent. A seek past a stream's last frame
+    /// never delivers (the reader discards to EOF and parks), so in-flight
+    /// expires after `SEEK_SETTLE` rather than wedging every later seek.
+    pub seek_sent: std::time::Instant,
+    /// The frame on screen, kept only while mask mode is on: a crop export
+    /// writes these pixels, and the GPU's copy can't be read back. Mask
+    /// mode is paused, so this costs one copy per seek, not per frame.
+    pub last_frame: Option<std::sync::Arc<Vec<u8>>>,
+}
+
+type FramePngResult = Result<(Vec<u8>, u32, u32), String>;
+
+/// Closed clips kept for ⌘Z. Each holds its media description and edits,
+/// not its decoder: reopening spawns a fresh player.
+const CLOSED_KEEP: usize = 16;
+
+/// A clip closed with ⌘W: everything `reopen_closed` needs to put it back.
+struct ClosedClip {
+    index: usize,
+    info: VideoInfo,
+    input_crop: Option<Crop>,
+    spatial_id: usize,
+    linked_copy: bool,
+    mask: Option<Mask>,
+    /// The timeline edit, when the closed clip was the one it belongs to.
+    cut: Option<Cut>,
+}
+
+struct SegmentDialog {
+    panel: crate::processor_gui::Panel,
+    start: f64,
+    end: f64,
+    owner: usize,
+}
+
+/// What a CLI flag asks for once the app is ready (R23): the Process
+/// page's mask editor and its question, autodetect, the frame detail
+/// view, and `--cut`'s ranges.
+struct Pending {
+    /// `--processor-mask`: open the focused stage's mask once it has fields.
+    processor_mask: bool,
+    /// `--processor-mask-ask`: paint one dab there and raise the question.
+    mask_ask: bool,
+    /// `--processor-autodetect[-run]`: 1 opens the setup, 2 also runs it.
+    autodetect: u8,
+    frame_detail_boot: bool,
+    /// `--cut`'s ranges, waiting for the keyframe scan.
+    cut_boot: Vec<f64>,
+}
+
+impl Pending {
+    /// The values `App::new` gave these fields.
+    fn new() -> Self {
+        Self {
+            processor_mask: false,
+            mask_ask: false,
+            autodetect: 0,
+            frame_detail_boot: false,
+            cut_boot: Vec::new(),
+        }
+    }
+}
+
+pub struct App {
+    editor: Option<crate::spatial::Editor>,
+    /// Autodetect's own state (`detect.rs`).
+    detect: DetectState,
+    processors: crate::processor_gui::Panel,
+    segment_dialog: Option<Box<SegmentDialog>>,
+    export_page: crate::export_page::Page,
+    movie_warnings: (crate::encode_recovery::WarningSender, std::sync::mpsc::Receiver<crate::encode_recovery::PublishedMovie>),
+    source_copy: Option<Job<Result<Cmd, String>>>,
+    pub videos: Vec<Video>,
+    active: usize,
+    /// The sources rail's own state (`rail.rs`).
+    rail: RailState,
+    masks: Vec<Option<Mask>>,
+    mask_mode: bool,
+    /// The mask editor's own state (`mask_page.rs`).
+    mask_page: MaskState,
+    /// What a CLI flag asked for, done once the app is ready.
+    pending: Pending,
+    cursor_inside: bool,
+    // One explicit undo restores the draft before the most recent detection.
+    /// The crop editor's own state (`crop_page.rs`).
+    crop_page: CropState,
+    /// Frame > Copy Frame as PNG: the encode runs on a worker; the runner
+    /// takes the bytes (`take_frame_png`) and puts them on the pasteboard,
+    /// which only it can reach.
+    frame_copy: Option<Job<FramePngResult>>,
+    /// Called by every `Job` this app spawns when it finishes: the runner's
+    /// waker (`set_wake`), a no-op until it is installed and in tests.
+    wake: crate::player::Notify,
+    /// A transient line for the status bar (`notify`), shown for `NOTICE_S`.
+    notice: Option<(String, Instant)>,
+    /// An error or a refused action (`alert`): a toast over the bottom of
+    /// the canvas on every page, as well as the usual status line.
+    alert: Option<(String, Instant)>,
+    /// The crop marquee (`C`), in the ACTIVE video's image pixels. While
+    /// it is up the pointer moves/resizes it instead of painting, and `S`
+    /// exports what it holds instead of the whole frame.
+    crop: Option<Crop>,
+    /// The same for a press on the player, where a double-click is fullscreen.
+    canvas_click: Option<(std::time::Instant, (f32, f32))>,
+    /// Cut mode (`T`): the timeline edit of ONE clip. The model outlives
+    /// leaving the mode, so a detour through Input doesn't lose the edit,
+    /// and it follows its clip (`cut_video`) when other clips are added,
+    /// duplicated or closed. Closing its own clip moves it into `closed`.
+    cut: Option<Cut>,
+    cut_video: usize,
+    /// Clips closed with ⌘W, newest last, for ⌘Z to reopen with their mask,
+    /// crop and timeline edit (`reopen_closed`). Bounded by `CLOSED_KEEP`.
+    closed: Vec<ClosedClip>,
+    /// The focused clip's keyframes for ⌥← / ⌥→ off the timeline.
+    key_index: Option<KeyIndex>,
+    cut_mode: bool,
+    /// `?`: the keyboard shortcuts for the page on top of everything
+    /// (`draw_shortcut_sheet`). Any key or click closes it.
+    shortcut_sheet: bool,
+    /// The compare views' B, by `Video::spatial_id` so it survives clips
+    /// moving slots; `None` (or B gone, or B = A) is the clip after A.
+    pair_b: Option<usize>,
+    /// A lone clip opens on the timeline (main.rs turns this on; tests leave
+    /// it off so Sources stays the layout they exercise).
+    cut_default: bool,
+    /// The inspector's tab (0 chapters, 1 info — the default — 2 subtitles,
+    /// 3 segments) and its chapter view.
+    cut_tab: usize,
+    /// Only discrete seeks/framesteps adopt a decoded timestamp; pointer seeks stay pinned.
+    adopt_seek: bool,
+    /// The newest seek is a key's step (a frame, a keyframe): while presses
+    /// outrun the decoder, each seek that lands is shown on the way to the
+    /// newest target, as an edge drag's are. Without it a held key moves the
+    /// playhead and leaves the picture where it was until the key is let go.
+    step_seek: bool,
+    /// Where a timeline scrub was pressed, while the pointer is still within
+    /// `CUT_SCRUB_SLOP` of it (`NEG_INFINITY` once it has left). None = the
+    /// next `cut_drag_to` is the press itself.
+    cut_scrub_press: Option<f32>,
+    /// The timeline hover target and since when it has stayed put.
+    cut_hover_at: Option<(f64, std::time::Instant)>,
+    /// The frame the shown clip's decoder was last warmed for (`prefetch_hover`).
+    cut_prefetch: Option<f64>,
+    /// The seek that arrived while one was in flight: `(target, exact)`,
+    /// newest wins, dispatched by `tick` once every player has landed.
+    queued_seek: Option<(f64, bool)>,
+    processor_scrub_changed: Instant,
+    info_scroll: f32,
+    /// The timeline's own state, read by timeline code alone.
+    timeline: TimelineState,
+    frame_changes: bool,
+    /// The start-of-clip thumbnails on the picture lane (posters, and the one under the pointer playing).
+    cut_thumb: CutThumbs,
+    split_preview: Option<SplitPreview>,
+    /// The picture clip last clicked, by its (start, end): drawn outlined.
+    /// The picked clips (or GOPs, `timeline.gop`): (start, end, sound row). A
+    /// plain click replaces the set, ⌘-click toggles one, a rubber band
+    /// sweeps many; the last entry is the most recent pick.
+    cut_picks: Vec<(f64, f64, bool)>,
+    /// The picks a ⌘-band started from.
+    cut_band_base: Vec<(f64, f64, bool)>,
+    /// ⌘ was down at the press that `mouse_down` is handling.
+    press_cmd: bool,
+    press_shift: bool,
+    split_tool: bool,
+    /// What a press on the timeline took hold of.
+    cut_drag: Option<CutDrag>,
+    /// The clock at the last tick, so the view pages after the playhead
+    /// only when it moved (and not back from wherever the user scrolled).
+    cut_last_t: f64,
+    /// Master clock, seconds of content time.
+    t: f64,
+    playing: bool,
+    /// Clock held at 0 until every stream delivered its first frame, so
+    /// all streams anchor on the same instant.
+    started: bool,
+    mode: Mode,
+    /// Photo-style zoom: 1.0 = fit; pinch scales around the pointer.
+    zoom: f32,
+    /// The window's backing scale factor, from the last `tick`: original
+    /// size is one video pixel per PHYSICAL pixel.
+    scale: f32,
+    /// Content point (0..1 of the video) held at the view's center. All
+    /// videos share it, so pan/zoom stays position-synced across streams.
+    center: (f32, f32),
+    /// Playback rate multiplier (`[`/`]`, `\` resets).
+    speed: f64,
+    /// Seconds per ↑ / ↓ (config `playback.seek_step`).
+    seek_step: f64,
+    /// Per-clip decoded-frame cache budget (`playback.frame_cache_mb`).
+    cache_bytes: usize,
+    /// Processor preview memory budget (`processors.preview_cache_mb`).
+    preview_bytes: usize,
+    /// Rebindable keys (config `keys`).
+    keys: crate::config::Keys,
+    /// Loaded clips open paused on their first frame (config
+    /// `playback.start_paused`) — at startup AND on every later drop/open.
+    start_paused: bool,
+    header_theme: crate::config::HeaderTheme,
+    show_ui: bool,
+    fullscreen_inspector_open: bool,
+    /// The timeline's inspector (the right toggle of the same component):
+    /// independent of the rail, same 200 ms slide, this time off the
+    /// right edge.
+    show_inspector: bool,
+    side_slide: f32,
+    compare: crate::config::Compare,
+    fullscreen: bool,
+    cursor: (f32, f32),
+    /// Last pointer position while a drag-pan is held.
+    drag: Option<(f32, f32)>,
+    /// Dragging the seek bar (pins the transport open).
+    scrubbing: bool,
+    /// Playback was running when a timeline scrub took hold; it resumes on release.
+    scrub_resume: bool,
+    vp: (f32, f32),
+    fps: f64,
+    /// Loop point: shortest stream duration (∞ when unknown).
+    wrap: f64,
+    /// The launch window's own state (`launch.rs`).
+    launch: LaunchState,
+    /// The window is occluded: the backdrop's clock stops, so nothing
+    /// drains its queue and backpressure parks the decoder.
+    hidden: bool,
+    cmds: Vec<Cmd>,
+}
+
+/// The launch window's moving floor: a decoder of its own and a clock of
+/// its own that wraps at the clip's length. The clip is authored as a
+/// seamless loop (`assets/banner/background-02-loop.mp4`), so the wrap is
+/// just an exact seek to 0. It only runs while there are no clips — a
+/// loaded clip drops it, so it never competes with the streams.
+/// The board's chapter flag, shared by the timeline and the inspector list: square
+/// on the left (where the pole is), a pill on the right — a D — with the number
+/// centred in it, black on amber when lit. Returns its width.
+fn chapter_flag(items: &mut Vec<Item>, x: f32, y: f32, h: f32, number: String, lit: bool, past: bool) -> f32 {
+    let w = (number.chars().count() as f32 * 10.5 * MONO_ADV + 12.0).max(20.0).round();
+    let (bg, fg) = if lit { (hex_color(CUT_AMBER), hex_color(0x000000)) }
+        else if past { (hex_color(CUT_FLAG_PAST), hex_color(CUT_INK)) }
+        else { (mix(CUT_TL, 0xffffff, 0.16), hex_color(CUT_INK)) };
+    let flag = RectPx { x, y, w, h };
+    items.push(Item::Rect(RectItem { radius: h / 2.0, ..RectItem::new(flag, bg) }));
+    items.push(Item::Rect(RectItem { radius: 3.0, ..RectItem::new(RectPx { w: 12.0, ..flag }, bg) }));
+    // The board sets the number in Bold; the renderer has one weight, so the
+    // run is drawn twice half a pixel apart — a thin black stroke alone
+    // anti-aliases into the amber and reads brown.
+    for dx in [-0.3, 0.3] {
+        ui_label(items, x + w / 2.0 + dx, y + h / 2.0, 10.5, fg, number.clone(), Align::Center, w);
+    }
+    w
+}
+
+/// The thumbnail under the pointer, playing its clip's range on its own
+/// decoder and clock — independent of the master clock.
+struct ThumbPlay {
+    key: i64,
+    slot: usize,
+    player: Player,
+    start: f64,
+    end: f64,
+    fps: f64,
+    t: f64,
+}
+
+/// A decoded `w × h` frame as one atlas cell: centre-cropped when taller than
+/// 16:9, padded black when shorter.
+fn fit_cell(buf: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let (cw, ch) = (recent::THUMB_W as usize, recent::THUMB_H as usize);
+    let (w, h) = (w as usize, h as usize);
+    let mut out = vec![0u8; cw * ch * 4];
+    for px in out.as_chunks_mut::<4>().0.iter_mut() { px[3] = 255; }
+    if w != cw || buf.len() < w * h * 4 { return out; }
+    let shift = (h as isize - ch as isize) / 2;
+    for y in 0..ch {
+        let sy = y as isize + shift;
+        if sy < 0 || sy >= h as isize { continue; }
+        let sy = sy as usize;
+        out[y * cw * 4..(y + 1) * cw * 4].copy_from_slice(&buf[sy * w * 4..(sy * w + cw) * 4]);
+    }
+    out
+}
+
+impl Mode {
+    pub fn parse(s: &str) -> Option<Mode> {
+        Some(match s {
+            "1" | "overlay" => Mode::Overlay,
+            "2" | "sbs" | "side-by-side" => Mode::SideBySide,
+            "3" | "delta" => Mode::Delta,
+            "4" | "split" => Mode::Split,
+            "5" | "checker" => Mode::Checker,
+            "6" | "blend" => Mode::Blend,
+            _ => return None,
+        })
+    }
+}
+
+impl App {
+    pub fn new(videos: Vec<Video>, cfg: &crate::config::Config) -> Self {
+        let fps = Self::fps_of(&videos);
+        let wrap = Self::wrap_of(&videos);
+        Self {
+            editor: None,
+            detect: DetectState::new(),
+            processors: crate::processor_gui::Panel::default(),
+            segment_dialog: None,
+            export_page: crate::export_page::Page::default(),
+            movie_warnings: std::sync::mpsc::channel(),
+            source_copy: None,
+            masks: (0..videos.len()).map(|_| None).collect(),
+            mask_mode: false,
+            mask_page: MaskState::new(cfg.mask.brush_size),
+            pending: Pending::new(),
+            cursor_inside: false,
+            crop_page: CropState::new(),
+            frame_copy: None,
+            wake: std::sync::Arc::new(|| {}),
+            notice: None,
+            alert: None,
+            crop: None,
+            canvas_click: None,
+            cut: None,
+            cut_video: 0,
+            closed: Vec::new(),
+            key_index: None,
+            cut_mode: false,
+            shortcut_sheet: false,
+            pair_b: None,
+            cut_default: false,
+            cut_drag: None,
+            cut_tab: 1,
+            adopt_seek: false,
+            step_seek: false,
+            cut_scrub_press: None,
+            cut_hover_at: None,
+            cut_prefetch: None,
+            queued_seek: None,
+            processor_scrub_changed: Instant::now(),
+            info_scroll: 0.0,
+            timeline: TimelineState::new(),
+            frame_changes: false, 
+            cut_thumb: CutThumbs::new(),
+            split_preview: None,
+            cut_picks: Vec::new(),
+            cut_band_base: Vec::new(),
+            press_cmd: false, press_shift: false,
+            split_tool: false,
+            cut_last_t: f64::NAN,
+            videos,
+            active: 0,
+            rail: RailState::new(),
+            t: 0.0,
+            playing: !cfg.playback.start_paused,
+            started: false,
+            mode: cfg.playback.view,
+            zoom: 1.0,
+            scale: 1.0,
+            center: (0.5, 0.5),
+            speed: 1.0,
+            seek_step: cfg.playback.seek_step,
+            cache_bytes: cfg.frame_cache_bytes(),
+            preview_bytes: cfg.preview_cache_bytes(),
+            keys: cfg.keys.clone(),
+            start_paused: cfg.playback.start_paused,
+            header_theme: cfg.window.header_theme,
+            show_ui: true,
+            fullscreen_inspector_open: false,
+            show_inspector: true,
+            side_slide: 1.0,
+            compare: cfg.compare.clone(),
+            fullscreen: false,
+            cursor: (0.0, 0.0),
+            drag: None,
+            scrubbing: false,
+            scrub_resume: false,
+            vp: (1280.0, 800.0),
+            fps,
+            wrap,
+            launch: LaunchState::new(),
+            hidden: false,
+            cmds: Vec::new(),
+        }
+    }
+
+    fn target_segment(&self) -> Option<crate::cut::Segment> {
+        self.cut.as_ref()?.segments().into_iter().find(|s| !s.cut && match self.cut_picks.as_slice() {
+            [(start, end, _)] => (s.start - start).abs() < 1e-6 && (s.end - end).abs() < 1e-6,
+            [] => self.t >= s.start && self.t < s.end,
+            _ => false,
+        })
+    }
+
+    fn open_segment_pipeline(&mut self) {
+        let Some(segment) = self.target_segment() else {
+            self.notify("Select one kept segment for its pipeline".into());
+            return;
+        };
+        self.open_pipeline_for_range(segment.start, segment.end);
+    }
+
+    fn open_pipeline_for_range(&mut self, start: f64, end: f64) {
+        let pipeline = self.cut.as_ref().unwrap().clip_pipeline_at((start + end) / 2.);
+        match self.processors.segment_picker(pipeline) {
+            Ok(panel) => {
+                self.playing = false;
+                self.segment_dialog = Some(Box::new(SegmentDialog { panel, start, end,
+                    owner: self.videos[self.active].spatial_id }));
+            }
+            Err(message) => self.notify(message),
+        }
+    }
+
+    fn finish_segment_dialog(&mut self) {
+        if self.segment_dialog.as_ref().is_some_and(|d| !d.panel.modal_open()) {
+            let d = self.segment_dialog.take().unwrap();
+            if d.panel.picker_applied && self.cut_mode && self.videos.get(self.active).is_some_and(|v| v.spatial_id == d.owner)
+                && let Some(cut) = self.cut.as_mut() {
+                cut.set_pipeline(d.panel.segment_pipeline(d.start, d.end));
+            }
+        }
+    }
+
+    fn begin_editor(&mut self, crop:bool, plugin:Option<(String,String)>) {
+        if !self.ready() {return}
+        if self.editor.is_some() { self.finish_editor(false); }
+        self.processors.input_owner(self.videos[self.active].spatial_id);
+        let return_mode=self.workspace_mode();
+        let owner=if let Some((id,key))=plugin { crate::spatial::Owner::Plugin{id,key} }
+            else if self.cut_mode && crop {
+                let segment = self.target_segment();
+                let Some(s)=segment else {self.notify("Select one kept clip to crop".into());return};
+                crate::spatial::Owner::Timeline{start:s.start,end:s.end}
+            } else {crate::spatial::Owner::Source};
+        let original_mask=self.masks[self.active].clone();
+        let mut saved_crop=self.videos[self.active].input_crop;
+        match &owner {
+            crate::spatial::Owner::Timeline{start,end}=> {saved_crop=self.cut.as_ref().and_then(|c|c.crop_at((start+end)/2.));}
+            crate::spatial::Owner::Plugin{id,key}=> {
+                let b=self.processors.binding(id,key);
+                saved_crop=b.as_ref().and_then(|b|b.crop).map(|[x,y,w,h]|Crop{x:x as f32,y:y as f32,w:w as f32,h:h as f32});
+                let v=&self.videos[self.active];let mut m=Mask::new(v.info.width,v.info.height);
+                if let Some(pixels)=b.and_then(|b|b.mask) {m.pixels=pixels;}
+                self.masks[self.active]=Some(m);
+            }
+            _=>{}
+        }
+        self.editor=Some(crate::spatial::Editor{owner,source:self.active,return_mode,original_mask});
+        if return_mode != WorkspacePage::Process { self.processors.close(); }
+        self.export_page.open=false;self.cut_mode=false;
+        self.detect.area=None;self.detect.area_visible=false;
+        self.detect.panel=false;
+        self.detect.range=(!crop).then(||crate::watermark::Range{start:0.,end:self.videos[self.active].info.duration});
+        self.mask_mode=true;self.playing=false;self.show_ui=true;self.ensure_mask();
+        self.crop=if crop {Some(saved_crop.unwrap_or_else(||self.full_crop()))}else{None};
+        self.mask_page.erase=false;self.mask_page.view=0;self.mask_page.leave_prompt=None;
+        self.mask_page.editor_baseline=if crop {None} else {self.masks[self.active].as_ref().map(|m|m.pixels.clone())};
+        // A mask painted on the Process page keeps the view it was opened from.
+        if return_mode != WorkspacePage::Process || crop {self.zoom=1.;self.center=(0.5,0.5);}
+        self.seek_all(self.t,true);
+    }
+    fn finish_editor(&mut self, apply:bool) {
+        self.mask_page.leave_prompt=None;self.mask_page.editor_baseline=None;self.detect.result=None;
+        self.detect.watermark_task = None;
+        self.clear_mask_history();
+        self.detect.range=None;self.detect.drag=None;
+        self.detect.panel=false;self.detect.samples_drag=false;self.detect.sensitivity_drag=false;
+        self.detect.area=None;self.detect.area_visible=false;
+        let Some(e)=self.editor.take() else{return};
+        let draft=self.masks[e.source].take();
+        self.masks[e.source]=e.original_mask;
+        if apply {match e.owner {
+            crate::spatial::Owner::Source=>{
+                if let Some(c)=self.crop {self.videos[e.source].input_crop=if c==Crop::full(self.videos[e.source].info.width,self.videos[e.source].info.height){None}else{Some(c)};if !matches!(self.mode,Mode::Overlay|Mode::SideBySide){self.mode=Mode::Overlay;}
+                    // An open timeline with no crop of its own takes the source's.
+                    if self.cut_video==e.source {let c=self.videos[e.source].input_crop;if let Some(t)=self.cut.as_mut(){t.inherit_crop(c);}}}
+                else {self.masks[e.source]=draft;}
+            }
+            crate::spatial::Owner::Timeline{start,end}=>{if let (Some(c),Some(t))=(self.crop,self.cut.as_mut()){t.set_crop(start,end,c);}}
+            crate::spatial::Owner::Plugin{id,key}=>{
+                let v=&self.videos[e.source];
+                let mut b=self.processors.binding(&id,&key).unwrap_or_default();
+                b.dimensions=[v.info.width as usize,v.info.height as usize];b.revision+=1;
+                if let Some(c)=self.crop {let (x,y,w,h)=c.pixels(v.info.width,v.info.height);b.crop=Some([x as usize,y as usize,w as usize,h as usize]);}
+                else {b.mask=draft.map(|m|m.pixels);}
+                self.processors.set_binding(id,key,b);
+            }
+        }}
+        self.mask_mode=false;self.leave_mask_mode();self.active=e.source;
+        self.seek_all(self.t,true);
+        self.activate(Action::Tool(e.return_mode));
+    }
+    fn applied_crop(&self,idx:usize)->Option<Crop> {
+        if self.mask_mode || self.processors.open {return None}
+        if self.cut_mode && idx==self.cut_video {self.cut.as_ref().and_then(|c|c.crop_at(self.t))}
+        else {self.videos[idx].input_crop}
+    }
+    fn image_uv(&self,idx:usize)->[f32;4] {
+        let v=&self.videos[idx];self.applied_crop(idx).map_or([0.,0.,1.,1.],|c|[c.x/v.info.width as f32,c.y/v.info.height as f32,(c.x+c.w)/v.info.width as f32,(c.y+c.h)/v.info.height as f32])
+    }
+    fn image_dims(&self,idx:usize)->(u32,u32) {
+        self.applied_crop(idx).map_or((self.videos[idx].info.width,self.videos[idx].info.height),|c|(c.w.round() as u32,c.h.round() as u32))
+    }
+    fn crop_schedule(&self)->Vec<crate::spatial::ClipCrop> {
+        if let Some(c)=self.cut.as_ref().filter(|_|self.cut_video==self.active) {c.crops().to_vec()}
+        else {self.videos[self.active].input_crop.map(|crop|crate::spatial::ClipCrop{start:0.,end:self.videos[self.active].info.duration,crop}).into_iter().collect()}
+    }
+
+    fn ensure_mask(&mut self) {
+        if self.masks[self.active].is_none() {
+            let player = &self.videos[self.active].player;
+            self.masks[self.active] = Some(Mask::new(player.w, player.h));
+        }
+    }
+
+    pub fn cursor_left(&mut self) {
+        self.cursor_inside = false;
+        self.rail.fullscreen_open = false;
+        self.fullscreen_inspector_open = false;
+        self.processors.pointer_left();
+        self.mouse_up();
+    }
+
+    /// The whole frame, or the largest rect of the locked ratio in it.
+    fn full_crop(&self) -> Crop {
+        let mask = self.masks[self.active].as_ref().unwrap();
+        let full = Crop::full(mask.width, mask.height);
+        match ASPECTS[self.crop_page.aspect].1 {
+            Some(r) => full.with_aspect(r, mask.width, mask.height),
+            None => full,
+        }
+    }
+
+    fn draw_aspect_buttons(&self, items: &mut Vec<Item>) {
+        for b in self.aspect_buttons() {
+            b.draw(items, self.cursor_inside && b.contains(self.cursor.0, self.cursor.1), false);
+        }
+    }
+
+    /// Pointer position in the active video's image pixels — the mask's
+    /// grid, and the crop's. The one zoom transform, never a second one.
+    fn image_point(&self, x: f32, y: f32) -> (f32, f32) {
+        let r = self.content_rect(self.active);
+        let mask = self.masks[self.active].as_ref().unwrap();
+        ((x - r.x) / r.w * mask.width as f32, (y - r.y) / r.h * mask.height as f32)
+    }
+
+    /// Search handles share crop geometry, but never alter the source crop or mask.
+    fn active_marquee(&self) -> Option<Crop> {
+        self.crop.or_else(|| self.detect.area.filter(|_| self.detect.area_visible))
+    }
+
+    fn dropdown_open(&self) -> bool {
+        self.export_page.dropdown_open() || self.processors.dropdown_open()
+            || self.segment_dialog.as_ref().is_some_and(|d| d.panel.dropdown_open())
+    }
+
+    fn paint_at_cursor(&mut self) {
+        if !self.brush_cursor_visible() { self.mask_page.stroke_last = None; return; }
+        let r = self.content_rect(self.active);
+        let mask = self.masks[self.active].as_mut().unwrap();
+        let point = ((self.cursor.0 - r.x) / r.w * mask.width as f32,
+                     (self.cursor.1 - r.y) / r.h * mask.height as f32);
+        mask.stroke(self.mask_page.stroke_last.unwrap_or(point), point, self.mask_page.brush_diameter * 0.5, if self.mask_page.erase { 0 } else { 255 });
+        self.mask_page.stroke_last = Some(point);
+        self.mask_page.status.clear();
+    }
+
+    fn detection_panel_rect(&self)->RectPx {
+        let c=self.canvas();RectPx{x:c.x+10.,y:c.y+8.,w:c.w-20.,h:116.}
+    }
+
+    fn editor_processing_region(&self) -> Option<[usize;4]> {
+        match &self.editor.as_ref()?.owner {
+            crate::spatial::Owner::Plugin {id,..} => self.processors.processing_region(id),
+            _ => None,
+        }
+    }
+    fn watermark_matches(&self, source:usize, id:u64, revision:u64)->bool {
+        self.mask_mode && self.crop.is_none() && self.videos.get(self.active).is_some_and(|v|v.spatial_id==source)
+            && self.masks.get(self.active).and_then(|m|m.as_ref()).is_some_and(|m|m.id==id&&m.revision==revision)
+    }
+    fn apply_watermark(
+        &mut self,
+        proposal: crate::watermark::Proposal,
+        region: Option<[usize; 4]>,
+    ) {
+        // In place the result is held for review; elsewhere it lands at once.
+        let review=self.inplace_mask();
+        let mask=self.masks[self.active].as_ref().unwrap();
+        if proposal.pixels.len()!=mask.pixels.len() {self.mask_page.status="Detection returned the wrong mask size".into();return;}
+        let found = proposal.pixels.contains(&255);
+        let size = [mask.width as usize, mask.height as usize];
+        let weak = review && !found && proposal.evidence.as_ref().is_some_and(|evidence| {
+            !evidence.is_empty() && evidence.select(size, crate::watermark::MAX_SENSITIVITY).contains(&255)
+        });
+        if !found && !weak {
+            let message = if proposal.barely_changes {
+                "The picture barely changes in this range.".into()
+            } else {
+                format!("Nothing static found in {} frames.", proposal.samples)
+            };
+            if review {
+                self.mask_page.status.clear();
+                self.detect.result = Some(Detection::Nothing(message));
+            } else if proposal.barely_changes {
+                self.mask_page.status = message;
+            } else {
+                self.mask_page.status = "No confident watermark found; try another point in the clip".into();
+            }
+            return;
+        }
+        if review {
+            let region = region.unwrap_or([0, 0, mask.width as usize, mask.height as usize]);
+            let mut review = DetectionReview {
+                preview: mask.clone(),
+                original: proposal.pixels,
+                region,
+                offset: 1,
+                evidence: proposal.evidence,
+                sensitivity: crate::watermark::DEFAULT_SENSITIVITY,
+                weak,
+                added: 0,
+                samples: proposal.samples,
+                barely_changes: proposal.barely_changes,
+            };
+            review.refresh(mask);
+            self.mask_page.status = if weak { "Weak candidates · raise sensitivity".into() } else { String::new() };
+            self.detect.result = Some(Detection::Proposal(review));
+            return;
+        }
+        let added = proposal.pixels.iter().zip(mask.pixels.iter())
+            .filter(|(p, old)| **p != 0 && **old == 0).count();
+        if added == 0 {
+            self.mask_page.status = "Detected watermark is already masked".into();
+            return;
+        }
+        self.merge_detection(proposal.pixels,added,proposal.samples);
+    }
+    /// `previous` is the active mask before the edit that just landed.
+    fn record_mask(&mut self,previous:std::sync::Arc<Vec<u8>>) {
+        let Some(id)=self.masks.get(self.active).and_then(|m|m.as_ref()).map(|m|m.id) else{return;};
+        if self.mask_page.history_id!=id {self.mask_page.undo.clear();self.mask_page.history_id=id;}
+        self.mask_page.redo.clear();
+        self.mask_page.undo.push(previous);
+        if self.mask_page.undo.len()>MASK_HISTORY {self.mask_page.undo.remove(0);}
+    }
+    fn refresh_detection_review(&mut self) {
+        if let Some(Detection::Proposal(review)) = &mut self.detect.result {
+            review.refresh(self.masks[self.active].as_ref().unwrap());
+        }
+    }
+    /// A finished stroke becomes one undo step, if it painted anything.
+    fn control_dead(&self,action:&Action)->bool {
+        match action {
+            Action::CopySource => self.source_copy.is_some(),
+            Action::SaveChanges => self.source_copy.is_some() || self.metadata_edit_for_active().is_none(),
+            Action::Cut(CutAction::SaveProject) => self.source_copy.is_some() || self.metadata_edit_for_active().is_none(),
+            Action::UndoMask => !self.can_undo_mask(),
+            Action::RedoMask => !self.can_redo_mask(),
+            Action::DetectAccept => !matches!(&self.detect.result, Some(Detection::Proposal(review)) if review.added > 0),
+            Action::DetectOffset(delta) => !matches!(&self.detect.result, Some(Detection::Proposal(review))
+                if (DETECT_OFFSET_MIN..=DETECT_OFFSET_MAX).contains(&(review.offset + delta))),
+            _ => false,
+        }
+    }
+
+
+    /// The marquee: everything outside it dimmed away, a dashed border and
+    /// a white square on each corner. The dashes are little rects — the
+    /// renderer has no line primitive — and every piece is drawn twice,
+    /// dark underlay then white, so the box holds against bright footage
+    /// the way the brush cursor does.
+    fn build_crop_layer(&self, items: &mut Vec<Item>, c: Crop) {
+        self.build_marquee(items, c, CROP_DIM, true);
+    }
+
+    /// `edit` adds what a draggable marquee needs: guides, readouts, handles.
+    fn build_marquee(&self, items: &mut Vec<Item>, c: Crop, dim_color: [f32; 4], edit: bool) {
+        let r = self.crop_rect(c);
+        let (vw, vh) = self.vp;
+        // Whole pixels, so the four dim rects butt exactly: fractional edges
+        // are anti-aliased and the footage shows through the seam as a line.
+        let (x1, y1) = ((r.x + r.w).round().clamp(0.0, vw), (r.y + r.h).round().clamp(0.0, vh));
+        let (x0, y0) = (r.x.round().clamp(0.0, vw), r.y.round().clamp(0.0, vh));
+        for dim in [
+            RectPx { x: 0.0, y: 0.0, w: vw, h: y0 },
+            RectPx { x: 0.0, y: y1, w: vw, h: vh - y1 },
+            RectPx { x: 0.0, y: y0, w: x0, h: y1 - y0 },
+            RectPx { x: x1, y: y0, w: vw - x1, h: y1 - y0 },
+        ] {
+            if dim.w > 0.0 && dim.h > 0.0 {
+                items.push(Item::Rect(RectItem::new(dim, dim_color)));
+            }
+        }
+        // Guides: each side's line carries on across the canvas.
+        let cv = self.canvas();
+        for y in [r.y, r.y + r.h] {
+            if edit && y >= cv.y && y <= cv.y + cv.h {
+                items.push(Item::Rect(RectItem::new(
+                    RectPx { x: cv.x, y: y - 0.5, w: cv.w, h: 1.0 }, CROP_GUIDE)));
+            }
+        }
+        for x in [r.x, r.x + r.w] {
+            if edit && x >= cv.x && x <= cv.x + cv.w {
+                items.push(Item::Rect(RectItem::new(
+                    RectPx { x: x - 0.5, y: cv.y, w: 1.0, h: cv.h }, CROP_GUIDE)));
+            }
+        }
+        let mut edge = |x: f32, y: f32, run: f32, horizontal: bool| {
+            let mut at = 0.0;
+            while at < run {
+                let len = CROP_DASH.min(run - at);
+                let seg = if horizontal {
+                    RectPx { x: x + at, y, w: len, h: CROP_LINE_W }
+                } else {
+                    RectPx { x, y: y + at, w: CROP_LINE_W, h: len }
+                };
+                for (grow, color) in [(1.0, CROP_INK), (0.0, CROP_LINE)] {
+                    items.push(Item::Rect(RectItem::new(
+                        RectPx {
+                            x: seg.x - grow,
+                            y: seg.y - grow,
+                            w: seg.w + grow * 2.0,
+                            h: seg.h + grow * 2.0,
+                        },
+                        color,
+                    )));
+                }
+                at += CROP_DASH + CROP_GAP;
+            }
+        };
+        let half = CROP_LINE_W * 0.5;
+        edge(r.x, r.y - half, r.w, true);
+        edge(r.x, r.y + r.h - half, r.w, true);
+        edge(r.x - half, r.y, r.h, false);
+        edge(r.x + r.w - half, r.y, r.h, false);
+        if !edit { return; }
+        self.build_crop_labels(items, c, r);
+        let (mx, my) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        for (hx, hy) in [
+            (r.x, r.y), (r.x + r.w, r.y), (r.x, r.y + r.h), (r.x + r.w, r.y + r.h),
+            (mx, r.y), (r.x + r.w, my), (mx, r.y + r.h), (r.x, my),
+        ] {
+            for (size, color) in [(CROP_HANDLE + 2.0, CROP_INK), (CROP_HANDLE, CROP_LINE)] {
+                items.push(Item::Rect(RectItem::new(
+                    RectPx { x: hx - size * 0.5, y: hy - size * 0.5, w: size, h: size },
+                    color,
+                )));
+            }
+        }
+    }
+
+    pub(crate) fn resume_snapshot(&self) -> Option<(recent::Group, recent::Resume)> {
+        let active = self.videos.get(self.active)?;
+        let group = self.videos.iter().map(|v| std::path::absolute(&v.info.path))
+            .collect::<std::io::Result<Vec<_>>>().ok()?;
+        let state = recent::Resume {
+            source: group[self.active].clone(),
+            position: if active.delivered { active.shown_pts } else { self.t },
+            page: self.workspace_mode(),
+        };
+        Some((group, state))
+    }
+
+    pub(crate) fn restore_resume(&mut self, state: recent::Resume) {
+        let Some(index) = self.videos.iter().position(|v|
+            std::path::absolute(&v.info.path).is_ok_and(|p| p == state.source)) else { return };
+        self.select(index);
+        self.select_workspace_mode(state.page);
+        self.playing = false;
+        let info = &self.videos[index].info;
+        let target = if info.duration > 0. && state.position >= info.duration {
+            (info.duration - 1. / info.fps.max(1.)).max(0.)
+        } else {
+            state.position.max(0.)
+        };
+        self.seek_all(target, true);
+    }
+
+    /// Occluded windows don't decode the backdrop (see `hidden`).
+    pub fn set_hidden(&mut self, hidden: bool) {
+        self.hidden = hidden;
+    }
+
+
+    /// Something to show. One clip (a single drop, or `abner one.mp4`)
+    /// is enough: it lands in slot A and plays; the compare modes just
+    /// have nothing to compare against until a second one arrives.
+    /// Open a lone clip on the timeline — at launch, and for each drop that
+    /// leaves exactly one clip loaded. Two or more clips stay in Sources.
+    pub fn set_cut_default(&mut self, on: bool) {
+        self.cut_default = on;
+        self.settle_cut_default();
+    }
+
+    fn settle_cut_default(&mut self) {
+        if self.cut_default && self.videos.len() == 1 && !self.cut_mode {
+            self.set_cut_mode(true);
+        }
+    }
+
+    pub fn ready(&self) -> bool {
+        !self.videos.is_empty()
+    }
+
+    /// The mode actually drawn. A lone clip has nothing to compare
+    /// against (b == a: the delta would be a black frame), so every mode
+    /// shows it plain; `self.mode` is kept for when a second one arrives.
+    fn shown_mode(&self) -> Mode {
+        if self.videos.len() < 2 { Mode::Overlay } else { self.mode }
+    }
+
+    fn fps_of(videos: &[Video]) -> f64 {
+        videos.first().map(|v| v.info.fps).filter(|f| *f > 1.0).unwrap_or(30.0)
+    }
+
+    fn wrap_of(videos: &[Video]) -> f64 {
+        videos
+            .iter()
+            .filter(|v| v.info.duration > 0.1 || (v.info.duration > 0. && v.info.codec == "webp"))
+            .map(|v| v.info.duration)
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Take on newly loaded clips — from a drop, or (later) an Open With.
+    /// Retain existing sources, append arrivals in drop order, and focus
+    /// the first incoming clip. The legacy replace flag no longer discards sources.
+    ///
+    /// Every stream rewinds to 0: the arrivals decode from the top, and a
+    /// clip already running at t=42 that kept its position would be
+    /// unsynced against them — the one thing this product must never
+    /// show. Frame-lock is re-established by construction, as at startup.
+    pub fn add_videos(&mut self, mut videos: Vec<Video>, _replace: bool) {
+        self.finish_editor(false);
+        self.rail.copy_drag = None;
+        if videos.is_empty() {
+            return;
+        }
+        self.export_page.new_source();
+        let incoming = self.videos.len();
+        self.segment_dialog = None;
+        // Arrivals are appended, so the timeline edit keeps its clip's slot.
+        self.cut_mode = false;
+        self.rail.status.clear();
+        self.rail.scroll = 0.0;
+        for v in &mut self.videos {
+            v.player.seek(0.0, true);
+            v.pending = false;
+            v.delivered = false;
+        }
+        self.masks.extend((0..videos.len()).map(|_| None));
+        self.mask_mode = false;
+        self.mask_page.painting = false;
+        self.mask_page.stroke_last = None;
+        self.mask_page.status.clear();
+        self.videos.append(&mut videos);
+        self.fps = Self::fps_of(&self.videos);
+        self.wrap = Self::wrap_of(&self.videos);
+        self.t = 0.0;
+        self.started = false;
+        self.playing = !self.start_paused;
+        self.active = incoming;
+        self.speed = 1.0;
+        self.zoom = 1.0;
+        self.center = (0.5, 0.5);
+        self.drag = None;
+        self.scrubbing = false;
+        self.launch.drag_hover = false;
+        self.settle_cut_default();
+        self.reveal_source();
+    }
+
+    /// Duplicate the viewed item with independent playback and mask state.
+    pub fn duplicate_sources(&mut self) {
+        if !self.ready() || self.cut_mode || self.mask_mode { return; }
+        self.duplicate_source(self.active, self.active + 1);
+    }
+
+    fn duplicate_source(&mut self, source: usize, destination: usize) {
+        self.finish_editor(false);
+        let info = self.videos[source].info.clone();
+        let Some(player) = Player::spawn(&info.path, info.width, info.height,
+            crate::probe::vt_accel(&info.codec), info.rotation, self.cache_bytes) else {
+            self.rail.status = "Could not duplicate source: decoder unavailable".into();
+            return;
+        };
+        let mask = self.masks[source].clone();
+        let copy = Video { spatial_id: crate::spatial::next_source_id(), input_crop: self.videos[source].input_crop,
+            linked_copy: true, info, player, shown_pts: 0.0, delivered: false, pending: false,
+            seeking: false, stale: false, seek_sent: std::time::Instant::now(), last_frame: None };
+        self.videos.insert(destination, copy);
+        self.masks.insert(destination, mask);
+        self.segment_dialog = None;
+        // The timeline edit stays with its clip, which may have moved up.
+        if self.cut.is_some() && self.cut_video >= destination { self.cut_video += 1; }
+        self.cut_mode = false;
+        // Insertion changes texture slots, including for paused survivors.
+        for v in &mut self.videos { v.delivered = false; }
+        self.seek_all(self.t, true);
+        self.select(destination);
+        self.rail.status.clear();
+        self.cmds.push(Cmd::VideosChanged);
+    }
+
+    fn source_file_count(&self) -> usize {
+        self.videos.iter().map(|v| &v.info.path).collect::<std::collections::HashSet<_>>().len()
+    }
+
+    /// Drop the focused clip (⌘W). The survivors shift down a slot, and
+    /// the GPU's textures are indexed by slot, so every survivor is
+    /// exact-seeked to the current `t`: each re-delivers the frame for
+    /// this moment into its new slot (a paused one too, via `pending`)
+    /// rather than showing its neighbour's last frame. Closing the last
+    /// clip returns to the launch window.
+    fn close_active(&mut self) {
+        if let Some((group, state)) = self.resume_snapshot() {
+            self.cmds.push(Cmd::SaveResume(group, state));
+        }
+        self.finish_editor(false);
+        if self.videos.is_empty() {
+            return;
+        }
+        let idx = self.active.min(self.videos.len() - 1);
+        let video = self.videos.remove(idx);
+        let mask = self.masks.remove(idx);
+        // Only the closed clip's own timeline edit goes with it; another
+        // clip's edit follows that clip down a slot.
+        let cut = if self.cut_video == idx { self.cut.take() } else {
+            if self.cut.is_some() && self.cut_video > idx { self.cut_video -= 1; }
+            None
+        };
+        if self.closed.len() == CLOSED_KEEP { self.closed.remove(0); }
+        self.closed.push(ClosedClip { index: idx, info: video.info, input_crop: video.input_crop,
+            spatial_id: video.spatial_id, linked_copy: video.linked_copy, mask, cut });
+        self.segment_dialog = None;
+        self.cut_mode = false;
+        self.cmds.push(Cmd::VideosChanged);
+        self.mouse_up();
+        self.mask_page.stroke_last = None;
+        if self.videos.is_empty() {
+            self.mask_mode = false;
+            self.mask_page.status.clear();
+            self.active = 0;
+            self.t = 0.0;
+            self.zoom = 1.0;
+            self.center = (0.5, 0.5);
+            return;
+        }
+        self.active = idx.min(self.videos.len() - 1);
+        self.reveal_source();
+        self.fps = Self::fps_of(&self.videos);
+        self.wrap = Self::wrap_of(&self.videos);
+        let max = if self.wrap.is_finite() { (self.wrap - 0.05).max(0.0) } else { f64::MAX };
+        // `started` stays as it is: an exact seek lands on the first frame
+        // AT OR AFTER `t`, so gating the clock on delivery would wait
+        // forever for a pts it never advances to (as with `seek_by`).
+        self.seek_all(self.t.clamp(0.0, max), true);
+        if self.mask_mode {
+            self.ensure_mask();
+            self.mask_page.status.clear();
+        }
+    }
+
+    /// ⌘Z after ⌘W: put the most recently closed clip back in its slot,
+    /// with its mask, crop and timeline edit. False when nothing is closed.
+    fn reopen_closed(&mut self) -> bool {
+        let Some(c) = self.closed.pop() else { return false };
+        let Some(player) = Player::spawn(&c.info.path, c.info.width, c.info.height,
+            crate::probe::vt_accel(&c.info.codec), c.info.rotation, self.cache_bytes) else {
+            self.alert(format!("Could not reopen {}: decoder unavailable", name_of(&c.info.path)));
+            return true;
+        };
+        let video = Video { spatial_id: c.spatial_id, input_crop: c.input_crop, linked_copy: c.linked_copy,
+            info: c.info, player, shown_pts: 0.0, delivered: false, pending: false,
+            seeking: false, stale: false, seek_sent: Instant::now(), last_frame: None };
+        let idx = c.index.min(self.videos.len());
+        if self.videos.is_empty() {
+            self.add_videos(vec![video], false);
+        } else {
+            self.finish_editor(false);
+            self.videos.insert(idx, video);
+            self.masks.insert(idx, None);
+            self.segment_dialog = None;
+            self.cut_mode = false;
+            if self.cut.is_some() && self.cut_video >= idx { self.cut_video += 1; }
+            self.fps = Self::fps_of(&self.videos);
+            self.wrap = Self::wrap_of(&self.videos);
+            // Insertion changes texture slots, as a duplicate does.
+            for v in &mut self.videos { v.delivered = false; }
+            self.seek_all(self.t, true);
+            self.select(idx);
+            self.cmds.push(Cmd::VideosChanged);
+        }
+        self.masks[idx] = c.mask;
+        if let Some(cut) = c.cut {
+            if self.cut.is_none() {
+                self.cut = Some(cut);
+                self.cut_video = idx;
+            } else {
+                self.notify("Reopened without its timeline edit: another clip's edit is open".into());
+            }
+        }
+        true
+    }
+
+    /// A file drag entered or left the window (winit's `HoveredFile` /
+    /// `HoveredFileCancelled`).
+    pub fn set_drag_hover(&mut self, on: bool) {
+        self.launch.drag_hover = on;
+    }
+
+    /// The point (logical px) lies on the sources rail, where a file drop
+    /// adds a source instead of replacing the open set.
+    pub fn over_sources(&self, x: f32, y: f32) -> bool {
+        if !self.ready() || !self.show_ui {
+            return false;
+        }
+        let ws = self.workspace();
+        let bottom = if self.cut_mode { ws.transport.y } else { self.vp.1 - STATUS_H };
+        ws.rail > 0.0 && x >= 0.0 && x < ws.rail && y >= HEADER_H && y < bottom
+    }
+
+    pub fn edit_history(&self) -> crate::open::EditHistory {
+        use crate::open::EditHistory;
+        if self.mask_page.leave_prompt.is_some() || self.segment_dialog.is_some() || self.processors.modal_open() || self.export_page.open {
+            return EditHistory::default();
+        }
+        if self.mask_mode {
+            EditHistory { undo: self.can_undo_mask(), redo: self.can_redo_mask() }
+        } else {
+            let reopen = !self.cut_mode && self.editor.is_none() && !self.closed.is_empty();
+            EditHistory { undo: reopen || self.cut_mode && self.cut.as_ref().is_some_and(Cut::can_undo), redo: false }
+        }
+    }
+
+    /// A pick from the native menus (`open::MenuAction`).
+    pub fn menu(&mut self, action: crate::open::MenuAction) {
+        use crate::open::MenuAction as M;
+        match action {
+            M::Open => self.cmds.push(Cmd::OpenFiles),
+            M::Close => self.key(Key::Close),
+            M::SaveInPlace => if self.can_save_in_place() {
+                self.cmds.push(Cmd::ConfirmSaveInPlace(self.videos[self.active].info.path.clone()));
+            },
+            M::Reveal => if self.ready() {
+                self.cmds.push(Cmd::Reveal(self.videos[self.active].info.path.clone()));
+            },
+            // ⌘C in a focused text field copies its selection, not the file.
+            M::CopyFile if self.editing_text() => { self.edit_text(crate::text_edit::Edit::Copy); }
+            M::CopyFile | M::CopyPathname => {
+                if let Some(video) = self.videos.get(self.active) {
+                    let path = video.info.path.clone();
+                    self.cmds.push(if action == M::CopyFile { Cmd::CopyFile(path) } else { Cmd::CopyPathname(path) });
+                }
+            }
+            M::Undo => if self.edit_history().undo { self.key(Key::Undo); },
+            M::Redo => if self.edit_history().redo { self.key(Key::Redo); },
+            M::Export => self.export(),
+            M::CopyFrame => self.copy_frame(),
+            M::MaskImport | M::MaskExport | M::MaskClear | M::MaskAutodetect => {
+                // The menu is dead in these states too; a pick can still be
+                // queued from the turn before.
+                if !self.mask_menu().is_some_and(|m| m.enabled) { return; }
+                let source = self.videos[self.active].info.path.clone();
+                match action {
+                    M::MaskImport => self.cmds.push(Cmd::ImportMask(source.parent().map(Into::into))),
+                    M::MaskExport => self.cmds.push(Cmd::ExportMask(mask::output_path(&source))),
+                    M::MaskClear => self.activate(Action::ClearMask),
+                    _ => self.toggle_detection_panel(),
+                }
+            }
+        }
+    }
+
+    /// Any loaded source can be written through the Export workspace.
+    pub fn can_export(&self) -> bool {
+        self.ready()
+    }
+
+    /// File > Export opens the workspace; on that page it starts the job.
+    fn export(&mut self) {
+        if self.export_page.open { self.start_pipeline_export(); }
+        else {
+            if self.metadata_edit_for_active().is_some() {
+                let container = if self.videos[self.active].info.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mov")) {
+                    crate::export_page::Container::Mov
+                } else { crate::export_page::Container::Mp4 };
+                self.export_page.prefer_lossless_copy(container);
+            }
+            self.select_workspace_mode(WorkspacePage::Export);
+        }
+    }
+
+    /// Whether the edited source can still be exported by copying packets,
+    /// independent of the user's choice to encode an otherwise copyable file.
+    fn source_copy_blocker(&self, slot: usize) -> Option<&'static str> {
+        let video = &self.videos[slot];
+        let cut = self.cut.as_ref().filter(|_| self.cut_video == slot);
+        if video.info.codec == "webp" {
+            Some("WebP requires encoding")
+        } else if self.processors.modifies_video() || cut.is_some_and(Cut::has_segment_pipelines) {
+            Some("Enabled processors require rendering")
+        } else if ((slot == self.active && self.export_page.crop.is_some())
+            || cut.map_or(video.input_crop.is_some(), |c| !c.crops().is_empty()))
+            && !(slot == self.active && self.metadata_edit_for_active().is_some()) {
+            Some("Crop edits require rendering")
+        } else if let Some(c) = cut.filter(|c| (!c.cuts().is_empty() || !c.splits().is_empty()) && !c.copy_ready()) {
+            Some(if c.scanning() { "Checking whether cut boundaries are keyframes." } else { "A cut falls between keyframes, so the surrounding frames need re-encoding." })
+        } else { None }
+    }
+
+    fn source_clip_status(&self, slot: usize) -> crate::processor_gui::ClipStatus {
+        use crate::processor_gui::ClipStatus;
+        if let Some(reason) = self.source_copy_blocker(slot) {
+            ClipStatus::Encode(reason)
+        } else if (slot == self.active && self.metadata_edit_for_active().is_some()) || self.cut.as_ref().is_some_and(|cut| self.cut_video == slot
+            && (cut.chapters_edited || !cut.cuts().is_empty() || !cut.splits().is_empty())) {
+            ClipStatus::Copy
+        } else {
+            ClipStatus::Unmodified
+        }
+    }
+
+    fn update_export_copy_availability(&mut self) {
+        let status = self.source_clip_status(self.active);
+        self.export_page.set_source_status(status);
+    }
+
+    fn copy_source(&mut self) {
+        if self.source_copy.is_some() { return; }
+        let Some(video) = self.videos.get(self.active) else { return; };
+        let path = video.info.path.clone();
+        let timeline = self.cut.as_ref().filter(|_| self.cut_mode && self.cut_video == self.active);
+        if let Some(cut) = timeline && cut.has_segment_pipelines() {
+            let keeps: Vec<_> = cut.segments().into_iter().filter(|s| !s.cut).map(|s| (s.start,s.end)).collect();
+            let export = crate::encode_recovery::Export {
+                chapters: (cut.chapters_edited || !cut.scanning()).then(|| cut.chapters.clone()),
+                inputs: crate::spatial::JobInputs { pipelines: cut.pipelines().iter().filter(|p| keeps.iter().any(|&(start,end)| start >= p.start && end <= p.end)).cloned().collect(), crops: cut.crops().to_vec(), ..Default::default() },
+                keeps, container: crate::export_page::Container::Mov, prores: true, lossless: false, bitrate_mbps: 40, crop: None, chain: Vec::new(),
+            };
+            let info = video.info.clone();
+            let registry = self.processors.export_setup().0;
+            self.notify("Saving cut through its segment pipelines…".into());
+            let warnings = self.movie_warnings.0.clone();
+            self.source_copy = Some(Job::spawn(&self.wake, move |_cancel| {
+                crate::media_io::next_render_path(&info.path.with_extension("mov"))
+                    .and_then(|dest| export.render_segments(&info, &dest, &registry, &warnings))
+                    .map(Cmd::OpenExportAsSource).map_err(|e| format!("{e:#}"))
+            }));
+            return;
+        }
+        if timeline.is_some_and(|cut| !cut.crops().is_empty()) {
+            self.export();
+            return;
+        }
+        if timeline.is_none() && let Some(crop) = video.input_crop {
+            let rect = crop.pixels(video.info.width, video.info.height);
+            let recipe = crate::media_io::next_render_path(&path.with_extension("mov"))
+                .and_then(|dest| Recipe::new(&path, &dest, Operation::Crop { rect }).and_then(Recipe::prepare));
+            let job = match recipe {
+                Ok(job) => job,
+                Err(error) => { self.alert(format!("Could not save crop render: {error:#}")); return; }
+            };
+            self.notify("Saving cropped copy…".into());
+            let warnings = self.movie_warnings.0.clone();
+            self.source_copy = Some(Job::spawn(&self.wake, move |_cancel| {
+                job.run(&Default::default(), &warnings).map(Cmd::OpenExportAsSource)
+                    .map_err(|error| format!("{error:#}"))
+            }));
+            return;
+        }
+        let render = if let Some(cut) = timeline {
+            let keeps = cut.segments().into_iter().filter(|s| !s.cut).map(|s| (s.start, s.end)).collect();
+            let chapters = cut.chapters_edited.then(|| cut.chapters.clone());
+            let op = Operation::Timeline { keeps, chapters, trimmed: !cut.cuts().is_empty() };
+            let job = crate::media_io::next_render_path(&path)
+                .and_then(|dest| Recipe::new(&path, &dest, op)).and_then(Recipe::prepare);
+            match job {
+                Ok(job) => Some(job),
+                Err(error) => { self.alert(format!("Could not save encode: {error:#}")); return; }
+            }
+        } else { None };
+        let warnings = self.movie_warnings.0.clone();
+        self.notify(if render.is_some() { "Saving cut…" } else { "Saving copy…" }.into());
+        self.source_copy = Some(Job::spawn(&self.wake, move |_cancel| {
+            match render {
+                Some(job) => job.run(&Default::default(), &warnings).map(Cmd::OpenExportAsSource),
+                None => crate::media_io::copy_source_file(&path).map(Cmd::OpenCopiedSource),
+            }.map_err(|error| format!("{error:#}"))
+        }));
+    }
+
+    /// Lossless container metadata edit currently supported for one kept
+    /// interval with a single crop. Multi-segment crop schedules need one
+    /// output per kept clip and are routed through Export.
+    fn metadata_edit_for_active(&self) -> Option<(crate::media_io::MetadataEdit, bool)> {
+        let video = self.videos.get(self.active)?;
+        let ext = video.info.path.extension()?;
+        let matroska = ext.eq_ignore_ascii_case("mkv");
+        if (!matroska && !["mp4", "mov", "m4v"].iter().any(|e| ext.eq_ignore_ascii_case(e)))
+            || !matches!(video.info.codec.as_str(), "h264" | "hevc" | "vp9" | "av1" | "prores" | "dnxhd" | "mpeg-2" | "mjpeg")
+            || self.processors.modifies_video() { return None; }
+        if matroska && !self.cut_mode { return None; }
+        if self.cut_mode && self.cut_video == self.active {
+            let cut = self.cut.as_ref()?;
+            if cut.has_segment_pipelines() { return None; }
+            let keeps = cut.keeps();
+            if keeps.len() != 1 { return None; }
+            let (a, b) = keeps[0];
+            let mid = (a + b) * 0.5;
+            let crop = cut.crop_at(mid);
+            if matroska && crop.is_some() { return None; }
+            if cut.crops().iter().any(|c| c.end > a && c.start < b && Some(c.crop) != crop) { return None; }
+            if (a <= 1e-3 && b >= video.info.duration - 1e-3 && crop.is_none())
+                || (crop.is_some() && video.info.rotation.unwrap_or(0.).rem_euclid(360.) != 0.) { return None; }
+            return Some((crate::media_io::MetadataEdit { range: (a, b), crop }, true));
+        }
+        let crop = video.input_crop;
+        crop.filter(|_| video.info.rotation.unwrap_or(0.).rem_euclid(360.) == 0.)
+            .map(|crop| (crate::media_io::MetadataEdit { range: (0., video.info.duration), crop: Some(crop) }, false))
+    }
+
+    fn metadata_save_blocker(&self) -> Option<String> {
+        let video = self.videos.get(self.active)?;
+        let path = &video.info.path;
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("file");
+        let matroska = ext.eq_ignore_ascii_case("mkv");
+        if !matroska && !["mp4", "mov", "m4v"].iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+            return Some(format!("Metadata Save does not support .{ext} yet. Use Export to write this edit to a new file."));
+        }
+        if !matches!(video.info.codec.as_str(), "h264" | "hevc" | "vp9" | "av1" | "prores" | "dnxhd" | "mpeg-2" | "mjpeg") {
+            return Some("This video codec cannot be copied losslessly into the metadata-edited file. Use Export.".into());
+        }
+        if self.processors.modifies_video() {
+            return Some("Enabled processors change video pixels, so this edit needs Export rendering.".into());
+        }
+        if self.metadata_edit_for_active().is_some() { return None; }
+        if matroska {
+            if self.cut_mode && self.cut_video == self.active && let Some(cut) = &self.cut {
+                if cut.keeps().len() > 1 {
+                    return Some("This trim creates multiple clips. Export writes them as separate files.".into());
+                }
+                if cut.crops().iter().any(|c| c.crop != crate::mask::Crop::full(video.info.width, video.info.height)) {
+                    return Some("Matroska trim metadata is supported, but Matroska crop metadata is not available yet. Use Export for this crop.".into());
+                }
+                if cut.cuts().is_empty() {
+                    return Some("There are no trim changes to save.".into());
+                }
+            }
+            if !self.cut_mode && video.input_crop.is_some() {
+                return Some("Matroska trim metadata is supported, but Matroska crop metadata is not available yet. Use Export for this crop.".into());
+            }
+            return Some("Matroska metadata Save currently supports a single trim without a crop. Use Export for this edit.".into());
+        }
+        if self.cut_mode && self.cut_video == self.active {
+            if let Some(cut) = &self.cut {
+                if cut.has_segment_pipelines() {
+                    return Some("Timeline pipeline edits need Export rendering.".into());
+                }
+                if cut.keeps().len() > 1 {
+                    return Some("This trim creates multiple clips. Export writes them as separate files.".into());
+                }
+                if cut.crops().iter().any(|c| c.end > 0. && c.start < video.info.duration
+                    && cut.crop_at((c.start.max(0.) + c.end.min(video.info.duration)) * 0.5) != cut.crop_at(video.info.duration * 0.5)) {
+                    return Some("This timeline uses more than one crop. Export the clips as separate files.".into());
+                }
+                if cut.crops().iter().any(|c| c.crop != crate::mask::Crop::full(video.info.width, video.info.height))
+                    && video.info.rotation.unwrap_or(0.).rem_euclid(360.) != 0. {
+                    return Some("A crop on rotated footage cannot be written as container metadata. Use Export.".into());
+                }
+                if cut.cuts().is_empty() && cut.crops().is_empty() {
+                    return Some("There are no trim or crop changes to save.".into());
+                }
+            }
+        } else if video.input_crop.is_none() {
+            return Some("There is no source crop to save.".into());
+        } else if video.info.rotation.unwrap_or(0.).rem_euclid(360.) != 0. {
+            return Some("A crop on rotated footage cannot be written as container metadata. Use Export.".into());
+        }
+        Some("This edit cannot be represented by the current container metadata writer. Use Export.".into())
+    }
+
+    fn draw_disabled_save_tooltip(&self, items: &mut Vec<Item>, control: &Control, below: bool) {
+        if !self.cursor_inside || !contains(control.r, self.cursor.0, self.cursor.1) { return; }
+        let Some(reason) = self.metadata_save_blocker() else { return; };
+        let right = control.r.x + control.r.w / 2. > self.vp.0 - 220.;
+        let x = if right { control.r.x + control.r.w - 8. } else { control.r.x + 8. };
+        items.push(Item::Text(TextItem {
+            tooltip: true,
+            align: if right { Align::Right } else { Align::Left },
+            valign: VAlign::Middle,
+            bg: Some(TextBg { radius: 5., pad_x: 8., pad_y: 5., ..TextBg::new(hex_color(0x26282b)) }),
+            max_width: Some((self.vp.0 - 32.).max(160.)),
+            ..TextItem::new(x, if below { control.r.y + control.r.h + 12. } else { control.r.y - 18. }, 10.5, hex_color(CUT_INK), reason)
+        }));
+    }
+
+    /// File > Save In Place… is offered: the focused clip's edit is a
+    /// metadata / container change only, and nothing is being written.
+    pub(crate) fn can_save_in_place(&self) -> bool {
+        self.ready() && self.source_copy.is_none() && self.metadata_edit_for_active().is_some()
+    }
+
+    /// Save In Place, after the runner's confirmation (`Cmd::ConfirmSaveInPlace`).
+    pub(crate) fn save_in_place_confirmed(&mut self) {
+        if self.can_save_in_place() { self.write_metadata_edit(true); }
+    }
+
+    /// ⌘S / Save Changes: the metadata edit, written to a NEW numbered file
+    /// beside the source (`name.save.ext`), which opens as a source. The
+    /// original is only ever replaced by File > Save In Place….
+    fn save_metadata_changes(&mut self) {
+        self.write_metadata_edit(false);
+    }
+
+    fn write_metadata_edit(&mut self, in_place: bool) {
+        if self.source_copy.is_some() { return; }
+        let Some((edit, timeline)) = self.metadata_edit_for_active() else {
+            self.alert("Save is unavailable for this file or edit. Use Export instead.".into());
+            return;
+        };
+        let slot = self.active;
+        let path = self.videos[slot].info.path.clone();
+        // Keep Abner's recovery state independent of the container edit.
+        if timeline && let Some(cut) = self.cut.as_mut()
+            && let Err(error) = cut.save_project() {
+            cut.status = format!("Recovery state save failed: {error}");
+            let status = cut.status.clone();
+            self.notice = Some((status, Instant::now()));
+            return;
+        }
+        self.notify(if in_place { "Writing container metadata into the source…" } else { "Saving a copy with the new metadata…" }.into());
+        self.source_copy = Some(Job::spawn(&self.wake, move |_cancel| {
+            let result = if in_place {
+                crate::media_io::save_metadata_edit_in_place(&path, edit)
+                    .map(|()| Cmd::RefreshSource { slot, path: path.clone(), timeline, start: edit.range.0 })
+            } else {
+                crate::media_io::save_metadata_copy(&path, edit).map(Cmd::OpenExportAsSource)
+            };
+            result.map_err(|error| format!("{error:#}"))
+        }));
+    }
+
+    pub(crate) fn refresh_source_after_metadata_write(&mut self, slot: usize, video: Video, timeline: bool, start: f64) {
+        if slot >= self.videos.len() { return; }
+        let duration = video.info.duration;
+        let old_crop = self.videos[slot].input_crop;
+        self.videos[slot] = video;
+        if slot == self.active { self.active = slot; }
+        if self.cut_video == slot {
+            if timeline {
+                let matroska = self.videos[slot].info.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mkv"));
+                self.t = (if matroska { self.t } else { self.t - start }).clamp(0., (duration - 0.001).max(0.));
+                let mut cut = self.cut.take().unwrap_or_else(|| Cut::new(&self.videos[slot].info.path, duration, self.wake.clone()));
+                if matroska {
+                    // The Matroska source keeps its full packet timeline; the
+                    // Ordered Edition supplies the presentation trim. Keep the
+                    // Abner project edit aligned with that full source clock.
+                    cut.status = "Ordered Matroska trim written to source".into();
+                } else {
+                    cut.reset_after_metadata_write(duration);
+                }
+                if let Err(error) = cut.save_project() {
+                    cut.status = format!("Media saved; recovery state update failed: {error}");
+                    self.notify(cut.status.clone());
+                }
+                self.cut = Some(Cut::open(&self.videos[slot].info.path, duration, self.wake.clone()));
+                self.cut_mode = true;
+            } else if old_crop.is_some()
+                && let Some(cut) = self.cut.as_mut() {
+                cut.remove_inherited_crop(old_crop.unwrap());
+                if let Err(error) = cut.save_project() { self.notify(format!("Media saved; recovery state update failed: {error}")); }
+            }
+        }
+        self.fps = Self::fps_of(&self.videos);
+        self.wrap = Self::wrap_of(&self.videos);
+        self.seek_all(self.t.min((self.wrap - 0.001).max(0.)), true);
+        self.adopt_seek = false;
+        self.cmds.push(Cmd::VideosChanged);
+        self.notify("Saved crop and trim metadata without re-encoding".into());
+    }
+
+    fn poll_source_copy(&mut self) {
+        let result = match job::take(&mut self.source_copy) {
+            Some(Some(result)) => result,
+            None => return,
+            Some(None) => Err("worker stopped".into()),
+        };
+        match result {
+            Ok(command) => self.cmds.push(command),
+            Err(error) => self.alert(format!("Could not save: {error}")),
+        }
+    }
+
+    /// `--export-run OUT`: where the Export press writes, without a panel.
+    pub fn set_export_destination(&mut self, path: std::path::PathBuf) -> Result<(), String> {
+        self.export_page.set_destination(path)
+    }
+    /// The Export page's Export press; `--export-run` makes it on open.
+    pub fn start_pipeline_export(&mut self) {
+        if !self.ready() { return; }
+        if let Some(cut) = self.cut.as_ref().filter(|_| self.cut_video == self.active)
+            && cut.has_segment_pipelines() {
+            self.export_page.status = "Save Cut on Timeline (it applies the segment pipelines), then export the saved file.".into();
+            return;
+        }
+        self.update_export_copy_availability();
+        let info = self.videos[self.active].info.clone();
+        self.export_page.inputs = self.processors.job_inputs();
+        self.export_page.inputs.crops = self.crop_schedule();
+        let keeps = self.cut.as_ref().filter(|_| self.active == self.cut_video)
+            .map(|c| c.segments().into_iter().filter(|s|!s.cut).map(|s| (s.start,s.end)).collect())
+            .unwrap_or_else(|| vec![(0.,info.duration)]);
+        // The timeline's chapters once it has them (edited, or the scan
+        // landed); otherwise the worker reads the source's own.
+        self.export_page.chapters = self.cut.as_ref().filter(|_| self.active == self.cut_video)
+            .filter(|c| c.chapters_edited || !c.scanning())
+            .map(|c| c.chapters.clone());
+        let (registry, chain) = self.processors.export_setup();
+        // The preview's kept sessions would hold a second copy of each model.
+        self.processors.release_sessions();
+        self.export_page.start(info, keeps, registry, chain);
+    }
+
+    pub(crate) fn recover_encode(&mut self, info: VideoInfo, recipe: crate::encode_recovery::Recipe,
+        previous: &crate::encode_recovery::Record) -> anyhow::Result<()> {
+        let (registry, _) = self.processors.export_setup();
+        self.export_page.enqueue(info, recipe, registry, Some(previous))
+    }
+
+    fn export_action(&mut self, action: crate::export_page::Action) {
+        if action == crate::export_page::Action::Export { self.start_pipeline_export(); }
+        else if let Some(path) = self.export_page.apply(action) {
+            self.cmds.push(match action {
+                crate::export_page::Action::OpenAsSource => Cmd::OpenExportAsSource(path),
+                _ => Cmd::Reveal(path),
+            });
+        }
+    }
+
+    /// Frame > Copy Frame as PNG: the focused clip's frame on screen, at
+    /// native resolution, encoded on a worker. The GPU's copy can't be read
+    /// back, but the player's cache still holds the delivered frame
+    /// (`frame_at`); mask mode's `last_frame` is the fallback.
+    fn copy_frame(&mut self) {
+        if !self.ready() || self.frame_copy.is_some() { return; }
+        let v = &self.videos[self.active];
+        let frame = if v.delivered { v.player.frame_at(v.shown_pts) } else { None }
+            .or_else(|| v.last_frame.clone());
+        let Some(frame) = frame else {
+            self.notify("No frame to copy yet".into());
+            return;
+        };
+        let (w, h) = (v.player.w, v.player.h);
+        self.frame_copy = Some(Job::spawn(&self.wake, move |_cancel| {
+            encode_png_rgb(&frame, w, h).map(|png| (png, w, h)).map_err(|e| e.to_string())
+        }));
+    }
+
+    /// The finished PNG from `copy_frame`, once; the runner owns the pasteboard.
+    pub fn take_frame_png(&mut self) -> Option<FramePngResult> {
+        let result = match job::take(&mut self.frame_copy)? {
+            Some(r) => r,
+            None => Err("worker stopped".into()),
+        };
+        Some(result)
+    }
+
+    /// A line in the status bar for a few seconds (the timeline's own
+    /// status line when that is what's up).
+    pub fn notify(&mut self, message: String) {
+        if self.cut_mode && let Some(cut) = &mut self.cut { cut.status = message.clone(); }
+        self.notice = Some((message, Instant::now()));
+    }
+
+    /// An error or a refusal: the status line, and a toast near the canvas
+    /// for `ALERT_S` that the eye cannot miss (`draw_alert`).
+    pub fn alert(&mut self, message: String) {
+        self.notify(message.clone());
+        self.alert = Some((message, Instant::now()));
+    }
+
+    /// The toast: centred over the bottom of the canvas (or the window when
+    /// the page has none), red-ringed, fading in its last half second.
+    fn draw_alert(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
+        let Some((text, at)) = &self.alert else { return };
+        let age = at.elapsed().as_secs_f32();
+        if age >= ALERT_S { return; }
+        let fade = ((ALERT_S - age) / 0.5).min(1.);
+        let canvas = if self.ready() && !self.processors.open && !self.export_page.open { self.canvas() }
+            else { RectPx { x: 0., y: HEADER_H, w: vp.0, h: vp.1 - HEADER_H - STATUS_H } };
+        items.push(Item::Clip(None));
+        items.push(Item::Text(TextItem { interface: true, align: Align::Center, valign: VAlign::Middle,
+            max_width: Some((canvas.w - 64.).max(120.)),
+            bg: Some(TextBg { radius: 8., pad_x: 14., pad_y: 9., ..TextBg::new([0.16, 0.06, 0.07, 0.96 * fade]) }),
+            ..TextItem::new(canvas.x + canvas.w / 2., canvas.y + canvas.h - 40., 12., [1., 0.82, 0.82, fade], text.clone()) }));
+    }
+
+    fn fresh_notice(&self) -> Option<&str> {
+        let (text, at) = self.notice.as_ref()?;
+        (at.elapsed().as_secs_f32() < NOTICE_S).then_some(text.as_str())
+    }
+
+    /// The loop's waker, called by every `Job` this app (and its `Cut`) spawns
+    /// when it finishes. The runner installs it right after building it.
+    pub fn set_wake(&mut self, wake: crate::player::Notify) {
+        if let Some(cut) = &mut self.cut { cut.set_wake(wake.clone()); }
+        self.wake = wake;
+    }
+
+    pub fn take_cmds(&mut self) -> Vec<Cmd> {
+        std::mem::take(&mut self.cmds)
+    }
+
+    /// The per-clip decoded-frame cache budget, for players spawned
+    /// outside `App` (main's drop/open loaders).
+    pub fn cache_bytes(&self) -> usize {
+        self.cache_bytes
+    }
+
+    /// Seek every stream. The clock moves at once; the players are told
+    /// now, or — when one is still landing an earlier seek — once it has,
+    /// so a burst of targets costs one restart, not one per target.
+    fn seek_all(&mut self, target: f64, exact: bool) {
+        self.adopt_seek = true;
+        self.step_seek = false;
+        self.t = target;
+        if self.seek_in_flight() {
+            self.queued_seek = Some((target, exact));
+        } else {
+            self.dispatch_seek(target, exact);
+        }
+    }
+
+    /// The timeline's hover is where the next click goes: once the pointer
+    /// rests there (`PREFETCH_DWELL`) with the playhead paused, the shown
+    /// clip's decoder walks to that frame ahead of the click, so a cold
+    /// seek finds its GOP already decoded. Playback or leaving the
+    /// timeline lets the decoder read ahead again.
+    fn prefetch_hover(&mut self) {
+        let idle = !self.playing && self.queued_seek.is_none() && !self.seek_in_flight();
+        let Some(h) = self.cut_hover_playhead().filter(|_| idle) else {
+            self.cut_hover_at = None;
+            if (self.playing || !self.cut_mode) && self.cut_prefetch.take().is_some() {
+                for v in &self.videos {
+                    v.player.end_prefetch();
+                }
+            }
+            return;
+        };
+        let now = std::time::Instant::now();
+        match self.cut_hover_at {
+            Some((at, since)) if at == h => {
+                let elsewhere = (h - self.t).abs() > 0.5 / self.fps.max(1.0);
+                if now - since >= PREFETCH_DWELL && self.cut_prefetch != Some(h) && elsewhere {
+                    if let Some(v) = self.videos.get(self.active) {
+                        v.player.prefetch(h);
+                    }
+                    self.cut_prefetch = Some(h);
+                }
+            }
+            _ => self.cut_hover_at = Some((h, now)),
+        }
+    }
+
+    /// Tell each player where playback seeks away on its own — the loop wrap,
+    /// and in the timeline the removed ranges `tick` jumps over — so its reader
+    /// stops decoding at the jump and warms the landing (`Player::set_jumps`).
+    /// The numbers are `tick`'s own: a wrap at `wrap - 0.05`, a skip from a
+    /// cut's start (less `Cut::skip`'s epsilon) to its end, or to 0 past `end`.
+    /// The timeline edit the page on screen plays the RESULT of: the Timeline
+    /// itself, and Process and Export, which take its output as their input.
+    fn result_cut(&self) -> Option<&Cut> {
+        self.cut.as_ref().filter(|_| self.active == self.cut_video
+            && (self.cut_mode || self.processors.open || self.export_page.open))
+    }
+
+    fn sync_jumps(&self) {
+        let end = if self.wrap.is_finite() { self.wrap - 0.05 } else { f64::MAX };
+        let wrap: Vec<(f64, f64)> = if self.wrap.is_finite() { vec![(end, 0.0)] } else { Vec::new() };
+        let preview_loop = self.processors.loop_range()
+            .map(|(from, to)| (to.min(end), self.processors.source_seek(from)));
+        for (i, v) in self.videos.iter().enumerate() {
+            let mut jumps = wrap.clone();
+            jumps.extend(preview_loop);
+            if i == self.active && let Some(cut) = self.result_cut() {
+                jumps.extend(cut.cuts().iter().map(|&(a, b)| (a - 1e-3, if b >= end { 0.0 } else { b })));
+            }
+            v.player.set_jumps(jumps);
+        }
+    }
+
+    fn seek_in_flight(&self) -> bool {
+        self.videos.iter().any(|v| v.seeking && !v.stale && !v.player.failed() && v.seek_sent.elapsed() < SEEK_SETTLE)
+    }
+
+    /// Timeline and processor views draw only the active source.
+    fn on_screen(&self, i: usize) -> bool {
+        (!self.cut_mode && !self.processors.open) || i == self.active
+    }
+
+    fn dispatch_seek(&mut self, target: f64, exact: bool) {
+        self.queued_seek = None;
+        let paused = !self.playing;
+        let now = std::time::Instant::now();
+        let shown: Vec<bool> = (0..self.videos.len()).map(|i| self.on_screen(i)).collect();
+        for (v, shown) in self.videos.iter_mut().zip(shown) {
+            if !shown {
+                v.stale = true;
+                v.seeking = false;
+                v.pending = false;
+                continue;
+            }
+            v.stale = false;
+            v.player.seek(target, exact);
+            v.seeking = true;
+            v.seek_sent = now;
+            if paused {
+                v.pending = true;
+            }
+        }
+    }
+
+    /// Snap a pointer time to the frame grid, so a pixel's worth of jitter
+    /// that names the same frame doesn't become a fresh seek.
+    fn quantize(&self, t: f64) -> f64 {
+        if let Some(time) = self.videos.get(self.active).and_then(|v| v.player.animation_frame_time(t, 0)) {
+            return time;
+        }
+        // The focused clip's own frame starts (R54); the header rate until its reader opens.
+        if let Some(time) = self.videos.get(self.active).and_then(|v| v.player.grid_snap(t)) {
+            return time;
+        }
+        let d = 1.0 / self.fps.max(1.0);
+        (t / d).round() * d
+    }
+
+    /// Step one frame: to the start of the next / previous frame on the focused clip's
+    /// frame grid (R54), which an exact seek lands on; the delivered frame's pts is then
+    /// adopted as the clock. Before the clip's reader has opened, targets sit half a
+    /// frame period past/before the current frame at the header rate.
+    fn step(&mut self, dir: i32) {
+        let d = 1.0 / self.fps;
+        self.playing = false;
+        // Step from the frame on screen when the clock rests within a frame
+        // of it (a keyframe step leaves the clock on the key's own time).
+        let from = self.videos.get(self.active)
+            .filter(|v| v.delivered && !v.pending && self.queued_seek.is_none() && (v.shown_pts - self.t).abs() < d)
+            .map_or(self.t, |v| v.shown_pts);
+        let target = self.videos.get(self.active).and_then(|v| v.player.animation_frame_time(self.t, dir))
+            .or_else(|| self.videos.get(self.active).and_then(|v| v.player.grid_frame_time(from, dir)))
+            .unwrap_or_else(|| if dir > 0 { from + 0.5 * d } else { (from - 1.5 * d).max(0.0) });
+        self.seek_all(target, true);
+        self.step_seek = true;
+    }
+
+    /// ⌥← / ⌥→: move to the focused clip's keyframe before / after the
+    /// clock. The timeline steps through its own model; the other pages use
+    /// the same numbers, from the kept `Cut` when it is this clip's and
+    /// else from `key_index`, read once per clip on a worker (a press made
+    /// while it is still reading is applied when it lands).
+    fn keyframe_step(&mut self, dir: i32) {
+        if self.cut_mode {
+            self.cut_key(if dir > 0 { Key::NextKeyframe } else { Key::PreviousKeyframe });
+            return;
+        }
+        let path = self.videos[self.active].info.path.clone();
+        if let Some(cut) = self.cut.as_ref().filter(|c| c.path == path && !c.keys.is_empty()) {
+            let to = cut.key_step(self.t, dir);
+            self.keyframe_seek(to);
+            return;
+        }
+        if self.key_index.as_ref().is_none_or(|i| i.path != path) {
+            let p = path.clone();
+            let rx = Job::spawn(&self.wake, move |_cancel| crate::cut::keyframes(&p));
+            self.key_index = Some(KeyIndex { path, keys: Vec::new(), rx: Some(rx), queued: 0 });
+        }
+        let index = self.key_index.as_mut().unwrap();
+        if index.rx.is_some() {
+            index.queued += dir;
+            self.poll_key_index();
+        } else if index.keys.is_empty() {
+            self.notify("No keyframe index for this clip".into());
+        } else {
+            let to = crate::cut::key_step(&index.keys, self.t, dir);
+            self.keyframe_seek(to);
+        }
+    }
+
+    /// Take the keyframe read if it has finished, and make the steps that
+    /// were pressed while it ran.
+    fn poll_key_index(&mut self) {
+        let Some(index) = &mut self.key_index else { return };
+        let result = match job::take(&mut index.rx) {
+            Some(Some(r)) => r,
+            None => return,
+            Some(None) => Err("the reader stopped".into()),
+        };
+        let queued = std::mem::take(&mut index.queued);
+        match result {
+            Ok(keys) => index.keys = keys,
+            Err(e) => {
+                log::warn!("keyframes: {}: {e}", index.path.display());
+                if queued != 0 { self.notify("No keyframe index for this clip".into()); }
+                return;
+            }
+        }
+        let current = self.videos.get(self.active).is_some_and(|v| v.info.path == index.path);
+        if queued == 0 || index.keys.is_empty() || !current || self.export_page.open || self.cut_mode {
+            if queued != 0 && index.keys.is_empty() { self.notify("No keyframe index for this clip".into()); }
+            return;
+        }
+        let mut to = self.t;
+        for _ in 0..queued.abs() { to = crate::cut::key_step(&index.keys, to, queued.signum()); }
+        self.keyframe_seek(to);
+    }
+
+    fn keyframe_seek(&mut self, to: f64) {
+        let end = if self.wrap.is_finite() { (self.wrap - 0.05).max(0.0) } else { f64::MAX };
+        let to = to.min(end);
+        if (to - self.t).abs() < 1e-9 { return; }
+        if self.processors.open {
+            // The Process page owns its transport: the panel's seek keeps
+            // the output-time clock and the players' source seek together.
+            self.processors.seek = Some(to);
+            self.apply_processor_transport();
+        } else {
+            self.playing = false;
+            self.seek_all(to, true);
+            self.step_seek = true;
+            // The clock stays on the keyframe's own time (see `cut_key`).
+            self.adopt_seek = false;
+        }
+    }
+
+    fn seek_by(&mut self, delta: f64) {
+        let max = if self.wrap.is_finite() { self.wrap - 0.05 } else { f64::MAX };
+        let target = (self.t + delta).clamp(0.0, max.max(0.0));
+        self.seek_all(target, true);
+    }
+
+    fn adjust_param(&mut self, up: bool) {
+        match self.mode {
+            Mode::Blend => {
+                self.compare.blend = (self.compare.blend + if up { 0.1 } else { -0.1 }).clamp(0.0, 1.0);
+            }
+            Mode::Checker => {
+                self.compare.checker_size =
+                    (self.compare.checker_size * if up { 1.5 } else { 1.0 / 1.5 }).clamp(4.0, 512.0);
+            }
+            _ => {
+                self.compare.delta_gain = (self.compare.delta_gain * if up { 1.5 } else { 1.0 / 1.5 }).clamp(1.0, 64.0);
+            }
+        }
+    }
+
+    pub fn start_processor(&mut self, id: &str, settings: serde_json::Value) -> Result<(), String> {
+        self.activate(Action::Tool(WorkspacePage::Process));
+        self.processors.start(id, settings)?;
+        self.playing = false;
+        Ok(())
+    }
+    pub(crate) fn open_processor_picker(&mut self) { self.select_workspace_mode(WorkspacePage::Process); self.processors.open_picker(); }
+    /// `--processor-render`: what the panel's Render button does, for captures.
+    /// `--processor-mask`, for captures: the tick that finds the stage's
+    /// mask input opens its editor.
+    pub fn open_processor_mask(&mut self, ask: bool, autodetect: u8) { self.pending.processor_mask = true; self.pending.mask_ask = ask; self.pending.autodetect = autodetect; }
+    pub fn render_processor_frame(&mut self) {
+        self.processors.render_frame();
+    }
+    fn apply_processor_transport(&mut self) {
+        if let Some(crate::spatial::Owner::Plugin { id, .. }) = self.editor.as_ref().map(|e| e.owner.clone())
+            && self.processors.focused_id() != Some(id.as_str()) {
+            // Another card was picked. With strokes pending the edited stage
+            // keeps the focus until the bar's question is answered.
+            let target = self.processors.focused_id().map(str::to_owned);
+            if let Some(target) = target.filter(|_| self.mask_dirty() || self.mask_page.leave_prompt.is_some()) {
+                self.processors.focus_id(&id);
+                self.guard_leave(Leave::Focus(target));
+            } else {
+                self.finish_editor(false);
+            }
+        }
+        if let Some((id, key, crop)) = self.processors.editor_request.take() {
+            let autodetect = std::mem::take(&mut self.processors.editor_autodetect) && !crop;
+            let same_component = self.editor.as_ref().is_some_and(|editor| {
+                matches!(&editor.owner, crate::spatial::Owner::Plugin { id: active_id, key: active_key }
+                    if *active_id == id && *active_key == key && self.crop.is_some() == crop)
+            });
+            if same_component && autodetect {
+                // Autodetect on the mask already being edited is its panel.
+                self.toggle_detection_panel();
+            } else if same_component {
+                self.finish_editor(false);
+            } else {
+                self.begin_editor(crop, Some((id, key)));
+                if autodetect && self.editor.is_some() { self.detect.panel = true; }
+            }
+            return;
+        }
+        if std::mem::take(&mut self.processors.toggle_play) {
+            self.playing = !self.playing;
+        }
+        if let Some(t) = self.processors.take_seek() {
+            self.playing = false;
+            let t = t.min((self.videos[self.active].info.duration - 1.0 / self.fps.max(1.0)).max(0.0));
+            // Pointer events within the same output frame need no new decode.
+            if (t - self.t).abs() < 1e-9 { return; }
+            // The panel's time is on the chain's OUTPUT grid, which a retimed
+            // chain puts between source frames: the players land on the latest
+            // original at or before it while the clock stays on the output time.
+            self.processor_scrub_changed = Instant::now();
+            let source = self.processors.source_seek(t);
+            if self.processors.scrubbing() && self.videos[self.active].player.seek_cached(source) {
+                // A warm target has no decoder work to throttle or wait for.
+                self.dispatch_seek(source, true);
+            } else {
+                self.seek_all(source, true);
+            }
+            self.t = t;
+            self.adopt_seek = false;
+        }
+    }
+    pub(crate) fn editing_text(&self) -> bool {
+        if let Some(d) = &self.segment_dialog { return d.panel.editing_text(); }
+        if self.export_page.open { self.export_page.editing_filename() } else { self.processors.editing_text() }
+    }
+    /// The Render Pipeline dialog's description, when its wrapped height is
+    /// not known at this width yet: the runner has the renderer measure it
+    /// before the frame is laid out.
+    pub(crate) fn description_query(&self, vp: (f32, f32)) -> Option<(String, f32)> {
+        match &self.segment_dialog { Some(d) => d.panel.description_query(vp), None => self.processors.description_query(vp) }
+    }
+    pub(crate) fn set_description_height(&mut self, width: f32, height: f32) {
+        match &mut self.segment_dialog { Some(d) => d.panel.set_description_height(width, height), None => self.processors.set_description_height(width, height) }
+    }
+    /// Hand the focused field's layout from the frame just drawn to its
+    /// cursor. True when that placed a waiting click: draw again.
+    pub(crate) fn text_layout(&mut self, layout: crate::text_edit::FieldLayout) -> bool {
+        if let Some(d) = &mut self.segment_dialog { return d.panel.text_layout(layout); }
+        if self.export_page.open { self.export_page.text_layout(layout) } else { self.processors.text_layout(layout) }
+    }
+    fn next_blink(&self) -> Option<Instant> {
+        if let Some(d) = &self.segment_dialog { return d.panel.editing_text().then(||d.panel.next_blink()); }
+        self.editing_text().then(|| if self.export_page.open { self.export_page.next_blink() } else { self.processors.next_blink() })
+    }
+    pub(crate) fn edit_text(&mut self, edit: crate::text_edit::Edit) -> bool {
+        if let Some(d) = &mut self.segment_dialog { return d.panel.edit_text(edit); }
+        if self.export_page.open { self.export_page.edit_text(edit) } else { self.processors.edit_text(edit) }
+    }
+    fn pipeline_key_panel(&mut self) -> &mut crate::processor_gui::Panel {
+        self.segment_dialog.as_mut().map_or(&mut self.processors, |d| &mut d.panel)
+    }
+    pub(crate) fn pipeline_checkbox_space(&mut self, repeat: bool) -> bool {
+        if self.mask_mode && self.segment_dialog.is_none() && !self.processors.modal_open() { return false; }
+        self.pipeline_key_panel().pipeline_space(repeat)
+    }
+    pub(crate) fn pipeline_list_shortcut(&mut self, letter: &str) -> bool {
+        let viewport = self.page_viewport();
+        if self.editor.is_some() && self.segment_dialog.is_none() && !self.processors.modal_open() { return false; }
+        self.pipeline_key_panel().pipeline_list_shortcut(letter, viewport)
+    }
+    pub fn processor_text(&mut self, text: &str) -> bool {
+        if let Some(d) = &mut self.segment_dialog { return d.panel.text_input(text); }
+        if self.export_page.open { self.export_page.text_input(text) } else { self.processors.text_input(text) }
+    }
+    #[cfg(test)]
+    pub fn set_processors(&mut self, registry: abner_processor_api::Registry) {
+        self.set_shared_processors(std::sync::Arc::new(std::sync::Mutex::new(registry)));
+    }
+
+    pub fn set_shared_processors(&mut self, registry: std::sync::Arc<std::sync::Mutex<abner_processor_api::Registry>>) {
+        self.processors = crate::processor_gui::Panel::with_shared_registry(registry);
+        self.processors.set_budget(self.preview_bytes);
+    }
+
+    /// The timeline is up and takes its clip chords (⌘←, ⌃E, ⌘A, …).
+    pub fn timeline_keys(&self) -> bool {
+        self.cut_mode && self.ready() && self.editor.is_none() && self.segment_dialog.is_none()
+    }
+
+    /// The bindable ⌘-chord for `c`, if a `[keys]` binding names one.
+    pub fn bound_cmd(&self, c: char) -> Option<Key> {
+        let k = Key::Cmd(c.to_ascii_lowercase());
+        (k == self.keys.quit).then_some(k)
+    }
+
+    pub fn key(&mut self, mut k: Key) {
+        if k == self.keys.quit { self.cmds.push(Cmd::Quit); return; }
+        if let Some(d) = &mut self.segment_dialog { d.panel.key(k); self.finish_segment_dialog(); return; }
+        if self.fullscreen && !self.show_ui && k == self.keys.fullscreen_video
+            && !self.processors.modal_open() && !self.processors.editing_text() && !self.export_page.editing_filename() && !self.dropdown_open() {
+            self.toggle_video_fullscreen();
+            return;
+        }
+        if self.processors.modal_open() { self.processors.key(k); return; }
+        // `?` shows the page's shortcuts; the next key closes them (and acts,
+        // unless it is `?` or Esc).
+        if std::mem::take(&mut self.shortcut_sheet) {
+            if matches!(k, Key::Escape | Key::Char('?')) { return; }
+        } else if k == Key::Char('?') && !self.editing_text() {
+            self.shortcut_sheet = true;
+            return;
+        }
+        if (self.export_page.dropdown_open() || self.export_page.editing_filename()) && self.export_page.key(k) { return; }
+        if self.editor.is_some() {
+            if self.mask_page.leave_prompt.is_some() {
+                // The question is up: Enter applies and goes, Esc keeps editing.
+                match k { Key::Enter=>self.answer_leave(Some(true)), Key::Escape=>self.answer_leave(None), _=>{} }
+                return
+            }
+            if self.autodetect_setup() {
+                // Inside Autodetect, Esc is back to the brush and Enter is
+                // the bar's primary: Detect, or Add to mask on a proposal.
+                match k {
+                    Key::Escape=>{self.toggle_detection_panel();return}
+                    Key::Enter=>{
+                        if matches!(self.detect.result,Some(Detection::Proposal(_))) {self.activate(Action::DetectAccept)}
+                        else if self.detect.watermark_task.is_none()&&self.detect.result.is_none() {self.activate(Action::DetectRun)}
+                        return}
+                    _=>{}
+                }
+            }
+            if matches!(k,Key::Escape|Key::Char('m'|'M')) && self.guard_leave(Leave::Close) {return}
+            if k==Key::Escape {self.finish_editor(false);return}
+            if k==Key::Enter {self.activate(Action::ApplyEdit);return}
+            if matches!(k,Key::Char('c'|'C')) && self.editor.as_ref().is_some_and(|e|!matches!(e.owner,crate::spatial::Owner::Source)) {return}
+        }
+        // On the Process page M and D belong to the focused stage's mask:
+        // paint it, or open it with Autodetect up.
+        if self.ready() && self.editor.is_none() && matches!(k,Key::Char('m'|'M'|'d'|'D'))
+            && self.processors.request_mask(matches!(k,Key::Char('d'|'D'))) {
+            self.apply_processor_transport();return
+        }
+        if self.ready() && matches!(k,Key::Char('m'|'M')) {if self.editor.is_some(){self.finish_editor(false)}else{self.begin_editor(false,None)}return}
+        if self.ready() && !self.mask_mode && matches!(k,Key::Char('c'|'C')) {self.begin_editor(true,None);return}
+        if matches!(k, Key::PrevMode | Key::NextMode) {
+            self.cycle_workspace_mode(if k == Key::NextMode { 1 } else { -1 });
+            return;
+        }
+        if k == Key::ActualSize {
+            self.actual_size();
+            return;
+        }
+        if matches!(k, Key::KeyframeBack | Key::KeyframeForward) {
+            if self.ready() && !self.export_page.open {
+                self.keyframe_step(if k == Key::KeyframeForward { 1 } else { -1 });
+            }
+            return;
+        }
+        if self.export_page.open && self.ready() && self.export_page.key(k) { return; }
+        if k == Key::Render && self.ready() && self.editor.is_none() {
+            match self.workspace_mode() {
+                WorkspacePage::Process => { self.processors.key(k); self.apply_processor_transport(); }
+                WorkspacePage::Export => self.start_pipeline_export(),
+                _ => self.copy_source(),
+            }
+            return;
+        }
+        if !self.mask_mode && self.processors.key(k) {
+            self.apply_processor_transport();
+            return;
+        }
+        // The Process page's own keys: + duplicates (the arrows step a frame
+        // inside the panel; [ ] are playback speed, as on every page).
+        if self.processors.open && self.ready() && !self.mask_mode && matches!(k, Key::Char('+' | '=')) {
+            self.duplicate_sources();
+            return;
+        }
+        if k == Key::OpenFiles {
+            self.cmds.push(Cmd::OpenFiles);
+            return;
+        }
+        if k == Key::DuplicateSources {
+            self.duplicate_sources();
+            return;
+        }
+        if let Key::CmdDigit(c) = k {
+            if self.ready() {
+                k = Key::Char(c);
+            } else {
+                if let Some(d) = c.to_digit(10).filter(|d| *d >= 1) {
+                    self.open_recent(d as usize - 1);
+                }
+                return;
+            }
+        }
+        // Launch state (no clips): only global keys are live.
+        if !self.ready() {
+            match k {
+                // Nothing left to close: ⌘W on the empty window closes
+                // it, which for a one-window app is quitting.
+                Key::Close => self.cmds.push(Cmd::CloseWindow),
+                Key::Undo => { self.reopen_closed(); }
+                Key::Escape => {
+                    if self.fullscreen {
+                        self.fullscreen = false;
+                        self.cmds.push(Cmd::ToggleFullscreen);
+                    }
+                }
+                Key::Char(c) if c.eq_ignore_ascii_case(&'f') => {
+                    self.fullscreen = !self.fullscreen;
+                    self.cmds.push(Cmd::ToggleFullscreen);
+                }
+                _ => {}
+            }
+            return;
+        }
+        if k == Key::Close {
+            self.close_active();
+            return;
+        }
+        // Off the timeline and the mask editor (which keep their own undo),
+        // ⌘Z reopens the clip ⌘W closed last.
+        if k == Key::Undo && !self.cut_mode && !self.mask_mode && self.editor.is_none() && self.reopen_closed() {
+            return;
+        }
+        if k == self.keys.fullscreen_video {
+            self.toggle_video_fullscreen();
+            return;
+        }
+        if k == self.keys.next_source {
+            // Cut mode holds one clip: nothing to flip to.
+            if !self.cut_mode { self.select((self.active + 1) % self.videos.len()); }
+            return;
+        }
+        if k == Key::OpenPipeline && !self.mask_mode && !self.processors.open && !self.export_page.open {
+            self.activate(Action::OpenPipeline);
+            return;
+        }
+        // ⇧← / ⇧→ step a keyframe here as on Timeline and Export (⌥ too).
+        if !self.cut_mode && matches!(k, Key::PreviousKeyframe | Key::NextKeyframe) {
+            self.keyframe_step(if k == Key::NextKeyframe { 1 } else { -1 });
+            return;
+        }
+        if !self.mask_mode && matches!(k, Key::Char('t' | 'T')) {
+            self.set_cut_mode(!self.cut_mode);
+            return;
+        }
+        if k == Key::Char('m') || k == Key::Char('M') {
+            self.set_cut_mode(false);
+            self.mask_mode = !self.mask_mode;
+            self.mouse_up();
+            if self.mask_mode {
+                self.playing = false;
+                self.ensure_mask();
+                // Re-deliver the frame on screen so a crop export has the
+                // pixels: the ones already shown went back to the decoder.
+                self.seek_all(self.t, true);
+            } else {
+                self.leave_mask_mode();
+            }
+            return;
+        }
+        if !self.mask_mode && matches!(k, Key::Char('c' | 'C')) {
+            self.activate(Action::Tool(WorkspacePage::Crop));
+            return;
+        }
+        if self.cut_mode && self.cut_key(k) {
+            return;
+        }
+        if self.mask_mode {
+            match k {
+                Key::Char('+' | '=') => { self.resize_brush(1.25); return; }
+                Key::Char('-' | '_') => { self.resize_brush(0.8); return; }
+                Key::Char('c' | 'C') => { self.toggle_crop(); return; }
+                Key::Char('s' | 'S') => { self.save_mask(); return; }
+                Key::Char('d' | 'D') if self.crop.is_none() => { self.toggle_detection_panel(); return; }
+                Key::Char('e' | 'E') if self.inplace_mask() => { self.mask_page.erase = true; return; }
+                Key::Char('b' | 'B') if self.inplace_mask() => { self.mask_page.erase = false; return; }
+                Key::Undo if self.crop.is_none() => { self.step_mask_history(false); return; }
+                Key::Redo if self.crop.is_none() => { self.step_mask_history(true); return; }
+                Key::Char('e' | 'E') if self.crop.is_some() => { self.export_crop(); return; }
+                Key::Char('a') if self.crop.is_some() => { self.cycle_aspect(1); return; }
+                Key::Char('A') if self.crop.is_some() => { self.cycle_aspect(-1); return; }
+                Key::Escape => { self.mask_mode = false; self.leave_mask_mode(); return; }
+                _ => {}
+            }
+            self.mask_page.stroke_last = None;
+        }
+        match k {
+            Key::Space => self.playing = !self.playing,
+            Key::Enter | Key::Tab => {} // bindable, handled above
+            // The arrows step a frame on every page; ↑ / ↓ jump
+            // `playback.seek_step` seconds (forward / back, as mpv does).
+            Key::Left => self.step(-1),
+            Key::Right => self.step(1),
+            Key::Up => self.seek_by(self.seek_step),
+            Key::Down => self.seek_by(-self.seek_step),
+            Key::Escape => {
+                if self.fullscreen {
+                    self.fullscreen = false;
+                    self.show_ui = true;
+                    self.cmds.push(Cmd::ToggleFullscreen);
+                }
+            }
+            // ⌫ deletes the picked item where there is one (Timeline, the
+            // Process chain) and does nothing here: it never closes a clip.
+            Key::Backspace => {}
+            Key::OpenPipeline | Key::Close | Key::ActualSize | Key::CmdDigit(_) | Key::Undo | Key::Redo | Key::Render | Key::PreviousKeyframe | Key::NextKeyframe | Key::KeyframeBack | Key::KeyframeForward | Key::ClipStart | Key::ClipEnd | Key::NextClip | Key::SelectAll | Key::DuplicateSources | Key::OpenFiles | Key::PrevMode | Key::NextMode | Key::Cmd(_) => {} // handled above
+            // ⌘S on Sources: the crop as metadata, in a new file (as Timeline's ⌘S).
+            Key::SaveProject => if self.metadata_edit_for_active().is_some() { self.save_metadata_changes(); },
+            Key::Char('V') => self.mode = self.mode.cycle(-1),
+            Key::Char(c @ '1'..='9') => {
+                let idx = c as usize - '1' as usize;
+                if idx < self.videos.len() {
+                    self.select(idx);
+                }
+            }
+            Key::SetB(c) => {
+                if let Some(idx) = c.to_digit(10).filter(|d| *d >= 1) { self.set_b(idx as usize - 1); }
+            }
+            Key::Char(c) => match c.to_ascii_lowercase() {
+                'f' => {
+                    self.fullscreen = !self.fullscreen;
+                    self.cmds.push(Cmd::ToggleFullscreen);
+                }
+                'z' => {
+                    self.zoom = 1.0;
+                    self.center = (0.5, 0.5);
+                }
+                '\\' => self.speed = 1.0,
+                '[' => self.speed = (self.speed / 1.25).max(0.25),
+                ']' => self.speed = (self.speed * 1.25).min(4.0),
+                ',' | '<' => self.step(-1),
+                '.' | '>' => self.step(1),
+                '-' => self.adjust_param(false),
+                '=' | '+' => self.adjust_param(true),
+                'v' => self.mode = self.mode.cycle(1),
+                // The delta view's style: abs → heat → signed.
+                'h' => {
+                    if self.mode == Mode::Delta { self.compare.delta_style = self.compare.delta_style.next(); }
+                    self.mode = Mode::Delta;
+                    self.notify(format!("Delta: {}", self.compare.delta_style.label()));
+                }
+                _ => {}
+            },
+        }
+    }
+
+    /// The current video alone: shell hidden and the window fullscreen, or
+    /// back to the workspace if that's where we already are.
+    fn toggle_video_fullscreen(&mut self) {
+        self.mouse_up();
+        let on = !(self.fullscreen && !self.show_ui);
+        self.rail.fullscreen_open = false;
+        self.rail.fullscreen_slide = 0.;
+        self.fullscreen_inspector_open = false;
+        self.processors.fullscreen_inspector = (on && self.processors.open).then_some(0.);
+        self.show_ui = !on;
+        if self.fullscreen != on {
+            self.fullscreen = on;
+            self.cmds.push(Cmd::ToggleFullscreen);
+        }
+    }
+
+    /// Show clip `idx` (`keys.next_source`'s flip, or its number key directly).
+    fn select(&mut self, idx: usize) {
+        if self.editor.is_some() {return}
+        if self.active != idx {
+            self.detect.area=None;self.detect.area_visible=false;
+            self.detect.watermark_task=None;
+        }
+        let reopen_cut = self.cut_mode && self.active != idx;
+        self.active = idx;
+        if reopen_cut { self.cut_mode = false; self.set_cut_mode(true); }
+        self.reveal_source();
+        self.mouse_up();
+        if self.mask_mode {
+            self.ensure_mask();
+            self.mask_page.status.clear();
+            // The new video has its own dimensions; a marquee carried over
+            // from the old one would mean nothing.
+            if self.crop.is_some() {
+                self.crop = Some(self.full_crop());
+            }
+        }
+    }
+
+    fn reveal_source(&mut self) {
+        let rail = self.source_rail();
+        let Some(row) = rail.rows.get(self.active) else { return };
+        let bottom = row.offset + row.pitch;
+        self.rail.scroll = if row.offset < rail.scroll { row.offset }
+            else if bottom > rail.scroll + rail.list.h { bottom - rail.list.h }
+            else { rail.scroll }.clamp(0., rail.max_scroll);
+    }
+
+    pub fn cursor_moved(&mut self, x: f32, y: f32) {
+        let viewport = self.page_viewport();
+        if self.fullscreen_rail_available() {
+            let captured = self.processors.card_pressed() || self.processors.inspector_interacting() || self.processors.modal_open() || self.dropdown_open();
+            let canvas_drag = self.drag.is_some() || self.mask_page.painting || self.crop_page.drag.is_some();
+            if x <= FULLSCREEN_RAIL_EDGE && !captured && !canvas_drag {
+                self.rail.fullscreen_open = true;
+            }
+            if self.processors.open {
+                if !captured && !canvas_drag && x >= self.vp.0 - FULLSCREEN_RAIL_EDGE && self.processors.side_rect(self.vp).w > 0. {
+                    self.fullscreen_inspector_open = true;
+                }
+                self.processors.pointer(x, y, viewport);
+                if captured || (!canvas_drag && self.fullscreen_panel_hit(x)) {
+                    self.cursor = (x, y);
+                    self.cursor_inside = true;
+                    return;
+                }
+            }
+        }
+        if let Some(d) = &mut self.segment_dialog { self.cursor = (x,y); self.cursor_inside = true; d.panel.pointer(x,y,viewport); return; }
+        if self.export_page.dropdown_open() {
+            self.cursor = (x, y);
+            self.cursor_inside = true;
+            self.export_page.dropdown_hover(viewport, x, y);
+            return;
+        }
+        if self.processors.dropdown_open() {
+            self.cursor = (x, y);
+            self.cursor_inside = true;
+            self.processors.pointer(x, y, viewport);
+            return;
+        }
+        if self.detect.sensitivity_drag {
+            self.set_detection_sensitivity(x);
+            self.cursor = (x, y);
+            return;
+        }
+        if self.detect.samples_drag {self.set_detection_samples(x);self.cursor=(x,y);return;}
+        if self.mask_page.brush_slider_drag {self.set_brush_from_slider(x);self.cursor=(x,y);return;}
+        if let Some(end)=self.detect.drag {
+            let track=self.detection_track();let info=&self.videos[self.active].info;let duration=info.duration;
+            if let Some(range)=&mut self.detect.range {range.set_edge(end,((x-track.x)/track.w).clamp(0.,1.) as f64*duration,duration,info.fps);}
+            self.cursor=(x,y);self.cursor_inside=true;return;
+        }
+
+        if let Some((offset, _)) = self.rail.resize {
+            // Past the narrowest panel, halfway to the mini strip, the rail
+            // collapses into it; dragging back out in the same gesture
+            // reopens it.
+            let want = x + offset;
+            self.rail.visible = want >= (RAIL_MIN_W + RAIL_MINI_W) / 2.0;
+            self.rail.width = Some(want.clamp(RAIL_MIN_W, (self.vp.0 * 0.45).clamp(180.0, 480.0)));
+            self.cursor = (x, y);
+            self.cursor_inside = true;
+            return;
+        }
+        if self.export_page.open { self.cursor=(x,y);self.cursor_inside=true;self.export_page.drag_text(x);return; }
+        if self.show_ui && !(self.mask_mode && (self.mask_page.painting || self.crop_page.drag.is_some() || contains(self.canvas(), x, y))) && self.processors.pointer(x, y, self.page_viewport()) {
+            self.cursor = (x, y);
+            self.apply_processor_transport();
+            return;
+        }
+        self.cursor_inside = true;
+        if let Some((_, sx, sy, moved)) = &mut self.rail.copy_drag {
+            *moved |= (x - *sx).hypot(y - *sy) >= 5.0;
+            self.cursor = (x, y);
+            return;
+        }
+        if !self.ready() {
+            self.cursor = (x, y);
+            self.launch.recent.hover = self.launch.recent.hit(x, y);
+            return;
+        }
+        if self.scrubbing {
+            self.scrub_to(x);
+            self.cursor = (x, y);
+            return;
+        }
+        if self.cut_drag.is_some() {
+            // The band reads the pointer's y from `cursor`.
+            self.cursor = (x, y);
+            self.cut_drag_to(x);
+            return;
+        }
+        if self.mask_mode {
+            self.cursor = (x, y);
+            if self.crop_page.drag.is_some() {
+                self.crop_drag_to(x, y);
+            } else if self.mask_page.painting {
+                self.paint_at_cursor();
+            }
+            return;
+        }
+        if let Some((lx, ly)) = self.drag
+            && self.zoom > 1.001
+        {
+            let base = self.gesture_base(x, y);
+            self.center.0 -= (x - lx) / (base.w * self.zoom);
+            self.center.1 -= (y - ly) / (base.h * self.zoom);
+            self.clamp_center();
+            self.drag = Some((x, y));
+        }
+        self.cursor = (x, y);
+    }
+
+    #[cfg(test)]
+    pub fn mouse_down_with_alt(&mut self, x: f32, y: f32, alt: bool) {
+        self.mouse_down_with_mods(x, y, alt, false, false);
+    }
+
+    /// `cmd` = ⌘ held: on the timeline it adds a clip to the picks instead
+    /// of replacing them, and keeps a rubber band's starting picks. `shift`
+    /// = ⇧ held: a clip click picks every clip from the newest pick through
+    /// the clicked one.
+    pub fn mouse_down_with_mods(&mut self, x: f32, y: f32, alt: bool, cmd: bool, shift: bool) {
+        // A click anywhere puts the shortcut sheet away and does nothing else.
+        if std::mem::take(&mut self.shortcut_sheet) { return; }
+        self.press_cmd = cmd;
+        self.press_shift = shift;
+        if self.segment_dialog.is_none() && alt && self.show_ui && matches!(self.workspace_mode(), WorkspacePage::Sources | WorkspacePage::Timeline) && !self.workspace().mini && contains(self.workspace().source_list_clip(), x, y) {
+            let rail = self.source_rail();
+            if let Some(idx) = rail.visible.clone().find(|&i| contains(rail.card(i).row, x, y)) {
+                self.mouse_up();
+                self.cursor = (x, y);
+                self.cursor_inside = true;
+                self.rail.copy_drag = Some((idx, x, y, false));
+                return;
+            }
+        }
+        self.mouse_down(x, y);
+        self.press_cmd = false;
+        self.press_shift = false;
+    }
+
+    pub fn mouse_released(&mut self) {
+        let copy = self.rail.copy_drag.take();
+        self.mouse_up();
+        if let Some((idx, _, _, true)) = copy
+            && self.cursor_inside && self.show_ui && matches!(self.workspace_mode(), WorkspacePage::Sources | WorkspacePage::Timeline)
+                && contains(self.workspace().source_list_clip(), self.cursor.0, self.cursor.1) && idx < self.videos.len() {
+                let at = self.source_drop_index(self.cursor.1);
+                self.duplicate_source(idx, at);
+            }
+    }
+
+    pub fn mouse_down(&mut self, x: f32, y: f32) {
+        let viewport = self.page_viewport();
+        if let Some(d) = &mut self.segment_dialog { d.panel.click(x, y, viewport); self.finish_segment_dialog(); return; }
+        if self.processors.modal_open() { self.processors.click(x, y, self.page_viewport()); return; }
+        if self.export_page.dropdown_open() {
+            self.export_page.dropdown_click(viewport, x, y);
+            return;
+        }
+        if self.fullscreen_inspector_hit(x) || (self.fullscreen_rail_available() && self.processors.dropdown_open()) {
+            self.canvas_click = None;
+            if self.processors.dropdown_open() {
+                self.processors.click(x, y, viewport);
+            } else if contains(self.processors.side_rect(self.vp), x, y) {
+                self.processors.click(x, y, viewport);
+                self.apply_processor_transport();
+            }
+            return;
+        }
+        let over_rail = self.fullscreen_rail_hit(x);
+        if over_rail {
+            self.canvas_click = None;
+            if self.processors.open {
+                if contains(self.processors.rail_rect(viewport), x, y) {
+                    self.processors.click(x, y, viewport);
+                    self.apply_processor_transport();
+                }
+                return;
+            }
+        }
+        if self.detection_press(x,y) {return;}
+        let selector_hit = self.ready() && self.show_ui && !self.mask_mode && !self.export_page.open
+            && !self.cut_mode && Canvas::new(self.canvas()).view_buttons(self.mode).iter().any(|b| b.contains(x, y));
+        if selector_hit { self.canvas_click = None; }
+        if !over_rail && !selector_hit && self.canvas_double_click(x, y) {
+            self.toggle_video_fullscreen();
+            return;
+        }
+
+        if self.ready() && self.show_ui && y < HEADER_H {
+            if self.export_page.open && !self.export_page.finish_filename() { return; }
+            if let Some(control) = self.header_controls().into_iter().find(|c| c.contains(x, y)) {
+                self.activate(control.action);
+            }
+            return;
+        }
+        if self.show_ui && (self.processors.open || self.export_page.open) {
+            let viewport = self.page_viewport();
+            if !viewport.panel_visible() && contains(viewport.compact_button(), x, y) {
+                self.rail.visible = true;
+                return;
+            }
+        }
+        if self.source_resize_hit(x, y) {
+            let panel = self.workspace().panel;
+            self.rail.resize = Some((panel - x, panel));
+            return;
+        }
+        if self.show_ui && self.ready() && contains(self.footer_fullscreen(), x, y) {
+            if !self.export_page.open || self.export_page.finish_filename() {
+                self.activate(Action::Fullscreen);
+            }
+            return;
+        }
+        if self.export_page.open && self.ready() {
+            self.cursor = (x,y);
+            if !self.show_ui && (!over_rail || !(HEADER_H..self.vp.1 - STATUS_H).contains(&y)) {return;}
+            let action = self.export_page.click(self.page_viewport(), x, y);
+            if action != Some(crate::export_page::Action::EditFilename) && !self.export_page.finish_filename() { return; }
+            if let Some(action) = action {
+                self.export_action(action);
+                if action == crate::export_page::Action::EditFilename { self.export_page.press_text(x); }
+            }
+            return;
+        }
+        if let Some(b) = self.aspect_buttons().into_iter().find(|b| b.contains(x, y)) {
+            self.cursor = (x, y); self.cursor_inside = true;
+            self.mouse_up();
+            self.set_aspect(b.action);
+            return;
+        }
+        if self.mask_mode && self.processors.open {
+            self.cursor = (x,y); self.cursor_inside = true;
+            if self.inplace_mask() && !self.detect.panel {
+                let track = self.brush_slider();
+                if contains(RectPx { x: track.x - 8., y: track.y - 10., w: track.w + 16., h: 24. }, x, y) {
+                    self.mask_page.brush_slider_drag = true; self.set_brush_from_slider(x); return;
+                }
+            }
+            let controls = self.embedded_editor_controls();
+            if let Some(track) = self.autodetect_sensitivity_track(&controls)
+                && contains(RectPx { x: track.x - 5., y: track.y - 17., w: track.w + 10., h: 28. }, x, y)
+            {
+                self.detect.sensitivity_drag = true;
+                self.set_detection_sensitivity(x);
+                return;
+            }
+            if let Some(c) = controls.into_iter().find(|c| c.contains(x,y)) {
+                self.activate(c.action); return;
+            }
+            // The tool bar and the inspector cover the page's own controls.
+            if self.inplace_mask() && (contains(self.processors.tool_bar(self.page_viewport()).r, x, y) || contains(self.processors.side_rect(self.vp), x, y)) { return; }
+        }
+        if self.show_ui && self.ready() && !(self.mask_mode && contains(self.canvas(),x,y)) && self.processors.click(x, y, self.page_viewport()) {
+            self.apply_processor_transport();
+            return;
+        }
+        if !self.ready() {
+            // The launch window: a recent tile opens its file; anywhere
+            // else is just the drop target.
+            if let Some(n) = self.launch.recent.hit(x, y) {
+                self.open_recent(n);
+            }
+            return;
+        }
+        self.cursor = (x, y);
+        self.cursor_inside = true;
+        if self.inspector_path_hit(x, y) {
+            if let Some(dir) = self.videos[self.active].info.path.parent() {
+                self.cmds.push(Cmd::OpenDirectory(dir.to_path_buf()));
+            }
+            return;
+        }
+        if self.show_ui && !(self.mask_mode && self.processors.open) {
+            if let Some(control) = self.controls().into_iter().find(|c| c.contains(x,y)) {
+                self.activate(control.action);
+                return;
+            }
+            if contains(self.workspace().source_list_clip(), x, y) {
+                let rail = self.source_rail();
+                for idx in rail.visible.clone() {
+                    let card = rail.card(idx);
+                    if contains(card.bounds, x, y) {
+                        if !rail.mini && contains(card.remove_button(), x, y) {
+                            self.select(idx);
+                            self.close_active();
+                            return;
+                        }
+                        if rail.mini && idx == self.active {
+                            // The mini strip's focused keycap reopens the rail.
+                            self.rail.visible = true;
+                        } else { self.select(idx); }
+                        break;
+                    }
+                }
+                return;
+            }
+            if !self.cut_mode {
+                if contains(self.btn_prev(), x, y) { self.step(-1); return; }
+                if contains(self.btn_play(), x, y) { self.playing = !self.playing; return; }
+                if contains(self.btn_next(), x, y) { self.step(1); return; }
+            }
+            if self.cut_mode
+                && self.cut_press(x, y) { return; }
+            let s = self.seek_rect(self.vp);
+            if !self.cut_mode && contains(RectPx { x: s.x - 6.0, y: s.y - SEEK_GRAB, w: s.w + 12.0, h: s.h + 2.0 * SEEK_GRAB }, x, y) {
+                self.scrubbing = true;
+                self.scrub_to(x);
+                return;
+            }
+        }
+        if !contains(self.canvas(), x, y) { return; }
+        if self.mask_mode {
+            self.mask_page.stroke_last = None;
+            if self.active_marquee().is_some() {
+                // Double-click inside the marquee: back out to the whole frame.
+                let now = std::time::Instant::now();
+                let double = self.crop_page.last_click.is_some_and(|(t, (lx, ly))| {
+                    now - t < DOUBLE_CLICK && (x - lx).abs() < 4.0 && (y - ly).abs() < 4.0
+                });
+                self.crop_page.last_click = Some((now, (x, y)));
+                if double && matches!(self.crop_hit(x, y), Some(CropGrab::Move)) {
+                    self.set_marquee(self.full_crop());
+                    self.crop_page.drag = None;
+                    self.crop_page.last_click = None;
+                    self.mask_page.status.clear();
+                    return;
+                }
+                self.crop_grab(x, y);
+                return;
+            }
+            self.mask_page.painting = self.brush_cursor_visible();
+            if self.mask_page.painting {
+                self.commit_stroke();
+                self.mask_page.stroke_before = self.masks[self.active].as_ref().map(|m| (m.id, m.revision, m.pixels.clone()));
+                self.paint_at_cursor();
+            }
+        } else {
+            // Side by side, the press itself focuses the clip under it
+            // (`select` ends any gesture, so the pan starts after it).
+            if let Some(idx) = self.side_by_side_cell(x).filter(|idx| *idx != self.active) {
+                self.select(idx);
+            }
+            self.drag = Some((x, y));
+        }
+    }
+
+    /// Whether this press is the second of a double-click on the player: the
+    /// canvas with a clip in it, while nothing there takes presses of its own
+    /// (a mask or crop being edited, a brush). Enter's fullscreen, by pointer.
+    fn canvas_double_click(&mut self, x: f32, y: f32) -> bool {
+        let on_player = self.ready() && self.editor.is_none() && !self.mask_mode && self.crop.is_none()
+            && !self.brush_cursor_visible() && (!self.show_ui || y >= HEADER_H) && contains(self.canvas(), x, y);
+        if !on_player {
+            self.canvas_click = None;
+            return false;
+        }
+        let now = std::time::Instant::now();
+        let double = self.canvas_click.is_some_and(|(t, (lx, ly))| {
+            now - t < DOUBLE_CLICK && (x - lx).abs() < 4.0 && (y - ly).abs() < 4.0
+        });
+        self.canvas_click = (!double).then_some((now, (x, y)));
+        double
+    }
+
+    /// A press on the timeline takes the playhead and holds it: the clock
+    /// stops while the button is down, and `mouse_up` lets it run again.
+    fn begin_cut_scrub(&mut self) {
+        self.scrub_resume = self.playing;
+        self.playing = false;
+        self.cut_drag = Some(CutDrag::Scrub);
+        self.cut_scrub_press = None;
+    }
+
+    pub fn mouse_up(&mut self) {
+        if let Some(d) = &mut self.segment_dialog { d.panel.release(); return; }
+        self.export_page.release_text();
+        self.detect.drag=None;self.detect.samples_drag=false;self.detect.sensitivity_drag=false;self.mask_page.brush_slider_drag=false;
+        // Dragged shut: the toggle reopens the rail at the width it had.
+        if let Some((_, from)) = self.rail.resize.take()
+            && !self.rail.visible { self.rail.width = Some(from); }
+        if self.processors.release() {
+            // While dragging, coalesce to let useful decodes finish. On release,
+            // the final target owns the decoder immediately: do not wait for
+            // an obsolete cold seek (or its two-second settle timeout).
+            if let Some((target, exact)) = self.queued_seek {
+                self.dispatch_seek(target, exact);
+            }
+            return;
+        }
+        self.rail.copy_drag = None;
+        if let Some(CutDrag::Band { x0, add, .. }) = self.cut_drag {
+            if self.cut_band_rect().is_none() && !add {
+                // A plain click on the vacant lanes: the playhead goes there.
+                self.cut_drag = Some(CutDrag::Scrub);
+                self.cut_scrub_press = None;
+                self.cut_drag_to(x0);
+            }
+            self.cut_band_base.clear();
+        }
+        if matches!(self.cut_drag, Some(CutDrag::Scrub | CutDrag::Band { .. })) && self.scrub_resume {
+            self.playing = true;
+        }
+        self.scrub_resume = false;
+        self.commit_stroke();
+        self.mask_page.painting = false;
+        self.mask_page.stroke_last = None;
+        self.drag = None;
+        self.scrubbing = false;
+        self.crop_page.drag = None;
+        // The lanes held open what the edge drag removed; close it up now,
+        // tweened, so the clips are seen moving to where they end up.
+        if matches!(self.cut_drag.take(), Some(CutDrag::Edge(_))) && let Some(cut) = &mut self.cut {
+            cut.settle_layout();
+        }
+    }
+
+    /// Seek to the position the pointer names on the seek bar.
+    fn scrub_to(&mut self, x: f32) {
+        if !self.wrap.is_finite() || self.wrap <= 0.0 {
+            return;
+        }
+        let s = self.seek_rect(self.vp);
+        let f = ((x - s.x) / s.w.max(1.0)).clamp(0.0, 1.0) as f64;
+        let animated = self.videos.get(self.active).is_some_and(|v| crate::animated_webp::is_webp(&v.info.path));
+        let end = if animated { self.wrap } else { (self.wrap - 0.05).max(0.0) };
+        let target = self.quantize(f * end).min(end);
+        if (target - self.t).abs() < 1e-9 { return; }
+        // Exact, always: this is a frame-precise tool. The player's frame
+        // cache makes a seek inside the resident span instant, and the
+        // reader keeps the GOP on screen and the next one warm.
+        self.seek_all(target, true);
+        self.adopt_seek = false;
+    }
+
+    pub fn scroll(&mut self, dx: f32, dy: f32) {
+        let viewport = self.page_viewport();
+        if let Some(d) = &mut self.segment_dialog { d.panel.scroll(dy, self.cursor, viewport); return; }
+        if self.fullscreen_panel_hit(self.cursor.0) || (self.fullscreen_rail_available() && (self.processors.modal_open() || self.dropdown_open())) {
+            if self.processors.open { self.processors.scroll(dy, self.cursor, viewport); }
+            else { self.export_page.scroll(dy, self.cursor, viewport); }
+            return;
+        }
+        if self.export_page.open && !self.show_ui && self.ready()
+            && self.export_page.scroll_fullscreen(dy, self.cursor, self.vp, &self.videos[self.active].info) { return; }
+        if self.export_page.open { if self.show_ui && self.export_page.scroll(dy,self.cursor,self.page_viewport()) { return; }
+            if self.ready() { self.pan_canvas(dx,dy); } return; }
+        if self.show_ui && self.processors.scroll(dy, self.cursor, self.page_viewport()) { return; }
+        if !self.show_ui && self.processors.scroll_fullscreen(dy, self.cursor, self.vp) { return; }
+        self.mask_page.stroke_last = None;
+        if !self.ready() { return; }
+        if self.processors.open { return self.pan_canvas(dx, dy); }
+        if self.cut_mode && self.show_ui && self.cut_tab == 1 && contains(self.cut_side().body, self.cursor.0, self.cursor.1) {
+            self.info_scroll = (self.info_scroll.min(self.info_scroll_max()) - dy).clamp(0.0, self.info_scroll_max());
+            return;
+        }
+        if self.cut_mode && self.show_ui && self.cut_tab == 0 && contains(self.cut_side().body, self.cursor.0, self.cursor.1) {
+            self.scroll_chapters(dy);
+            return;
+        }
+        if self.cut_mode && self.show_ui && self.cut_over_panel() {
+            let lane = self.cut_lanes().video;
+            if dy.abs() > dx.abs() {
+                // Two fingers up and down zoom about the pointer: swiping DOWN
+                // dives in (the content under the pointer stays put), up backs out.
+                let anchor = (self.cursor.0 - lane.x).clamp(0.0, lane.w);
+                if let Some(cut) = &mut self.cut { cut.zoom((dy as f64 * 0.012).exp(), anchor, lane.w); }
+            } else {
+                // Sideways: fingers move the content along the track.
+                if let Some(cut) = &mut self.cut { cut.pan(-(dx as f64) / cut.pps.max(1e-6), lane.w); }
+            }
+            return;
+        }
+        if self.show_ui && contains(self.workspace().source_list_clip(), self.cursor.0, self.cursor.1) {
+            let rail = self.source_rail();
+            self.rail.scroll = (rail.scroll - dy).clamp(0., rail.max_scroll);
+            return;
+        }
+        self.pan_canvas(dx, dy);
+    }
+
+    /// Two-finger scroll over the canvas pans a zoomed picture.
+    fn pan_canvas(&mut self, dx: f32, dy: f32) {
+        if !contains(self.canvas(), self.cursor.0, self.cursor.1) { return; }
+        if self.zoom > 1.001 {
+            let base = self.gesture_base(self.cursor.0, self.cursor.1);
+            self.center.0 -= dx / (base.w * self.zoom);
+            self.center.1 -= dy / (base.h * self.zoom);
+            self.clamp_center();
+        }
+    }
+
+    /// Trackpad pinch, photo-style: scale around the pointer so whatever
+    /// sits under it stays put, and every stream shares the resulting
+    /// center. Positive delta = fingers spreading = zoom in.
+    pub fn pinch(&mut self, delta: f32) {
+        if self.fullscreen_panel_hit(self.cursor.0) || self.segment_dialog.is_some() || self.processors.modal_open() || self.export_page.dropdown_open() { return; }
+        self.mask_page.stroke_last = None;
+        if self.ready() && !self.export_page.open && !self.processors.open && self.cut_mode && self.show_ui && self.cut_over_panel() {
+            let lane = self.cut_lanes().video;
+            let anchor = (self.cursor.0 - lane.x).clamp(0.0, lane.w);
+            // Spreading zooms in, closing zooms out, anchored under the pointer.
+            if let Some(cut) = &mut self.cut { cut.zoom(((delta as f64) * 1.8).exp(), anchor, lane.w); }
+            return;
+        }
+        if !self.ready() || !contains(self.canvas(), self.cursor.0, self.cursor.1) { return; }
+        let (cx, cy) = self.cursor;
+        let base = self.gesture_base(cx, cy);
+        let old = self.zoom;
+        // Below fit only if ⌘0 already put it there (a small window), or by
+        // CROP_ZOOM_OUT with the marquee up, so a handle at the picture's edge
+        // can always be pulled clear of whatever sits next to it.
+        let floor = if self.crop.is_some() { CROP_ZOOM_OUT } else { 1.0 };
+        let new = (old * (1.0 + delta)).clamp(old.min(floor), 32.0);
+        if (new - old).abs() < 1e-5 {
+            return;
+        }
+        // Content point currently under the pointer…
+        let r = Self::zoomed(base, old, self.center);
+        let u = ((cx - r.x) / r.w).clamp(0.0, 1.0);
+        let v = ((cy - r.y) / r.h).clamp(0.0, 1.0);
+        // …stays under it at the new scale.
+        let bcx = base.x + base.w / 2.0;
+        let bcy = base.y + base.h / 2.0;
+        self.zoom = new;
+        self.center.0 = u + (bcx - cx) / (base.w * new);
+        self.center.1 = v + (bcy - cy) / (base.h * new);
+        self.clamp_center();
+    }
+
+    /// The zoom at which the focused video shows at its original size:
+    /// its native width over its fit width in physical pixels.
+    fn actual_zoom(&self) -> Option<f32> {
+        if self.export_page.open {
+            let info=&self.videos.get(self.active)?.info;
+            let width=self.export_page.display_dims(info).0;
+            let base=self.base_rect(self.active);
+            return (base.w>0.).then(||width as f32/(base.w*self.scale.max(0.1)));
+        }
+        if self.processors.open {
+            return self.processors.actual_zoom(self.page_viewport(), self.show_ui, self.scale);
+        }
+        let v = self.videos.get(self.active)?;
+        let base = self.base_rect(self.active);
+        (base.w > 0.0 && v.info.width > 0).then(|| v.info.width as f32 / (base.w * self.scale.max(0.1)))
+    }
+
+    /// ⌘0: original size in every view that shows a video. The view stays
+    /// centred where it was; a video bigger than the canvas is cropped,
+    /// a smaller one sits letterboxed at its own size.
+    pub fn actual_size(&mut self) {
+        if !self.ready() { return; }
+        let Some(zoom) = self.actual_zoom() else { return };
+        self.zoom = zoom.clamp(1.0 / 32.0, 32.0);
+        self.clamp_center();
+    }
+
+    fn clamp_center(&mut self) {
+        // Keep the view inside the content; at zoom 1 this pins (0.5, 0.5).
+        let half = 0.5 / self.zoom.max(1.0);
+        self.center.0 = self.center.0.clamp(half, 1.0 - half);
+        self.center.1 = self.center.1.clamp(half, 1.0 - half);
+    }
+
+    pub(crate) fn fit_rect(dims: (u32, u32), c: RectPx) -> RectPx {
+        crate::canvas::fit_rect(dims, c)
+    }
+
+    /// The fit rect scaled by `zoom` with content point `center` at the
+    /// base rect's middle — the one transform every video shares.
+    pub(crate) fn zoomed(base: RectPx, zoom: f32, center: (f32, f32)) -> RectPx {
+        crate::canvas::zoomed(base, zoom, center)
+    }
+
+    /// The base fit rect a pointer gesture at (x, y) is anchored to: the
+    /// hovered cell in side-by-side, the active video's canvas fit
+    /// otherwise.
+    fn video_cell(&self, idx: usize) -> RectPx {
+        let mut cell = self.canvas();
+        if self.shown_mode() == Mode::SideBySide && !self.single() {
+            cell.w /= self.videos.len().max(1) as f32;
+            cell.x += idx as f32 * cell.w;
+        }
+        cell
+    }
+
+    /// The side-by-side cell under `x`; `None` when one picture is shown.
+    fn side_by_side_cell(&self, x: f32) -> Option<usize> {
+        if self.processors.open || self.export_page.open || self.shown_mode() != Mode::SideBySide || self.single() { return None; }
+        let c = self.workspace().canvas;
+        Some((((x - c.x).max(0.0) / (c.w / self.videos.len() as f32).max(1.0)) as usize).min(self.videos.len() - 1))
+    }
+
+    fn gesture_base(&self, x: f32, _y: f32) -> RectPx {
+        if self.processors.open && !self.mask_mode {
+            return self.processors.preview_base(self.page_viewport(), self.show_ui, Some(x)).1;
+        }
+        self.base_rect(self.side_by_side_cell(x).unwrap_or(self.active))
+    }
+
+    fn base_rect(&self, idx: usize) -> RectPx {
+        if self.export_page.open { return self.export_page.base_rect(self.page_viewport(),self.show_ui,&self.videos[self.active].info); }
+        let dims = (self.videos[idx].info.width,self.videos[idx].info.height);
+        let mut cell = self.video_cell(idx);
+        if self.mask_mode && self.crop.is_none() && self.detect.panel && self.show_ui {
+            let reserved=132f32.min((cell.h-80.).max(0.));cell.y+=reserved;cell.h-=reserved;
+        }
+        // The Process viewer meets the header and the embedded editor's bar
+        // covers its top strip; the panel owns where the picture fits.
+        if self.processors.open && self.show_ui { cell=self.processors.picture_area(self.page_viewport()); }
+        let frame=if (self.processors.open || self.cut_mode) && self.show_ui {Canvas::new(cell).fit(dims)}
+            else {Self::fit_rect(dims, inset_rect(cell, if !self.show_ui { 0. } else if self.workspace_mode() == WorkspacePage::Sources { 43.5 } else { 24. }))};
+        if self.applied_crop(idx).is_some(){Self::fit_rect(self.image_dims(idx),frame)}else{frame}
+    }
+
+    /// The picture surface pointer gestures act on: the processors
+    /// viewer while that mode is up (the same `Canvas` as the timeline's),
+    /// the workspace canvas otherwise.
+    fn canvas(&self) -> RectPx {
+        if self.export_page.open { return self.export_page.canvas(self.page_viewport(),self.show_ui).r; }
+        if self.processors.open && self.show_ui { return self.processors.viewer(self.page_viewport()); }
+        // Fullscreen while a render runs: the log has part of the window.
+        if self.processors.open && let Some((area, _)) = self.processors.fullscreen_split(self.vp) { return area; }
+        self.workspace().canvas
+    }
+
+    /// Zoom and pan as the processors viewer draws them.
+    pub(crate) fn view(&self) -> (f32, (f32, f32)) {
+        (self.zoom, self.center)
+    }
+
+    fn content_rect(&self, idx: usize) -> RectPx {
+        Self::zoomed(self.base_rect(idx), self.zoom, self.center)
+    }
+
+    pub fn tick(&mut self, dt: f32, vp: (f32, f32), scale: f32) -> FrameDesc {
+        self.scale = scale;
+        if self.videos.is_empty(){self.processors.abandon();self.export_page.open=false;}
+        if self.vp != vp {
+            self.mask_page.stroke_last = None;
+            self.vp = vp;
+            self.reveal_source();
+        }
+        if let Some(cut) = &mut self.cut {
+            cut.poll();
+            let exported = std::mem::take(&mut cut.exported);
+            if !exported.is_empty() { self.cmds.push(Cmd::OpenExportsAsSources(exported)); }
+        }
+        self.poll_key_index();
+        if let Some(path) = self.cut.as_mut().and_then(|c| c.reload.take()) {
+            let v = &mut self.videos[self.cut_video];
+            if let Some(player) = Player::spawn(&path, v.info.width, v.info.height, crate::probe::vt_accel(&v.info.codec), v.info.rotation, self.cache_bytes) {
+                v.player = player;
+                v.info.path = path;
+                v.linked_copy = false;
+                v.delivered = false;
+                self.seek_all(self.t, true);
+                self.adopt_seek = false;
+            } else if let Some(cut) = &mut self.cut { cut.status = "Encoded file saved, but its preview decoder could not open".into(); }
+        }
+        if self.pending.frame_detail_boot && self.cut.as_ref().is_some_and(|c| !c.scanning()) {
+            let width = self.cut_lanes().video.w;
+            if let Some(c) = &mut self.cut {
+                c.set_zoom_fraction(1.0, 0.0, width);
+                log::debug!("frame detail: {} frames, {} px/s", c.frames.len(), c.pps);
+            }
+            self.pending.frame_detail_boot = false;
+        }
+        for (path, warnings) in self.movie_warnings.1.try_iter() {
+            self.export_page.log_editor_export(path, warnings);
+        }
+        self.poll_source_copy();
+        self.poll_watermark();
+        self.keep_chapter_visible();
+        self.tick_cut_thumbs(dt);
+        self.update_split_preview();
+        if !self.pending.cut_boot.is_empty() { self.boot_cut(); }
+        for (slot, what, done) in [
+            (&mut self.mask_page.save, "Save", "Saved"),
+            (&mut self.crop_page.export, "Export", "Exported"),
+        ] {
+            match job::take(slot) {
+                Some(Some(result)) => {
+                    self.mask_page.status = match result {
+                        Ok(saved) => format!("{done} {saved}"),
+                        Err(error) => { log::error!("{what} failed: {error}"); format!("{what} failed: {error}") }
+                    };
+                }
+                Some(None) => {
+                    self.mask_page.status = format!("{what} failed: worker stopped");
+                }
+                None => {}
+            }
+        }
+        // Nothing loaded — paint the launch window and stop.
+        if !self.ready() {
+            self.export_page.poll(&mut Vec::new(), 0);
+            let plate = self.tick_backdrop(dt);
+            // The logo-only window (any command-line argument) draws no
+            // recent row, so it spawns no thumbnail workers either.
+            if self.launch.video_splash {
+                if self.launch.recent.stale {
+                    self.launch.recent.refresh(&self.wake);
+                }
+                self.launch.recent.drain();
+            }
+            let lifting = self.launch.recent.animate(dt);
+            let mut desc = self.launch_frame(vp);
+            if self.header_theme == crate::config::HeaderTheme::Light
+                && !desc.items.iter().any(|item| matches!(item, Item::Plate { .. }))
+            {
+                desc.clear = hex_color(crate::workspace_theme::PAPER);
+                crate::workspace_theme::light(&mut desc.items);
+            }
+            desc.thumbs = self.launch.recent.uploads();
+            // The floor moves at the clip's own rate: wake for its next
+            // frame instead of running the loop hot at the display's.
+            if let Some(b) = &self.launch.backdrop_src {
+                desc.redraw_at =
+                    Some(Instant::now() + std::time::Duration::from_secs_f64(1.0 / b.fps.max(1.0)));
+            }
+            // An export still out: look again soon even without a moving
+            // floor to pace the loop. Thumbnail and source-copy jobs wake
+            // the loop themselves when they finish.
+            if self.export_page.has_jobs() {
+                let soon = Instant::now() + std::time::Duration::from_millis(100);
+                desc.redraw_at = Some(desc.redraw_at.map_or(soon, |t| t.min(soon)));
+            }
+            // A tile mid-lift: run at the display's pace until it settles.
+            if lifting {
+                let soon = Instant::now() + std::time::Duration::from_millis(8);
+                desc.redraw_at = Some(desc.redraw_at.map_or(soon, |t| t.min(soon)));
+            }
+            desc.plate = plate;
+            return desc;
+        }
+        // Clips are up: the backdrop's decoder has nothing left to do.
+        self.launch.backdrop = None;
+        let n = self.videos.len();
+
+        // A multi-frame render that just finished (or was reopened while
+        // playing) with Loop on: go to its first frame and play.
+        if let Some(at) = self.processors.take_autoplay() {
+            let source = self.processors.source_seek(at);
+            self.seek_all(source, true);
+            self.t = at;
+            self.adopt_seek = false;
+            self.playing = true;
+        }
+        if self.playing && self.started {
+            let before = self.t;
+            self.t += dt as f64 * self.speed;
+            // The Process page loops the render on screen: crossing its end
+            // returns to its first frame (`sync_jumps` warns the players).
+            if let Some((from, to)) = self.processors.loop_range() {
+                let to = if self.wrap.is_finite() { to.min(self.wrap - 0.05) } else { to };
+                if before < to && self.t >= to {
+                    let source = self.processors.source_seek(from);
+                    self.seek_all(source, true);
+                    self.t = from;
+                    self.adopt_seek = false;
+                }
+            }
+            if self.wrap.is_finite() && self.t >= self.wrap - 0.05 {
+                self.seek_all(0.0, true);
+            }
+            // Cut mode plays the RESULT: removed material is jumped over.
+            if let Some(to) = self.result_cut().and_then(|c| c.skip(self.t)) {
+                let end = if self.wrap.is_finite() { self.wrap - 0.05 } else { f64::MAX };
+                self.seek_all(if to >= end { 0.0 } else { to }, true);
+            }
+        }
+        // Process and Export never rest on removed material either: arriving
+        // from a ghost on the Timeline moves to the next kept frame.
+        if !self.playing && !self.cut_mode && self.started
+            && let Some(to) = self.result_cut().and_then(|c| c.skip(self.t)) {
+            let end = if self.wrap.is_finite() { self.wrap - 0.05 } else { f64::MAX };
+            let to = if to >= end { self.result_cut().and_then(|c| c.keeps().first().map(|k| k.0)).unwrap_or(0.0) } else { to };
+            if (to - self.t).abs() > 1e-6 { self.seek_all(to, true); self.adopt_seek = false; }
+        }
+
+        // Drain frames against the master clock.
+        let mut uploads = Vec::new();
+        let t = self.t;
+        let active = self.active;
+        let capture = self.mask_mode;
+        let editor_crops=if self.editor.as_ref().is_some_and(|e|matches!(e.owner,crate::spatial::Owner::Plugin{..})) {self.crop_schedule()}else{Vec::new()};
+        let live_scrub = self.processors.scrubbing();
+        // A trim is made by eye, so an edge drag shows each frame that lands
+        // on the way, like a processor scrub, instead of waiting for the
+        // pointer to rest: a right edge's seeks are cold (nothing decodes
+        // ahead into removed material), so they queue behind one another.
+        // A key's steps are discrete too: held on footage whose seeks land
+        // slower than the key repeats, every landing would be superseded.
+        let edge_drag = matches!(self.cut_drag, Some(CutDrag::Edge(_))) || self.step_seek;
+        let superseded_seek = self.queued_seek.is_some();
+        let mut adopt = None;
+        let shown: Vec<bool> = (0..self.videos.len()).map(|i| self.on_screen(i)).collect();
+        for (i, v) in self.videos.iter_mut().enumerate() {
+            if !shown[i] {
+                v.stale = true;
+                continue;
+            }
+            if v.stale {
+                // Back on screen: catch up with the clock it sat out.
+                v.stale = false;
+                v.player.seek(t, true);
+                v.seeking = true;
+                v.seek_sent = std::time::Instant::now();
+                v.pending = !self.playing;
+                continue;
+            }
+            let was_pending = v.pending;
+            // During a processor drag, show completed exact frames as they
+            // arrive while the decoder follows the newest target. The pointer
+            // still owns the clock; other seek paths suppress old landings.
+            let got = if superseded_seek && !live_scrub && !edge_drag {
+                None
+            } else if v.pending {
+                let g = v.player.take_next();
+                if g.is_some() {
+                    v.pending = false;
+                }
+                g
+            } else if superseded_seek {
+                // Only the pending landing belongs to this intermediate seek;
+                // do not drain its decode-ahead against the newer clock.
+                None
+            } else {
+                v.player.take_upto(t + 1e-6)
+            };
+            if got.is_some() || v.player.failed() || v.player.buffered() > 0 {
+                v.seeking = false;
+            }
+            if let Some((pts, mut buf)) = got {
+                if i==active && !editor_crops.is_empty() {buf=crate::spatial::crop_rgba(&buf,v.player.w,v.player.h,pts,&editor_crops);}
+                if was_pending && self.adopt_seek && i == active && !self.playing && !superseded_seek {
+                    adopt = Some(pts);
+                }
+                v.shown_pts = pts;
+                v.delivered = true;
+                // The GPU's copy can't be read back, so a crop export needs
+                // its own. Mask mode is paused: this runs on entry and on
+                // seeks, not once a frame.
+                if capture {
+                    v.last_frame = Some(buf.clone());
+                }
+                if !self.split_preview.as_ref().is_some_and(|p| p.idx == i && p.shown) {
+                    uploads.push(Upload { idx: i, w: v.player.w, h: v.player.h, buf });
+                }
+            }
+        }
+        if let Some(p) = &mut self.split_preview
+            && p.waiting && let Some((pts, buf)) = p.player.take_next() {
+                p.waiting = false;
+                p.shown = true;
+                p.shown_pts = pts;
+                uploads.push(Upload { idx: p.idx, w: p.player.w, h: p.player.h, buf });
+            }
+        // Adopt once for a discrete seek/framestep. Pointer seeks retain
+        // the requested clock even when decoding lands on a nearby frame.
+        if !self.playing && let Some(pts) = adopt {
+            self.t = pts;
+        }
+        // Follow the newest target after a landing, or once a held processor
+        // pointer dwells. Continuous motion gets completed frames without
+        // restarting the decoder per event; a pause does not wait on old work.
+        if let Some((target, exact)) = self.queued_seek
+            && (!self.seek_in_flight() || (live_scrub
+                && self.processor_scrub_changed.elapsed() >= PROCESSOR_SCRUB_DWELL)) {
+            self.dispatch_seek(target, exact);
+        }
+        self.prefetch_hover();
+        self.sync_jumps();
+        if !self.started {
+            self.started = self.videos.iter().enumerate()
+                .all(|(i, v)| !self.on_screen(i) || v.delivered || v.player.failed());
+        }
+        let step = dt / RAIL_SLIDE_S;
+        let toward = |cur: f32, shown: bool| {
+            let target = if shown { 1.0 } else { 0.0 };
+            if cur < target { (cur + step).min(target) } else { (cur - step).max(target) }
+        };
+        if self.fullscreen_rail_available() {
+            if self.cursor.0 > self.page_viewport().panel_width + FULLSCREEN_RAIL_GRACE
+                && !self.processors.card_pressed() && !self.processors.modal_open() && !self.dropdown_open() {
+                self.rail.fullscreen_open = false;
+            }
+            self.rail.fullscreen_slide = toward(self.rail.fullscreen_slide, self.rail.fullscreen_open);
+        } else {
+            self.rail.fullscreen_open = false;
+            self.rail.fullscreen_slide = 0.;
+        }
+        if self.fullscreen_rail_available() && self.processors.open {
+            let pane = self.processors.side_rect(self.vp);
+            if pane.w == 0. || (self.cursor.0 < self.vp.0 - pane.w - FULLSCREEN_RAIL_GRACE
+                && !self.processors.inspector_interacting()) {
+                self.fullscreen_inspector_open = false;
+            }
+            self.processors.fullscreen_inspector = Some(toward(
+                self.processors.fullscreen_inspector.unwrap_or(0.), self.fullscreen_inspector_open));
+        } else {
+            self.fullscreen_inspector_open = false;
+            self.processors.fullscreen_inspector = None;
+        }
+        self.rail.slide = toward(self.rail.slide, self.rail.visible);
+        self.side_slide = toward(self.side_slide, self.show_inspector);
+        let step = dt / DETAIL_SLIDE_S;
+        let target = if self.rail.show_detail { 1.0 } else { 0.0 };
+        self.rail.detail_slide = if self.rail.detail_slide < target { (self.rail.detail_slide + step).min(target) } else { (self.rail.detail_slide - step).max(target) };
+        if self.rail.scroll > 0. { self.rail.scroll = self.source_rail().scroll; }
+        self.tick_cut_hot(dt);
+        if let Some(cut) = &mut self.cut { cut.advance_settle(dt as f64); }
+
+        // ---- draw list ----
+        let light = self.show_ui && self.header_theme == crate::config::HeaderTheme::Light;
+        let mut items = Vec::new();
+        if self.cut_mode {
+            let width = self.cut_lanes().video.w;
+            let (t, moved, held) = (self.t, self.t != self.cut_last_t, self.cut_drag.is_some());
+            if let Some(cut) = &mut self.cut {
+                cut.fit_view(width);
+                if moved && !held { cut.reveal(t, width); }
+            }
+            self.cut_last_t = self.t;
+        }
+        let timeline = if !self.processors.open && !self.export_page.open {
+            self.draw_source_workspace(&mut items, vp)
+        } else { 0..0 };
+
+        let segment = self
+            .cut
+            .as_ref()
+            .filter(|_| self.active == self.cut_video)
+            .and_then(|c| {
+                c.segments()
+                    .into_iter()
+                    .find(|s| self.t >= s.start && self.t < s.end)
+            });
+        self.processors.segment_start = segment.as_ref().map_or(0.0, |s| s.start);
+        self.processors.timeline_revision = self
+            .cut
+            .as_ref()
+            .filter(|_| self.active == self.cut_video)
+            .map_or(0, |c| {
+                c.segments().iter().fold(0u64, |h, s| {
+                    h.wrapping_mul(31) ^ s.start.to_bits() ^ s.end.to_bits().rotate_left(19)
+                })
+            });
+        let preview_end = segment.map(|s| s.end);
+        let keeps = self.cut.as_ref().filter(|c| self.active == self.cut_video && !c.cuts().is_empty())
+            .map(|c| c.keeps()).unwrap_or_default();
+        if self.export_page.keeps != keeps { self.export_page.keeps = keeps.clone(); }
+        if self.processors.keeps != keeps { self.processors.keeps = keeps; }
+        self.processors.input_owner(self.videos[self.active].spatial_id);
+        self.processors.set_crops(self.crop_schedule());
+        if self.pending.processor_mask && self.editor.is_none() && self.processors.request_mask(false) {
+            self.pending.processor_mask = false;
+            self.apply_processor_transport();
+            if std::mem::take(&mut self.pending.mask_ask) && let Some(m) = self.masks[self.active].as_mut() {
+                let at = (m.width as f32 * 0.75, m.height as f32 * 0.75);
+                m.stroke(at, at, m.height as f32 * 0.08, 255);
+                self.guard_leave(Leave::Tool(WorkspacePage::Sources));
+            }
+            match std::mem::take(&mut self.pending.autodetect) {
+                0 => {}
+                run => { self.detect.panel = self.editor.is_some(); if run == 2 && self.detect.panel { self.detect_watermark(); } }
+            }
+        }
+        self.processors.editor_bar = self.mask_mode && !self.inplace_mask();
+        if self.inplace_mask() && !self.mask_page.painting
+            && let Some(m) = self.masks[self.active].as_ref() && (m.id, m.revision) != (self.mask_page.coverage.0, self.mask_page.coverage.1) {
+            let painted = m.pixels.iter().filter(|&&p| p != 0).count();
+            self.mask_page.coverage = (m.id, m.revision, painted as f32 / m.pixels.len().max(1) as f32);
+        }
+        if self.processors.open {
+            self.processors.source_status = self.source_clip_status(self.active);
+        }
+        self.processors.source(
+            self.active,
+            [
+                self.videos[self.active].player.w,
+                self.videos[self.active].player.h,
+            ],
+            self.playing,
+        );
+        self.processors.tick(
+            &self.videos[self.active].info,
+            self.t,
+            preview_end,
+            &mut uploads,
+            n,
+        );
+        // The mask editor borrows the settings column, so it stays while one is up.
+        self.processors.settings_hidden = !self.show_inspector && !self.inplace_mask() && self.vp.0 >= CUT_COLUMNS_MIN_W;
+        self.processors.active_editor = self.editor.as_ref().and_then(|editor| match &editor.owner {
+            crate::spatial::Owner::Plugin {id,key} => Some((id.clone(),key.clone(),self.crop.is_some())),
+            _ => None,
+        });
+        self.processors.draw(&mut items, self.page_viewport(), n, self.view(), self.show_ui, &self.compare, |items, preview| {
+            if self.mask_mode { self.draw_processor_editor_video(items); }
+            else { preview.draw(items, true); }
+        });
+        if self.processors.open && self.mask_mode && self.show_ui {
+            let canvas = self.canvas();
+            let inplace = self.inplace_mask();
+            let bar = if inplace { self.processors.tool_bar(self.page_viewport()) } else { ButtonBar::at(canvas.x,HEADER_H,canvas.w) };
+            items.push(Item::Clip(Some(bar.r)));
+            bar.draw(&mut items);
+            let controls = self.embedded_editor_controls();
+            for c in &controls {
+                if !contains(bar.r, c.r.x, c.r.y) { continue; }
+                let hovered = self.cursor_inside && contains(c.r, self.cursor.0, self.cursor.1);
+                let disabled = self.control_dead(&c.action);
+                let primary = inplace && (matches!(c.action, Action::ApplyEdit | Action::LeaveApply | Action::DetectAccept)
+                    || matches!(c.action, Action::DetectRun) && c.label == "Detect");
+                let compact_review = matches!(&self.detect.result, Some(Detection::Proposal(_)))
+                    && self.autodetect_compact(bar.content().w)
+                    && matches!(c.action, Action::DetectAccept | Action::DetectRun | Action::DetectDiscard);
+                if compact_review || matches!(c.action, Action::DetectOffset(_)) {
+                    ButtonBar::compact(&mut items, c.r, &c.label, hovered, disabled, primary);
+                }
+                else if primary { ButtonBar::primary(&mut items, c.r, &c.label, hovered, disabled); }
+                else { c.draw(&mut items, hovered, disabled); }
+            }
+            if let Some(Detection::Proposal(review)) = &self.detect.result
+                && let Some(shrink) = controls.iter().find(|c| matches!(c.action, Action::DetectOffset(-1)))
+                && let Some(grow) = controls.iter().find(|c| matches!(c.action, Action::DetectOffset(1)))
+            {
+                let left = shrink.r.x + shrink.r.w + ButtonBar::GAP;
+                let right = grow.r.x - ButtonBar::GAP;
+                let offset = match review.offset {
+                    0 => "0 px".into(),
+                    n if n < 0 => format!("−{} px", -n),
+                    n => format!("+{n} px"),
+                };
+                let label = if right - left >= 72. { format!("Edge {offset}") } else { offset };
+                ui_label(&mut items, (left + right) / 2., grow.r.y + grow.r.h / 2., 12.,
+                    WORKSPACE_TEXT, label, Align::Center, right - left);
+            }
+            if inplace && self.mask_page.leave_prompt.is_some() {
+                let c = bar.content();
+                let end = controls.first().map_or(c.x + c.w, |d| d.r.x);
+                items.push(Item::Rect(RectItem { radius: 4., ..RectItem::new(RectPx { x: c.x + 2., y: c.y + c.h / 2. - 4., w: 8., h: 8. }, WARNING) }));
+                ui_label(&mut items, c.x + 18., c.y + c.h / 2., 12., WARNING, "Unapplied mask changes. Apply before leaving?", Align::Left, (end - c.x - 28.).max(1.));
+            }
+            let sensitivity = self.autodetect_sensitivity_track(&controls);
+            if let Some(track) = sensitivity
+                && let Some(Detection::Proposal(review)) = &self.detect.result
+            {
+                let t = f32::from(review.sensitivity) / f32::from(crate::watermark::MAX_SENSITIVITY);
+                let label = format!("Sensitivity {}%", review.sensitivity * 10);
+                ui_label(&mut items, track.x, track.y - 8., 10., WORKSPACE_TEXT, label, Align::Left, track.w + 8.);
+                items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(track, hex_color(0x222222)) }));
+                items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(RectPx { w: track.w * t, ..track }, DETECT_ORANGE) }));
+                items.push(Item::Rect(RectItem { radius: 4., ..RectItem::new(RectPx {
+                    x: track.x + track.w * t - 4., y: track.y - 2., w: 8., h: 8.,
+                }, WORKSPACE_TEXT) }));
+            }
+            if inplace && self.mask_page.leave_prompt.is_none() && self.detect.panel {
+                let c = bar.content();
+                let end = controls.iter().filter(|d| contains(bar.r, d.r.x, d.r.y)).map(|d| d.r.x).fold(c.x + c.w, f32::min);
+                let start = sensitivity.map_or(c.x + 2., |track| track.x + track.w + 16.);
+                let room = (end - start - 12.).max(0.);
+                let (text, color, progress) = self.autodetect_bar_text(room);
+                let text_w = if progress.is_some() { room.min(250.) } else { room };
+                if text_w >= 40. {
+                    ui_label(&mut items, start, c.y + c.h / 2., 12., color, text, Align::Left, text_w);
+                }
+                if let Some(f) = progress.filter(|_| room > 320.) {
+                    let track = RectPx { x: c.x + 262., y: c.y + c.h / 2. - 2., w: room - 262., h: 4. };
+                    items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(track, hex_color(0x1a1a1a)) }));
+                    items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(RectPx { w: track.w * f.clamp(0., 1.), ..track }, DETECT_ORANGE) }));
+                }
+            }
+            items.push(Item::Clip(None));
+            if inplace { if self.detect.panel { self.draw_autodetect_setup(&mut items); } else { self.draw_mask_inspector(&mut items); } }
+        }
+        if self.show_ui {self.draw_detection_range(&mut items);}
+
+
+        if self.ready() { self.export_page.reset_source(&self.videos[self.active].info); }
+        self.export_page.poll(&mut uploads, n + 1);
+        if let Some(path) = self.export_page.take_as_source() {
+            self.cmds.push(Cmd::OpenExportAsSource(path));
+        }
+        // Only the original view (Tab) draws the source, so only it seeks there:
+        // following a running export would otherwise exact-seek every clip once
+        // per rendered frame, decoding the source a second time beside the job.
+        // The newest target waits in `seek` until Tab asks for it.
+        if self.export_page.open && self.export_page.original
+            && let Some(t) = self.export_page.seek.take() { self.seek_all(t,true);self.adopt_seek=false; }
+        if self.export_page.open {
+            self.update_export_copy_availability();
+            self.export_page.draw(&mut items,self.page_viewport(),self.active,n+1,&self.videos[self.active].info,self.cursor,self.videos[self.active].shown_pts,self.show_ui,self.view());
+        }
+        if self.show_ui {
+            items.push(Item::Clip(None));
+            if self.processors.open || self.export_page.open {
+                let viewport = self.page_viewport();
+                if !viewport.panel_visible() {
+                    items.push(Item::Rect(RectItem::new(RectPx { x: 0., y: HEADER_H, w: viewport.sidebar_width,
+                        h: vp.1 - HEADER_H - STATUS_H }, WORKSPACE_PANEL)));
+                    let button = viewport.compact_button();
+                    draw_sidebar_toggle(&mut items, button, false, false,
+                        self.cursor_inside && !self.dropdown_open() && contains(button, self.cursor.0, self.cursor.1));
+                }
+            }
+            if light {
+                crate::workspace_theme::light(&mut items[..timeline.start]);
+                crate::workspace_theme::light(&mut items[timeline.end..]);
+            }
+            self.build_header(&mut items);
+            self.draw_tab_tooltip(&mut items);
+            let after_header = items.len();
+            if !self.export_page.open && !self.processors.open { self.build_status_line(&mut items, vp); }
+            if self.ready() {
+                if self.footer_fullscreen().x + 116. <= vp.0 - 16.0 - status_build_width() {
+                    status_build_label(&mut items, vp, vp.1 - STATUS_H / 2.0);
+                }
+                let r = self.footer_fullscreen();
+                let hint = if self.keys.fullscreen_video == Key::Enter && self.editor.is_none()
+                    && !self.export_page.editing_filename() { "↵" } else { "" };
+                draw_cut_footer_button(&mut items, r, "Fullscreen", hint, false,
+                    self.cursor_inside && !self.dropdown_open() && contains(r, self.cursor.0, self.cursor.1), false);
+            }
+            if let Some(d) = &self.segment_dialog {
+                d.panel.draw_picker_with_caption(&mut items, self.page_viewport(),
+                    &format!("{} – {} · Applied when you render this segment on Timeline.", fmt_hms(d.start), fmt_hms(d.end)));
+            }
+            if self.processors.open { self.processors.draw_picker(&mut items, self.page_viewport()); }
+            if light { crate::workspace_theme::light(&mut items[after_header..]); }
+        }
+        if self.fullscreen_rail_available() {
+            let overlay_start = items.len();
+            let viewport = self.page_viewport();
+            if viewport.panel_visible() {
+                items.push(Item::Clip(None));
+                items.push(Item::Rect(RectItem::new(RectPx { x: viewport.panel_x, y: 0., w: viewport.panel_width, h: vp.1 }, hex_color(0x050505))));
+                if self.processors.open { self.processors.draw_rail_overlay(&mut items, viewport); }
+                else { self.export_page.draw_rail_overlay(&mut items, viewport, self.active, &self.videos[self.active].info, self.cursor); }
+            }
+            if self.processors.open {
+                let pane = self.processors.side_rect(vp);
+                if pane.x < vp.0 && !self.processors.modal_open() {
+                    items.push(Item::Clip(None));
+                    items.push(Item::Rect(RectItem::new(RectPx { y: 0., h: vp.1, ..pane }, hex_color(0x050505))));
+                    self.processors.draw_settings(&mut items, viewport);
+                }
+                self.processors.draw_picker(&mut items, viewport);
+            }
+            if self.header_theme == crate::config::HeaderTheme::Light {
+                crate::workspace_theme::light(&mut items[overlay_start..]);
+            }
+        }
+        if self.show_ui { self.draw_alert(&mut items, vp); }
+        if self.shortcut_sheet { self.draw_shortcut_sheet(&mut items, vp); }
+        let animating = self.export_page.has_jobs() || self.export_page.playing() || self.processors.animating()
+            || (self.export_page.open && self.export_page.queue_fold.animating())
+            || self.playing
+            || !self.started
+            || self.cut_thumb.play.is_some()
+            || self.cut_hot_animating()
+            || self.alert.as_ref().is_some_and(|(_, at)| at.elapsed().as_secs_f32() < ALERT_S)
+            || self.cut.as_ref().is_some_and(|c| c.settling())
+            || self.rail_sliding();
+        FrameDesc {
+            badge_pointer: (self.cursor_inside && !self.dropdown_open() && !self.processors.modal_open()
+                && self.segment_dialog.is_none() && self.mask_page.leave_prompt.is_none()).then_some(self.cursor),
+            // Timeline's page is black, so the canvas's rounded corners cut into black.
+            clear: if light { hex_color(crate::workspace_theme::PAPER) } else if self.cut_mode && self.show_ui { [0.0, 0.0, 0.0, 1.0] } else { FRAME_BG },
+            uploads,
+            plate: None,
+            thumbs: {
+                let mut thumbs = std::mem::take(&mut self.cut_thumb.uploads);
+                thumbs.append(&mut self.processors.thumb_uploads);
+                thumbs
+            },
+            items,
+            animating,
+            redraw_at: if animating {
+                None
+            } else if live_scrub && self.queued_seek.is_some() {
+                Some(self.processor_scrub_changed + PROCESSOR_SCRUB_DWELL)
+            } else {
+                let idle = Instant::now() + std::time::Duration::from_millis(
+                    if self.split_preview.as_ref().is_some_and(|p| p.waiting) { 16 } else { 100 });
+                // A focused field's caret changes on the half second.
+                Some(self.next_blink().map_or(idle, |blink| blink.min(idle)))
+            },
+        }
+    }
+
+    /// Shared layout for drawing and hit testing; the image transform is always
+    /// relative to this canvas, including in mask/crop and side-by-side modes.
+    fn page_viewport(&self) -> PageViewport {
+        let default_width = if self.processors.open || self.export_page.open {
+            (self.vp.0 - 840.).clamp(SOURCES_DEFAULT_W, 280.)
+        } else { SOURCES_DEFAULT_W };
+        let mut viewport = PageViewport::sliding(self.vp, self.rail.width.unwrap_or(default_width).max(SOURCES_DEFAULT_W), self.rail.slide);
+        if self.fullscreen_rail_available() {
+            viewport.sidebar_width = (viewport.panel_width * slide_ease(self.rail.fullscreen_slide)).round();
+            viewport.panel_x = viewport.sidebar_width - viewport.panel_width;
+        }
+        viewport
+    }
+
+    fn fullscreen_rail_available(&self) -> bool {
+        self.fullscreen && !self.show_ui && (self.processors.open || (self.export_page.open && self.export_page.has_render()))
+    }
+
+    fn fullscreen_inspector_hit(&self, x: f32) -> bool {
+        self.fullscreen_rail_available() && self.processors.open
+            && self.processors.fullscreen_inspector.is_some_and(|slide| slide > 0.)
+            && x >= self.processors.side_rect(self.vp).x && x < self.vp.0
+    }
+
+    fn fullscreen_panel_hit(&self, x: f32) -> bool {
+        self.fullscreen_rail_hit(x) || self.fullscreen_inspector_hit(x)
+    }
+
+    fn fullscreen_rail_hit(&self, x: f32) -> bool {
+        self.fullscreen_rail_available() && x >= 0. && x < self.page_viewport().sidebar_width
+    }
+
+    fn workspace(&self) -> Workspace {
+        // Frame detail and the encode rail grow the lanes upward; the
+        // transport, the canvas AND the rail are laid out against that.
+        let lift = if self.show_ui && self.cut_mode {
+            self.frame_detail_extra() + if self.cut_encode_rail() { 26.0 } else { 0.0 }
+        } else { 0.0 };
+        Workspace::new(self.vp, self.show_ui, self.cut_mode, self.workspace_mode() == WorkspacePage::Sources, lift, self.rail.slide, self.side_slide, self.rail.detail_slide, self.rail.width)
+    }
+
+    /// Use the same visible-frame density as the marker renderer, including VFR.
+    fn frame_markers_visible(&self) -> bool {
+        let Some(c) = &self.cut else { return false };
+        if c.frames.is_empty() { return false; }
+        let width = self.cut_lanes().video.w;
+        let (from, to) = (c.source(c.t0), c.source(c.t0 + c.span(width)));
+        let lo = c.frames.partition_point(|t| *t < from).saturating_sub(1);
+        let hi = c.frames.partition_point(|t| *t <= to);
+        hi - lo <= (width / 10.0) as usize + 1 && (lo..hi).any(|i|
+            (c.frames.get(i+1).copied().unwrap_or(c.duration)-c.frames[i])*c.pps >= 10.0)
+    }
+
+    fn frame_detail(&self) -> bool {
+        self.cut.as_ref().is_some_and(|c| !c.frames.is_empty() && c.pps * c.duration / c.frames.len().max(1) as f64 >= 80.0 - 1e-6)
+    }
+
+    fn frame_video_height(&self) -> f32 {
+        if !self.frame_detail() { return 56.0; }
+        let info = &self.videos[self.active].info;
+        // Keep portrait pictures inside a bounded thumbnail, too.
+        (154.0 * info.height as f32 / info.width.max(1) as f32).min(120.0) + 50.0
+    }
+
+    fn frame_detail_extra(&self) -> f32 {
+        if self.frame_detail() { self.frame_video_height() - 56.0 + 36.0 + 44.0 } else { 0.0 }
+    }
+
+    pub fn start_frame_detail(&mut self, changes: bool) {
+        self.set_cut_mode(true);
+        self.frame_changes = changes;
+        self.pending.frame_detail_boot = true;
+    }
+
+    fn frame_mode_rects(&self) -> [RectPx; 2] {
+        let tl = self.workspace().timeline;
+        [0.0, 80.0].map(|dx| RectPx { x: tl.x + CUT_GUTTER + dx, y: tl.y + 4.0, w: 76.0, h: 28.0 })
+    }
+
+    /// Visible, kept frames in display order. These rects drive requests and paint.
+    fn frame_tiles(&self) -> Vec<(usize, f64, char, bool, RectPx)> {
+        if !self.frame_detail() { return Vec::new(); }
+        let c = self.cut.as_ref().unwrap();
+        let v = self.cut_lanes().video;
+        let (from, end) = (c.source(c.t0), c.source(c.t0 + c.span(v.w)));
+        let lo = c.frames.partition_point(|t| *t < from).saturating_sub(1);
+        let hi = c.frames.partition_point(|t| *t < end);
+        let segs = c.segments();
+        let info=&self.videos[self.active].info;
+        let aspect=info.width.max(1) as f32 / info.height.max(1) as f32;
+        (lo..hi).take(256).filter_map(|i| {
+            let t = c.frames[i];
+            let seg = segs.iter().find(|s| !s.cut && t >= s.start && t < s.end)?;
+            let to = c.frames.get(i+1).copied().unwrap_or(c.duration).min(seg.end);
+            let fi = c.frame_info.partition_point(|f| f.pts < t - 1e-6);
+            let info = c.frame_info.get(fi).filter(|f| (f.pts-t).abs() < 1e-6);
+            let key = info.map_or_else(|| c.keys.binary_search_by(|k| k.total_cmp(&t)).is_ok(), |f| f.key);
+            let width=(((to-t)*c.pps) as f32-4.0).clamp(7.0,160.0).min(120.0*aspect+6.0);
+            Some((i, t, info.map_or('?', |f| f.kind), key, RectPx {
+                x: v.x + ((c.pos(t)-c.t0)*c.pps) as f32 + 2.0, y: v.y + 24.0,
+                w: width, h: (width-6.0)/aspect+26.0 }))
+        }).collect()
+    }
+
+    fn frame_thumb_key(&self, index: usize, key: bool) -> i64 {
+        -1 - index as i64 * 2 - i64::from(self.frame_changes && !key)
+    }
+
+
+    /// Autodetect inside the in-place mask editor: the setup takes the
+    /// inspector column, the range sits on the transport and the bar under
+    /// the picture runs it. The picture is never covered.
+    fn autodetect_setup(&self) -> bool { self.inplace_mask() && self.detect.panel }
+
+    fn inplace_mask(&self) -> bool {
+        self.processors.open && self.mask_mode && self.crop.is_none() && self.show_ui && self.editor.is_some()
+    }
+
+    fn embedded_editor_controls(&self) -> Vec<Control> {
+        if self.inplace_mask() {
+            // Leading tools while they fit, the two decisions always: a
+            // narrow bar drops a tool before it drops Cancel or Done.
+            let bar = self.processors.tool_bar(self.page_viewport());
+            if let Some(to) = &self.mask_page.leave_prompt {
+                // One question in the tools' place; nothing else is offered.
+                let apply = bar.trailing(if matches!(to, Leave::Close) { 76. } else { 124. });
+                let keep = RectPx { x: apply.x - ButtonBar::GAP - 104., w: 104., ..apply };
+                let discard = RectPx { x: keep.x - ButtonBar::GAP - 76., w: 76., ..apply };
+                return vec![
+                    Control::new(discard, "Discard", false, Action::LeaveDiscard),
+                    Control::new(keep, "Keep editing", false, Action::LeaveKeep),
+                    Control::new(apply, if matches!(to, Leave::Close) { "Apply" } else { "Apply & switch" }, false, Action::LeaveApply),
+                ];
+            }
+            if self.detect.panel { return self.autodetect_controls(); }
+            let c = bar.content();
+            let done = bar.trailing(84.);
+            let cancel = RectPx { x: done.x - ButtonBar::GAP - 72., w: 72., ..done };
+            let mut out = Vec::new();
+            let mut x = c.x;
+            for (label, w, action, selected, gap) in [
+                ("Paint", 60., Action::Erase(false), !self.mask_page.erase, ButtonBar::GAP),
+                ("Erase", 60., Action::Erase(true), self.mask_page.erase, ButtonBar::GROUP_GAP),
+                ("Undo", 52., Action::UndoMask, false, ButtonBar::GAP),
+                ("Redo", 52., Action::RedoMask, false, ButtonBar::GROUP_GAP),
+                ("Autodetect", 96., Action::Autodetect, self.detect.panel, 0.),
+            ] {
+                if x + w > cancel.x - ButtonBar::GROUP_GAP { break; }
+                out.push(Control::new(RectPx { x, w, ..c }, label, selected, action));
+                x += w + gap;
+            }
+            out.push(Control::new(cancel, "Cancel", false, Action::CancelEdit));
+            out.push(Control::new(done, "Done", false, Action::ApplyEdit));
+            out.extend(self.mask_inspector_controls());
+            return out;
+        }
+        let v = self.canvas();
+        let mut buttons = if self.crop.is_some() { vec![("Save still",Action::Save)] } else {
+            vec![("Autodetect",Action::Autodetect),("−",Action::Brush(false)),("+",Action::Brush(true)),("Save mask",Action::Save)]
+        };
+        if self.crop.is_none() { buttons.extend([("Undo",Action::UndoMask),("Redo",Action::RedoMask)]); }
+        buttons.extend([("Reset",Action::ResetEdit),("Cancel",Action::CancelEdit),("Apply",Action::ApplyEdit)]);
+        let bar=ButtonBar::at(v.x,HEADER_H,v.w);
+        let rects=bar.row(buttons.len(),116.);
+        buttons.into_iter().zip(rects).map(|((label,action),r)| Control::new(r,label,matches!(action,Action::Autodetect)&&self.detect.panel,action)).collect()
+
+    }
+
+    fn view_buttons(&self, canvas: Canvas) -> impl Iterator<Item = Control> {
+        canvas.view_buttons(self.mode).into_iter().map(|b| Control::new(b.r, &b.label, b.selected, Action::View(b.action)))
+    }
+
+    fn activate(&mut self, action: Action) {
+        // Disabled Save Changes controls must be inert as well as dimmed.
+        // The timeline footer is built as an Action::Cut and does not pass
+        // through the generic disabled-action path used by some inspectors.
+        if matches!(action, Action::SaveChanges | Action::Cut(CutAction::SaveProject))
+            && self.control_dead(&action)
+        {
+            return;
+        }
+        self.mouse_up();
+        if let Action::Tool(t) = action && self.editor.is_some() && self.guard_leave(Leave::Tool(t)) { return; }
+        if matches!(action, Action::Tool(mode) if mode != self.workspace_mode()) {
+            self.zoom = 1.0;
+            self.center = (0.5, 0.5);
+        }
+        match action {
+            Action::LaunchEditor(crop)=>{self.begin_editor(crop,None);return}
+            Action::ResetEdit=>{self.detect.watermark_task=None;self.clear_mask_history();if self.crop.is_some(){self.crop=Some(self.full_crop())}else{let v=&self.videos[self.active];self.masks[self.active]=Some(Mask::new(v.info.width,v.info.height));}return}
+            Action::ApplyEdit=>{
+                // Done on a processor's mask shows what the mask does.
+                let render=self.inplace_mask()&&self.editor.as_ref().is_some_and(|e|matches!(e.owner,crate::spatial::Owner::Plugin{..}));
+                self.finish_editor(true);
+                if render {self.processors.render_frame();}
+                return}
+            Action::DetectRun=>{self.detect_watermark();return}
+            Action::DetectDiscard=>{self.detect.result=None;self.mask_page.status.clear();return}
+            Action::DetectOffset(delta) => {
+                if let Some(Detection::Proposal(review)) = &mut self.detect.result {
+                    let offset = (review.offset + delta).clamp(DETECT_OFFSET_MIN, DETECT_OFFSET_MAX);
+                    if review.offset != offset {
+                        review.offset = offset;
+                        review.refresh(self.masks[self.active].as_ref().unwrap());
+                    }
+                }
+                return;
+            }
+            Action::DetectAccept => {
+                if self.control_dead(&action) { return; }
+                if let Some(Detection::Proposal(review)) = self.detect.result.take() {
+                    let pixels = review.preview.pixels.iter().map(|&p| u8::from(p == DETECT_PREVIEW_PIXEL));
+                    self.merge_detection(pixels, review.added, review.samples);
+                    self.detect.panel = false;
+                    self.detect.area_visible = false;
+                    self.crop_page.drag = None;
+                }
+                return;
+            }
+            Action::DetectWhere(area)=>{
+                self.detect.watermark_task=None;self.mask_page.status.clear();
+                if !area {self.detect.area=None;self.detect.area_visible=false;self.crop_page.drag=None;}
+                else if !self.detect.area_visible {self.toggle_detection_area();}
+                return}
+            Action::DetectRange(which)=>{
+                let (t,d)=(self.t,self.videos[self.active].info.duration);
+                self.detect.watermark_task=None;self.mask_page.status.clear();
+                self.detect.range=Some(if which==0 {crate::watermark::Range::near(t,d)} else {crate::watermark::Range{start:0.,end:d}});
+                return}
+            Action::DetectRetry(what)=>{
+                match what {
+                    0=>self.detect.samples=(self.detect.samples+1).min(7),
+                    1=>self.detect.range=Some(crate::watermark::Range{start:0.,end:self.videos[self.active].info.duration}),
+                    _=>{self.detect.area=None;self.detect.area_visible=false;}
+                }
+                self.detect_watermark();
+                return}
+            Action::LeaveDiscard=>{self.answer_leave(Some(false));return}
+            Action::LeaveKeep=>{self.answer_leave(None);return}
+            Action::LeaveApply=>{self.answer_leave(Some(true));return}
+            Action::Erase(on)=>{self.mask_page.erase=on;return}
+            Action::MaskView(v)=>{self.mask_page.view=v;return}
+            Action::BrushPreset(px)=>{self.mask_page.brush_diameter=px as f32;return}
+            Action::InvertMask=>{self.edit_mask("Mask inverted",|p|255-p);return}
+            Action::ClearMask=>{self.edit_mask("Mask cleared",|_|0);return}
+            Action::CancelEdit=>{self.finish_editor(false);return}
+            Action::Tool(page @ (WorkspacePage::Mask | WorkspacePage::Crop)) => {
+                if self.workspace_mode() != page { self.begin_editor(page == WorkspacePage::Crop, None); }
+                return;
+            }
+            _=>{}
+        }
+        if self.editor.is_some() && matches!(action,Action::Tool(_)) {self.finish_editor(false);}
+        if matches!(action, Action::Tool(t) if t != WorkspacePage::Export) { self.export_page.open=false; }
+        if matches!(action, Action::Tool(t) if t != WorkspacePage::Process) {
+            self.processors.close();
+        }
+        match action {
+            Action::Tool(WorkspacePage::Sources) => {
+                self.set_cut_mode(false);
+                if self.mask_mode {
+                    self.mask_mode = false;
+                    self.leave_mask_mode();
+                }
+            }
+            Action::Tool(WorkspacePage::Export) => {
+                self.export_page.crop = None;
+                self.set_cut_mode(false);
+                if self.mask_mode { self.mask_mode=false;self.leave_mask_mode(); }
+                self.playing=false;self.show_ui=true;
+                self.export_page.reset_source(&self.videos[self.active].info);
+                self.export_page.enter();
+            }
+            Action::Tool(WorkspacePage::Timeline) => self.set_cut_mode(true),
+            Action::Tool(WorkspacePage::Process) => {
+                self.set_cut_mode(false);
+                if self.mask_mode {
+                    self.mask_mode = false;
+                    self.leave_mask_mode();
+                }
+                self.processors.enter();
+                self.playing = false;
+                self.show_ui = true;
+            }
+            Action::Cut(action) => self.cut_action(action),
+            Action::Tool(WorkspacePage::Mask | WorkspacePage::Crop) |
+            Action::LaunchEditor(_) | Action::ResetEdit | Action::ApplyEdit | Action::CancelEdit
+            | Action::LeaveDiscard | Action::LeaveKeep | Action::LeaveApply
+            | Action::DetectRun | Action::DetectDiscard | Action::DetectAccept | Action::DetectOffset(_) | Action::DetectWhere(_) | Action::DetectRange(_) | Action::DetectRetry(_)
+            | Action::Erase(_) | Action::MaskView(_) | Action::BrushPreset(_) | Action::InvertMask | Action::ClearMask => unreachable!(),
+            Action::Fullscreen => self.toggle_video_fullscreen(),
+            Action::CopySource => self.copy_source(),
+            Action::SaveChanges => self.save_metadata_changes(),
+            Action::ToggleSources => {
+                self.rail.visible = !self.rail.visible;
+            }
+            Action::ToggleTheme => {
+                use crate::config::HeaderTheme;
+                self.header_theme = match self.header_theme {
+                    HeaderTheme::Dark => HeaderTheme::Light,
+                    HeaderTheme::Light => HeaderTheme::Dark,
+                };
+            }
+            Action::ToggleInspector => self.show_inspector = !self.show_inspector,
+            Action::ToggleDetail => self.rail.show_detail = !self.rail.show_detail,
+            Action::View(_) if self.videos.len() < 2 => {},
+            Action::View(mode) => {
+                if self.videos.iter().any(|v|v.input_crop.is_some()) && !matches!(mode,Mode::Overlay|Mode::SideBySide) {self.notify("Use Single or Side by side for cropped sources".into());}
+                else {self.mode=mode;}
+            },
+            Action::Autodetect => self.toggle_detection_panel(),
+            Action::DetectionArea => self.toggle_detection_area(),
+            Action::UndoMask => self.step_mask_history(false),
+            Action::RedoMask => self.step_mask_history(true),
+            Action::Brush(up) => self.resize_brush(if up { 1.25 } else { 0.8 }),
+            Action::Save => self.save_mask(),
+            Action::Export => self.export(),
+            Action::OpenPipeline if self.cut_mode => self.open_segment_pipeline(),
+            Action::OpenPipeline => self.select_workspace_mode(WorkspacePage::Process),
+            Action::Param(up) => self.adjust_param(up),
+        }
+    }
+
+    /// Persistent transport; these rectangles also own mouse hit testing.
+    fn btn_prev(&self) -> RectPx {
+        let r = self.workspace().transport;
+        RectPx {
+            x: r.x + 18.0,
+            y: r.y + 14.0,
+            w: 26.0,
+            h: 32.0,
+        }
+    }
+    fn btn_play(&self) -> RectPx {
+        let r = self.btn_prev();
+        RectPx {
+            x: r.x + 34.0,
+            w: 32.0,
+            ..r
+        }
+    }
+    fn btn_next(&self) -> RectPx {
+        let r = self.btn_play();
+        RectPx {
+            x: r.x + 40.0,
+            w: 26.0,
+            ..r
+        }
+    }
+    fn seek_rect(&self, _vp: (f32, f32)) -> RectPx {
+        let r = self.workspace().transport;
+        let x = self.btn_next().x + 40.0;
+        let reserve = if r.w >= 720.0 { 300.0 } else { 186.0 };
+        RectPx {
+            x,
+            y: r.y + 28.0,
+            w: (r.w - (x - r.x) - reserve).max(32.0),
+            h: 4.0,
+        }
+    }
+
+    /// Shared by the painted header and the native View menu.
+    pub fn workspace_mode(&self) -> WorkspacePage {
+        if self.export_page.open { WorkspacePage::Export }
+        else if self.processors.open { WorkspacePage::Process }
+        else if self.cut_mode { WorkspacePage::Timeline }
+        else if !self.mask_mode { WorkspacePage::Sources }
+        else if self.crop.is_none() { WorkspacePage::Mask }
+        else { WorkspacePage::Crop }
+    }
+
+    /// `--no-inspector`: the timeline's inspector hidden, as its toggle leaves it.
+    pub fn set_inspector_visible(&mut self, shown: bool) {
+        self.show_inspector = shown;
+        self.side_slide = if shown { 1.0 } else { 0.0 };
+    }
+
+    fn rail_sliding(&self) -> bool {
+        self.processors.fullscreen_inspector.is_some_and(|slide| slide != if self.fullscreen_inspector_open { 1. } else { 0. })
+            || self.rail.fullscreen_slide != if self.rail.fullscreen_open { 1. } else { 0. }
+            || self.rail.slide != if self.rail.visible { 1.0 } else { 0.0 }
+            || self.side_slide != if self.show_inspector { 1.0 } else { 0.0 }
+            || self.rail.detail_slide != if self.rail.show_detail { 1.0 } else { 0.0 }
+    }
+
+    pub fn select_workspace_mode(&mut self, mode: WorkspacePage) {
+        if self.ready() && mode != self.workspace_mode() {
+            self.activate(Action::Tool(mode));
+        }
+    }
+
+    /// One tab left or right along the header (⌃⇧[ / ⌃⇧]), in the order
+    /// the header draws them; the ends don't wrap.
+    pub fn cycle_workspace_mode(&mut self, dir: i32) {
+        let order: Vec<_> = self.workspace_mode().visible_tabs().collect();
+        let Some(at) = order.iter().position(|m| *m == self.workspace_mode()) else { return };
+        let next = (at as i32 + dir).clamp(0, order.len() as i32 - 1) as usize;
+        self.select_workspace_mode(order[next]);
+    }
+
+
+    /// The encode requirement of the focused video's current edits: the
+    /// rail's clip card and the timeline inspector show it.
+    fn encode_status(&self) -> (&'static str, u32) {
+        // Pixel processing takes precedence over temporal edits, even while
+        // viewing another page. Bypassed processors do not affect the result.
+        if self.crop.is_some() || self.processors.modifies_video()
+            || self.export_page.crop.is_some() || self.export_page.prores
+            || (self.export_page.open && !self.export_page.lossless)
+            // A saved crop the container can carry as metadata encodes nothing:
+            // the same exemption `source_copy_blocker` makes.
+            || (self.ready() && !self.crop_schedule().is_empty() && self.metadata_edit_for_active().is_none()) {
+            return ("FULL RE-ENCODE", 0xf08566);
+        }
+        if let Some(cut) = self.cut.as_ref().filter(|_| self.active == self.cut_video) {
+            if cut.has_segment_pipelines() { return ("FULL RE-ENCODE", 0xf08566); }
+            if cut.scanning() { return ("CHECKING GOPs…", CUT_INK); }
+            if !cut.copy_ready() { return ("PARTIAL RE-ENCODE", 0xb68aff); }
+        }
+        ("STREAM COPY", CUT_LAMP)
+    }
+
+    fn draw_processor_editor_video(&self, items: &mut Vec<Item>) {
+        let canvas = self.canvas();
+        let picture = self.content_rect(self.active);
+        CanvasVideo::source(self.active, picture).draw(items, true);
+        self.build_mask_layer(items);
+        if self.crop.is_none()
+            && let Some(region) = self.editor_processing_region() {
+                let v = &self.videos[self.active];
+                crate::processor_gui::draw_region_preview(items,picture,[v.info.width as usize,v.info.height as usize],region);
+            }
+        if self.inplace_mask() {
+            // A ring and a line name what is being edited, where the
+            // picture is: nothing else about the page has changed.
+            items.push(Item::Rect(RectItem { radius: Canvas::RADIUS, border_w: 2., border_color: ACCENT, ..RectItem::new(canvas, [0.; 4]) }));
+            items.push(Item::Rect(RectItem { radius: 3., ..RectItem::new(RectPx { x: canvas.x + 14., y: canvas.y + 15., w: 6., h: 6. }, ACCENT) }));
+            ui_label(items, canvas.x + 28., canvas.y + 18., 10., hex_color(0x9fd0ff),
+                format!("EDITING MASK · {}", self.mask_owner_name().to_uppercase()), Align::Left, canvas.w - 40.);
+        } else {
+            let mode_label = if self.crop.is_some() { "Processing region mode" } else { "Mask mode" };
+            let label_y = (picture.y - 18.).max(canvas.y + 18.).min(canvas.y + canvas.h - 18.);
+            ui_label(items,canvas.x+canvas.w/2.,label_y,13.,WORKSPACE_TEXT,mode_label,Align::Center,canvas.w-24.);
+        }
+        if !self.mask_page.status.is_empty() {
+            ui_label(items,canvas.x+canvas.w/2.,canvas.y+canvas.h-if self.detect.range.is_some()||self.crop.is_some(){42.}else{16.},10.,WORKSPACE_TEXT,&self.mask_page.status,Align::Center,canvas.w-24.);
+        }
+    }
+
+    fn draw_source_workspace(&self, items: &mut Vec<Item>, vp: (f32, f32)) -> std::ops::Range<usize> {
+        let board = self.workspace().surface;
+        board.draw(items, self.show_ui, |items| self.draw_workspace_video(items, board));
+        if self.show_ui {
+            if self.cut_mode { return self.build_cut_hud(items, vp); }
+            else { self.build_hud(items, vp); }
+        }
+        0..0
+    }
+
+    /// The compare views' B slot: the pinned clip (⇧1–9) when it is still
+    /// open and isn't A, else the clip after A.
+    fn b_index(&self) -> usize {
+        let n = self.videos.len().max(1);
+        self.pair_b.and_then(|id| self.videos.iter().position(|v| v.spatial_id == id))
+            .filter(|&b| b != self.active).unwrap_or((self.active + 1) % n)
+    }
+
+    /// ⇧ + digit: pin clip `idx` as B; pinning A (or B again) lets B follow A.
+    fn set_b(&mut self, idx: usize) {
+        let Some(v) = self.videos.get(idx) else { return };
+        let id = v.spatial_id;
+        if idx == self.active || self.pair_b == Some(id) {
+            self.pair_b = None;
+            self.notify(format!("B follows A (clip {})", (self.active + 1) % self.videos.len() + 1));
+        } else {
+            self.pair_b = Some(id);
+            self.notify(format!("B is clip {}", idx + 1));
+        }
+    }
+
+    fn draw_workspace_video(&self, items: &mut Vec<Item>, board: Canvas) {
+        let n = self.videos.len();
+        let a = self.active;
+        let b = self.b_index();
+        let mode = if self.single() || n == 1 { Mode::Overlay } else { self.shown_mode() };
+        match mode {
+            Mode::Overlay => CanvasVideo { uv: self.image_uv(a), ..CanvasVideo::source(a, self.content_rect(a)) }
+                .draw(items, self.show_ui),
+            Mode::SideBySide => {
+                for i in 0..n {
+                    let cell = self.video_cell(i);
+                    items.push(Item::Clip(Some(cell)));
+                    CanvasVideo { uv: self.image_uv(i), ..CanvasVideo::source(i, self.content_rect(i)) }
+                        .draw(items, self.show_ui);
+                }
+                // The focused clip wears the rail's ring, on the part of
+                // its picture the cell shows. Shell hidden = picture only.
+                if self.show_ui && n > 1 && self.active < n {
+                    let seen = intersect(self.content_rect(self.active), self.video_cell(self.active));
+                    items.push(Item::Clip(Some(seen)));
+                    items.push(Item::Rect(RectItem {
+                        border_w: FOCUS_RING_W, border_color: hex_color(SOURCE_RING),
+                        ..RectItem::new(seen, [0.0; 4])
+                    }));
+                }
+            }
+            Mode::Delta | Mode::Split | Mode::Checker | Mode::Blend => {
+                let r = self.content_rect(a);
+                CanvasVideo::comparison(a, b, r, mode, self.cursor.0, &self.compare).draw(items, self.show_ui);
+                if mode == Mode::Delta && self.compare.delta_style != crate::config::DeltaStyle::Abs {
+                    self.draw_delta_legend(items, intersect(r, board.r));
+                }
+                if self.show_ui {
+                    // Which two clips are compared: the rail's numbers, A then B.
+                    let pinned = if self.pair_b.is_some_and(|id| self.videos[b].spatial_id == id) { "" } else { " (next)" };
+                    board.ribbon(items, r, 0, format!("A {} · {}    B {}{} · {}", a + 1, name_of(&self.videos[a].info.path),
+                        b + 1, pinned, name_of(&self.videos[b].info.path)), hex_color(0x1c1c1e), WORKSPACE_TEXT);
+                }
+            }
+        }
+
+        board.clip(items);
+        if !self.show_ui {
+            let mut source_tags = |slot: usize, cell, picture, row| {
+                let info = &self.videos[slot].info;
+                let bounds = crate::processor_gui::fullscreen_badge_bounds(cell, picture, row);
+                items.push(crate::processor_gui::format_badges(bounds, "SOURCE".into(), self.source_copy_blocker(slot),
+                    [info.width, info.height], info.fps, Some((&info.path, &info.codec))));
+            };
+            if mode == Mode::SideBySide {
+                for slot in 0..n { source_tags(slot, self.video_cell(slot), self.content_rect(slot), 0); }
+            } else {
+                let picture = self.content_rect(a);
+                source_tags(a, board.r, picture, 0);
+                if mode != Mode::Overlay { source_tags(b, board.r, picture, 1); }
+            }
+        }
+        if self.mask_mode {
+            self.build_mask_layer(items);
+        }
+        if self.cut_mode && self.show_ui {
+            self.build_cut_chips(items, board);
+        } else if self.show_ui && !self.mask_mode {
+            board.draw_selector(items, self.mode, self.videos.len() > 1, self.cursor_inside.then_some(self.cursor));
+        }
+    }
+
+    /// The delta view's scale, in the picture's bottom-right corner: what a
+    /// colour means, and the difference at which it saturates.
+    fn draw_delta_legend(&self, items: &mut Vec<Item>, picture: RectPx) {
+        use crate::config::DeltaStyle;
+        const W: f32 = 180.;
+        if picture.w < W + 48. || picture.h < 80. { return; }
+        let x = picture.x + picture.w - W - 16.;
+        let y = picture.y + picture.h - 44.;
+        items.push(Item::Rect(RectItem { radius: 6., ..RectItem::new(RectPx { x: x - 10., y: y - 8., w: W + 20., h: 36. }, hex_color(0x111111)) }));
+        const STEPS: usize = 36;
+        let signed = self.compare.delta_style == DeltaStyle::Signed;
+        for i in 0..STEPS {
+            let t = (i as f32 + 0.5) / STEPS as f32;
+            let c = if signed { signed_map(t * 2. - 1.) } else { turbo(t) };
+            items.push(Item::Rect(RectItem::new(RectPx { x: x + i as f32 * W / STEPS as f32, y, w: W / STEPS as f32 + 0.5, h: 8. },
+                [c[0], c[1], c[2], 1.])));
+        }
+        // The full-scale difference at this gain, in percent of linear range.
+        let span = format!("{:.1}%", 100. / self.compare.delta_gain);
+        let (left, right) = if signed { (format!("B +{span}"), format!("A +{span}")) } else { ("0".into(), format!("≥ {span}")) };
+        ui_label(items, x, y + 19., 9.5, WORKSPACE_DIM, left, Align::Left, W / 2.);
+        ui_label(items, x + W, y + 19., 9.5, WORKSPACE_DIM, right, Align::Right, W / 2.);
+        if signed { ui_label(items, x + W / 2., y + 19., 9.5, WORKSPACE_DIM, "=", Align::Center, 20.); }
+    }
+
+    /// The hovered header tab names the key that opens its page.
+    fn draw_tab_tooltip(&self, items: &mut Vec<Item>) {
+        if !self.cursor_inside || self.dropdown_open() { return; }
+        let Some((r, page)) = self.mode_selector().controls().into_iter().find_map(|c| match c.action {
+            Action::Tool(page) if contains(c.r, self.cursor.0, self.cursor.1) => Some((c.r, page)),
+            _ => None,
+        }) else { return };
+        let Some(key) = crate::shortcuts::tab_key(page) else { return };
+        items.push(Item::Text(TextItem { tooltip: true, align: Align::Center, valign: VAlign::Middle,
+            bg: Some(TextBg { radius: 5., pad_x: 8., pad_y: 5., ..TextBg::new(hex_color(0x26282b)) }),
+            ..TextItem::new(r.x + r.w / 2., r.y + r.h + 16., 10.5, hex_color(CUT_INK),
+                format!("{} · {key}   ? all shortcuts", page.label())) }));
+    }
+
+    /// `?`: the shared keys beside the page's own, on a panel over the
+    /// whole window. Rows come from `crate::shortcuts`.
+    fn draw_shortcut_sheet(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
+        use crate::shortcuts;
+        let page = self.workspace_mode();
+        let columns = [("EVERY PAGE", shortcuts::GLOBAL), (page.label(), shortcuts::page(page))];
+        const ROW: f32 = 21.;
+        const KEYS_W: f32 = 92.;
+        let col_w = ((vp.0 - 120.) / 2.).clamp(160., 340.);
+        let rows = columns.iter().map(|(_, r)| r.len()).max().unwrap_or(0) as f32;
+        let (w, h) = (2. * col_w + 72., (84. + rows * ROW).min(vp.1 - 32.));
+        let (x0, y0) = (((vp.0 - w) / 2.).max(16.), ((vp.1 - h) / 2.).max(16.));
+        items.push(Item::Clip(None));
+        items.push(Item::Rect(RectItem::new(RectPx { x: 0., y: 0., w: vp.0, h: vp.1 }, [0., 0., 0., 0.72])));
+        let panel = RectPx { x: x0, y: y0, w, h };
+        items.push(Item::Rect(RectItem { radius: 12., border_w: 1., border_color: hex_color(0x3a3a3a),
+            ..RectItem::new(panel, hex_color(0x161616)) }));
+        ui_label(items, x0 + 24., y0 + 26., 13., WORKSPACE_TEXT, "Keyboard shortcuts", Align::Left, w / 2.);
+        ui_label(items, x0 + w - 24., y0 + 26., 10., WORKSPACE_MUTED, "any key or click closes", Align::Right, w / 2. - 24.);
+        items.push(Item::Clip(Some(panel)));
+        for (i, (title, rows)) in columns.into_iter().enumerate() {
+            let x = x0 + 24. + i as f32 * (col_w + 24.);
+            ui_label(items, x, y0 + 56., 10., WORKSPACE_MUTED, title.to_uppercase(), Align::Left, col_w);
+            for (j, (keys, what)) in rows.iter().enumerate() {
+                let y = y0 + 78. + j as f32 * ROW;
+                ui_label(items, x, y, 11., WORKSPACE_TEXT, *keys, Align::Left, KEYS_W - 8.);
+                ui_label(items, x + KEYS_W, y, 11., WORKSPACE_DIM, *what, Align::Left, col_w - KEYS_W);
+            }
+        }
+        items.push(Item::Clip(None));
+    }
+
+    fn build_hud(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
+        let l = self.workspace();
+        let panel = WORKSPACE_PANEL;
+        // Opaque shell surfaces keep zoomed footage out of the interface.
+        for r in [RectPx { x: 0.0, y: HEADER_H, w: l.rail, h: vp.1 - HEADER_H - STATUS_H },
+            l.transport] {
+            items.push(Item::Rect(RectItem::new(r, panel)));
+        }
+        let sources = self.workspace_mode() == WorkspacePage::Sources;
+        for control in self.controls() {
+            let hovered = contains(control.r, self.cursor.0, self.cursor.1) && self.cursor_inside;
+            if matches!(control.action, Action::Tool(_) | Action::ToggleSources | Action::ToggleTheme | Action::ToggleInspector | Action::ToggleDetail)
+                || control.r.y >= vp.1 - STATUS_H {
+                continue;
+            }
+            let disabled = self.control_dead(&control.action)
+                || matches!(control.action, Action::Save) && self.mask_page.save.is_some()
+                || matches!(control.action, Action::Export) && self.crop_page.export.is_some();
+            if sources {
+                let r = control.r;
+                if contains(l.canvas, r.x, r.y) { continue; } // Painted with the picture.
+                let action = match control.action {
+                    Action::LaunchEditor(true) => Some(BarAction::Crop),
+                    Action::LaunchEditor(false) => Some(BarAction::Mask),
+                    Action::CopySource => Some(BarAction::Render),
+                    Action::Export => Some(BarAction::Export),
+                    Action::OpenPipeline => Some(BarAction::Pipeline),
+                    _ => None,
+                };
+                if let Some(action) = action {
+                    ButtonBar::action(items, r, action, &control.label, hovered, disabled);
+                    continue;
+                }
+                if matches!(control.action, Action::Param(_)) { control.draw(items,hovered,disabled); continue; }
+            }
+            if (HEADER_H..HEADER_H + ButtonBar::HEIGHT).contains(&control.r.y) {
+                control.draw(items, hovered, disabled);
+                continue;
+            }
+            if control.selected || hovered {
+                items.push(Item::Rect(RectItem { radius: if control.selected { 7.0 } else { 6.0 },
+                    ..RectItem::new(control.r, CONTROL_BG) }));
+            }
+            let color = if disabled { WORKSPACE_MUTED } else if control.selected || hovered { WORKSPACE_TEXT } else { WORKSPACE_DIM };
+            ui_label(items, control.r.x + control.r.w / 2.0, control.r.y + control.r.h / 2.0,
+                11.0, color, &control.label, Align::Center, control.r.w - 8.0);
+        }
+        if sources && let Some(control) = self.controls().into_iter().find(|c| matches!(c.action, Action::SaveChanges)) {
+            self.draw_disabled_save_tooltip(items, &control, true);
+        }
+        if self.mask_mode {
+            let context=self.editor.as_ref().map(|e|match &e.owner {crate::spatial::Owner::Source=>"Source",crate::spatial::Owner::Timeline{..}=>"Clip",crate::spatial::Owner::Plugin{..}=>"Input"}).unwrap_or("Source");
+            let label = if let Some(c) = self.crop {
+                let m = self.masks[self.active].as_ref().unwrap();
+                let (_, _, w, h) = c.pixels(m.width, m.height);
+                format!("{context} · {w} × {h}")
+            } else { format!("{context} · {:.0} px", self.mask_page.brush_diameter) };
+            if self.crop.is_some() || self.vp.0-l.rail>740. {
+                ui_label(items, l.rail + 20.0, HEADER_H + ButtonBar::HEIGHT / 2.0, 11.0, WORKSPACE_TEXT, label, Align::Left, 126.0);
+            }
+        } else if vp.0 - l.rail > 760.0 {
+            let parameter = match self.mode {
+                Mode::Delta => format!("{} · gain {:.1}×", self.compare.delta_style.label(), self.compare.delta_gain),
+                Mode::Blend => format!("{:.0}%", self.compare.blend * 100.0),
+                Mode::Checker => format!("{:.0} px", self.compare.checker_size),
+                _ => String::new(),
+            };
+            if !parameter.is_empty() {
+                let bar = l.surface.button_bar.unwrap();
+                ui_label(items, bar.content().x + 376., bar.r.y + bar.r.h / 2., 11., WORKSPACE_DIM, parameter, Align::Left, 90.);
+            }
+        }
+
+        self.build_sources(items);
+        self.build_inspector(items);
+        self.build_transport(items);
+    }
+
+}
+
+/// Discriminants match the native View menu tags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[repr(usize)]
+pub(crate) enum WorkspacePage { Sources = 0, Mask = 1, Crop = 2, Timeline = 3, Process = 4, Export = 5 }
+
+impl WorkspacePage {
+    const ORDER: [Self; 6] = [Self::Sources, Self::Timeline, Self::Process, Self::Export, Self::Crop, Self::Mask];
+
+    pub(crate) fn from_menu_tag(tag: usize) -> Option<Self> {
+        Self::ORDER.into_iter().find(|p| *p as usize == tag)
+    }
+
+    fn visible_tabs(self) -> impl Iterator<Item = Self> {
+        Self::ORDER.into_iter().filter(move |p| !matches!(p, Self::Crop | Self::Mask) || *p == self)
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Sources => "Sources", Self::Timeline => "Timeline", Self::Process => "Process",
+            Self::Export => "Export", Self::Crop => "Crop", Self::Mask => "Mask",
+        }
+    }
+}
+
+struct CutSide {
+    tabs: RectPx,
+    tab: [RectPx; 4],
+    count_y: f32,
+    toggle: RectPx,
+    add_btn: RectPx,
+    list_btn: RectPx,
+    grid_btn: RectPx,
+    footer_y: f32,
+    warning: Vec<String>,
+    warning_y: f32,
+    warning_h: f32,
+    body: RectPx,
+}
+
+/// The scrub panel's pictograms. The renderer draws rects and triangles,
+/// not paths, so each is built from those on a 16px box about its centre.
+#[derive(Clone, Copy)]
+pub(crate) enum Icon { Info, Keyframe, Bookmark, TrackFilm, TrackSpeaker, Subtitle, Segments, In, Out, Split, Trash, SnapKeyframe, Flag, Film, Speaker, Caption, List, Grid, StepBack, StepFwd, KeyBack, KeyFwd, ZoomOut, ZoomIn }
+
+/// Figma frame/type palette. Key status is independent of picture type.
+const FRAME_KEY: u32 = 0x00ff26;
+const FRAME_I: u32 = 0xf6ff00;
+const FRAME_P: u32 = 0xff00d5;
+const FRAME_B: u32 = 0x00d0ff;
+
+fn frame_color(kind: char, key: bool) -> [f32; 4] {
+    hex_color(if key {FRAME_KEY} else {match kind {'I'=>FRAME_I,'P'=>FRAME_P,'B'=>FRAME_B,_=>0x969da5}})
+}
+
+/// Cells appear at close zoom; medium zoom uses bottom-aligned frame-type ticks.
+fn draw_frame_marker(items: &mut Vec<Item>, r: RectPx, kind: char, key: bool, index: usize) {
+    if r.w < 10.0 { return; }
+    let color = hex_color(if key { FRAME_KEY } else {
+        match kind { 'I' => FRAME_I, 'P' => FRAME_P, 'B' => FRAME_B, _ => 0x969da5 }
+    });
+    if r.w < 32.0 {
+        // Match the design's short B / medium P / tall keyframe rhythm.
+        // Leave a little air below the shared baseline and above the tallest tick.
+        let h: f32 = if key { 32.0 } else { match kind { 'I' => 26.0, 'P' => 20.0, _ => 12.0 } };
+        let h = h.min((r.h - 10.0).max(0.0));
+        items.push(Item::Rect(RectItem::new(
+            RectPx { x: r.x + 1.0, y: r.y + r.h - 5.0 - h, w: 2.0, h }, color)));
+        return;
+    }
+    let cell = RectPx { x: r.x + 1.0, y: r.y + 1.0, w: (r.w - 2.0).max(1.0), h: r.h - 2.0 };
+    if r.w >= 32.0 {
+        items.push(Item::Rect(RectItem { radius: 4.0, border_w: 1.0, border_color: color,
+            ..RectItem::new(cell, hex_color(0x1b1f22)) }));
+    }
+    items.push(Item::Rect(RectItem { radius: 2.0, ..RectItem::new(
+        RectPx { w: if r.w >= 32.0 { 5.0 } else { 2.0 }, ..cell }, color) }));
+    if r.w >= 32.0 {
+        // Geometric diamond rather than a font glyph: fonts need not contain it.
+        if key {
+            for (dy, width) in [(0.0, 1.0), (1.0, 3.0), (2.0, 5.0), (3.0, 3.0), (4.0, 1.0)] {
+                for x in [cell.x + 9.0 - width / 2.0, cell.x + 9.0 + width / 2.0 - 1.0] {
+                    items.push(Item::Rect(RectItem::new(RectPx { x, y: cell.y + 8.0 + dy, w: 1.0, h: 1.0 }, color)));
+                }
+            }
+        }
+        items.push(Item::Text(TextItem { max_width: Some(r.w - 16.0),
+            ..TextItem::new(cell.x + if key { 16.0 } else { 8.0 }, cell.y + 6.0, 8.0, color, kind.to_string()) }));
+    }
+    if r.w >= 80.0 {
+        items.push(Item::Text(TextItem { align: Align::Right, max_width: Some(r.w - 34.0),
+            ..TextItem::new(cell.x + cell.w - 8.0, cell.y + 6.0, 8.0, hex_color(0x969da5), format!("{index:03}")) }));
+    }
+}
+
+fn draw_split_icon(items: &mut Vec<Item>, cx: f32, cy: f32, color: [f32; 4], scale: f32) {
+    for y in [-8.0, -2.0, 4.0] {
+        items.push(Item::Rect(RectItem { radius: 0.75 * scale,
+            ..RectItem::new(RectPx { x: cx - 0.75 * scale, y: cy + y * scale,
+                w: 1.5 * scale, h: 4.0 * scale }, color) }));
+    }
+    for (x, left) in [(-8.0, true), (3.0, false)] {
+        items.push(Item::Triangle { r: RectPx { x: cx + x * scale, y: cy - 4.0 * scale,
+            w: 5.0 * scale, h: 8.0 * scale }, color, left, radius: 0.0 });
+    }
+}
+
+pub(crate) fn draw_icon(items: &mut Vec<Item>, icon: Icon, cx: f32, cy: f32, color: [f32; 4]) {
+    let bar = |items: &mut Vec<Item>, x: f32, y: f32, w: f32, h: f32| {
+        items.push(Item::Rect(RectItem { radius: 0.75, ..RectItem::new(RectPx { x: cx + x, y: cy + y, w, h }, color) }));
+    };
+    let stroke = |items: &mut Vec<Item>, a: (f32, f32), b: (f32, f32)| {
+        let steps = ((b.0 - a.0).abs().max((b.1 - a.1).abs()) * 3.0).ceil() as usize;
+        for i in 0..=steps {
+            let t = i as f32 / steps.max(1) as f32;
+            bar(items, a.0 + (b.0 - a.0) * t - 0.65, a.1 + (b.1 - a.1) * t - 0.65, 1.3, 1.3);
+        }
+    };
+    match icon {
+        Icon::Bookmark => {
+            items.push(Item::Rect(RectItem { radius: 1.6, border_w: 1.0, border_color: color,
+                ..RectItem::new(RectPx { x: cx - 6.0, y: cy - 6.0, w: 12.0, h: 12.0 }, [0.0; 4]) }));
+            for (a, b) in [((-3.3, -6.0), (-3.3, 3.3)), ((-3.3, 3.3), (0.0, 1.6)),
+                ((0.0, 1.6), (3.3, 3.3)), ((3.3, 3.3), (3.3, -6.0))] { stroke(items, a, b); }
+        }
+        Icon::TrackFilm => {
+            items.push(Item::Rect(RectItem { radius: 0.75, border_w: 1.0, border_color: color,
+                ..RectItem::new(RectPx { x: cx - 6.0, y: cy - 5.0, w: 12.0, h: 10.0 }, [0.0; 4]) }));
+            for x in [-3.7, 2.7] { bar(items, x, -5.0, 1.0, 10.0); }
+            for y in [-2.5, 0.0, 2.5] {
+                bar(items, -6.0, y - 0.5, 2.8, 1.0);
+                bar(items, 3.2, y - 0.5, 2.8, 1.0);
+            }
+        }
+        Icon::TrackSpeaker => {
+            for (a, b) in [((-5.5, -2.3), (-3.5, -2.3)), ((-3.5, -2.3), (-0.5, -5.5)),
+                ((-0.5, -5.5), (-0.5, 5.5)), ((-0.5, 5.5), (-3.5, 2.3)),
+                ((-3.5, 2.3), (-5.5, 2.3)), ((-5.5, 2.3), (-5.5, -2.3))] { stroke(items, a, b); }
+            for (x, radius) in [(1.5, 2.5), (3.2, 4.3)] {
+                for i in 0..12 {
+                    let a = -0.8 + i as f32 * 1.6 / 12.0;
+                    let b = -0.8 + (i + 1) as f32 * 1.6 / 12.0;
+                    stroke(items, (x + radius * (a.cos() - 0.7), radius * a.sin()),
+                        (x + radius * (b.cos() - 0.7), radius * b.sin()));
+                }
+            }
+        }
+        Icon::Subtitle => {
+            items.push(Item::Rect(RectItem { radius: 1.0, border_w: 1.0, border_color: color,
+                ..RectItem::new(RectPx { x: cx - 6.0, y: cy - 5.5, w: 12.0, h: 11.0 }, [0.0; 4]) }));
+            stroke(items, (-2.5, 2.5), (0.0, -2.5));
+            stroke(items, (0.0, -2.5), (2.5, 2.5));
+            bar(items, -1.7, 0.4, 3.4, 1.0);
+        }
+        // An arrow running into a bracket: the range starts / ends here.
+        Icon::In | Icon::Out => {
+            let m = if matches!(icon, Icon::In) { 1.0 } else { -1.0 };
+            let at = |x: f32, w: f32| if m > 0.0 { x } else { -x - w };
+            bar(items, at(0.0, 1.5), -8.0, 1.5, 16.0);
+            bar(items, at(0.0, 6.0), -8.0, 6.0, 1.5);
+            bar(items, at(0.0, 6.0), 6.5, 6.0, 1.5);
+            bar(items, at(-8.0, 6.0), -0.75, 6.0, 1.5);
+            stroke(items, (-5.0 * m, -3.5), (-1.5 * m, 0.0));
+            stroke(items, (-1.5 * m, 0.0), (-5.0 * m, 3.5));
+        }
+        // Two outward arrows around a dashed playhead, matching the supplied icon.
+        Icon::Split => draw_split_icon(items, cx, cy, color, 1.0),
+        Icon::Trash => {
+            stroke(items, (-5.5, -5.5), (5.5, 5.5));
+            stroke(items, (5.5, -5.5), (-5.5, 5.5));
+        }
+        // A keyframe diamond locked to a vertical snap line.
+        Icon::SnapKeyframe => {
+            bar(items, -0.75, -8.0, 1.5, 16.0);
+            for (size, ink) in [(5.7, color), (4.3, hex_color(CUT_BAR))] {
+                for (x, left) in [(-size, true), (0.0, false)] {
+                    items.push(Item::Triangle { r: RectPx { x: cx + x, y: cy - size, w: size, h: size * 2.0 }, color: ink, left, radius: 0.0 });
+                }
+            }
+        }
+        Icon::Segments => {
+            for (x, w) in [(-7.0, 5.0), (0.0, 7.0)] {
+                items.push(Item::Rect(RectItem { radius: 1.5, border_w: 1.0, border_color: color,
+                    ..RectItem::new(RectPx { x: cx + x, y: cy - 5.0, w, h: 10.0 }, [0.0; 4]) }));
+            }
+        }
+        Icon::Flag => {
+            bar(items, -4.0, -6.5, 1.0, 13.0);
+            bar(items, -3.0, -5.5, 7.0, 1.0);
+            bar(items, -3.0, 0.0, 7.0, 1.0);
+            stroke(items, (3.5, -5.0), (1.5, -2.5));
+            stroke(items, (1.5, -2.5), (3.5, 0.5));
+        }
+        Icon::Film => {
+            items.push(Item::Rect(RectItem { radius: 1.0, border_w: 1.0, border_color: color,
+                ..RectItem::new(RectPx { x: cx - 7.0, y: cy - 5.5, w: 14.0, h: 11.0 }, [0.0; 4]) }));
+            bar(items, -4.0, -5.5, 1.0, 11.0);
+            bar(items, 3.0, -5.5, 1.0, 11.0);
+            bar(items, -7.0, -0.5, 14.0, 1.0);
+            for y in [-3.0, 2.0] {
+                bar(items, -7.0, y, 3.0, 1.0);
+                bar(items, 4.0, y, 3.0, 1.0);
+            }
+        }
+        Icon::Speaker => {
+            bar(items, -8.0, -3.0, 4.0, 6.0);
+            items.push(Item::Triangle { r: RectPx { x: cx - 7.0, y: cy - 7.0, w: 8.0, h: 14.0 }, color, left: true, radius: 0.5 });
+            bar(items, 3.5, -3.0, 1.5, 6.0);
+            bar(items, 6.5, -5.5, 1.5, 11.0);
+        }
+        Icon::Caption => {
+            items.push(Item::Rect(RectItem { radius: 1.5, border_w: 1.5, border_color: color,
+                ..RectItem::new(RectPx { x: cx - 8.0, y: cy - 6.0, w: 16.0, h: 12.0 }, [0.0; 4]) }));
+            bar(items, -5.0, -1.75, 3.5, 1.5);
+            bar(items, 0.5, -1.75, 4.0, 1.5);
+            bar(items, -5.0, 1.5, 6.0, 1.5);
+        }
+        Icon::Info => {
+            items.push(Item::Rect(RectItem { radius: 7.5, border_w: 1.3, border_color: color,
+                ..RectItem::new(RectPx { x: cx - 7.5, y: cy - 7.5, w: 15.0, h: 15.0 }, [0.0; 4]) }));
+            bar(items, -0.75, -4.0, 1.5, 1.5);
+            bar(items, -0.75, -0.5, 1.5, 4.5);
+        }
+        Icon::Keyframe => {
+            let points = [(0.0, -7.0), (5.0, 0.0), (0.0, 7.0), (-5.0, 0.0), (0.0, -7.0)];
+            for edge in points.windows(2) { stroke(items, edge[0], edge[1]); }
+        }
+        // A frame: one point against a bar. A keyframe: two points. A chapter: a flag.
+        Icon::StepBack | Icon::StepFwd => {
+            let m = if matches!(icon, Icon::StepBack) { -1.0 } else { 1.0 };
+            let at = |x: f32, w: f32| if m > 0.0 { x } else { -x - w };
+            bar(items, at(4.5, 1.5), -5.5, 1.5, 11.0);
+            items.push(Item::Triangle { r: RectPx { x: cx + at(-4.5, 8.0), y: cy - 5.5, w: 8.0, h: 11.0 }, color, left: m < 0.0, radius: 0.5 });
+        }
+        Icon::KeyBack | Icon::KeyFwd => {
+            let m = if matches!(icon, Icon::KeyBack) { -1.0 } else { 1.0 };
+            let center = -3.5 * m;
+            let points = [(center, -6.0), (center + 4.0, 0.0), (center, 6.0), (center - 4.0, 0.0), (center, -6.0)];
+            for edge in points.windows(2) { stroke(items, edge[0], edge[1]); }
+            stroke(items, (3.0 * m, -5.0), (7.0 * m, 0.0));
+            stroke(items, (7.0 * m, 0.0), (3.0 * m, 5.0));
+        }
+        Icon::List => {
+            for y in [-3.5, -0.5, 2.5] { bar(items, -5.0, y, 10.0, 1.0); }
+        }
+        // A magnifier: a 10px ring about (−1, −1) with a − or + inside, and a
+        // handle running to the lower right — a stair of 1.5px squares, the
+        // nearest thing to a diagonal the rect primitive allows.
+        Icon::ZoomOut | Icon::ZoomIn => {
+            items.push(Item::Rect(RectItem { radius: 5.0, border_w: 1.1, border_color: color,
+                ..RectItem::new(RectPx { x: cx - 6.0, y: cy - 6.0, w: 10.0, h: 10.0 }, [0.0; 4]) }));
+            bar(items, -3.0, -1.55, 4.0, 1.1);
+            if matches!(icon, Icon::ZoomIn) { bar(items, -1.55, -3.0, 1.1, 4.0); }
+            for i in 0..3 {
+                let d = 2.6 + i as f32 * 1.2;
+                bar(items, d - 0.7, d - 0.7, 1.4, 1.4);
+            }
+        }
+        Icon::Grid => {
+            for (x, y) in [(-6.5, -6.5), (0.5, -6.5), (-6.5, 0.5), (0.5, 0.5)] {
+                items.push(Item::Rect(RectItem { radius: 1.5, border_w: 1.0, border_color: color, ..RectItem::new(RectPx { x: cx + x, y: cy + y, w: 5.5, h: 5.5 }, [0.0; 4]) }));
+            }
+        }
+    }
+}
+
+/// The design's small-caps section label.
+// Keep the explicit geometry/pipeline inputs at this boundary.
+#[allow(clippy::too_many_arguments)]
+fn inspector_label(items: &mut Vec<Item>, x: f32, y: f32, px: f32, color: [f32; 4], text: impl Into<String>, align: Align, width: f32) {
+    let mono = px == 10.0 || px == 15.0;
+    items.push(Item::Text(TextItem { inspector: if mono { 0 } else if px == 12.0 { 2 } else { 1 }, header: mono,
+        tracking: if mono { 0.0 } else { 0.0337 }, valign: VAlign::Middle, align, max_width: Some(width),
+        ..TextItem::new(x, y, px, color, text) }));
+}
+
+fn caps_label(items: &mut Vec<Item>, x: f32, y: f32, text: &str) {
+    items.push(Item::Text(TextItem { inspector: 3, valign: VAlign::Middle, tracking: 0.9323,
+        ..TextItem::new(x, y, 10.5, mix(CUT_BG, 0xffffff, 0.42), text) }));
+}
+
+/// `fg` at `alpha` over `bg`, composited in sRGB — the design's numbers.
+/// The renderer blends in linear light, where the same alpha reads far
+/// brighter, so translucent design tokens over a KNOWN ground are baked
+/// to the opaque colour they were meant to produce.
+/// Linear blend of two premixed colours by `t` (0 = `a`, 1 = `b`).
+fn lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+pub(crate) fn mix(bg: u32, fg: u32, alpha: f32) -> [f32; 4] {
+    let (b, f) = (hex_color(bg), hex_color(fg));
+    [b[0] + (f[0] - b[0]) * alpha, b[1] + (f[1] - b[1]) * alpha, b[2] + (f[2] - b[2]) * alpha, 1.0]
+}
+
+/// Greedy word wrap by character count, for the one place the UI sets a
+/// paragraph (the renderer has no wrapping; `max_width` still guards it).
+fn wrap_text(text: &str, columns: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + word.chars().count() <= columns => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines
+}
+
+const CUT_TOOLBAR_H: f32 = 50.0;
+/// Minimum width for Timeline's right inspector.
+const CUT_COLUMNS_MIN_W: f32 = 1000.0;
+const CUT_TIMELINE_H: f32 = 198.0;
+/// Short windows drop the chapter and audio rows.
+const CUT_TIMELINE_COMPACT_H: f32 = 126.0;
+const CUT_FULL_MIN_H: f32 = 640.0;
+const CUT_SIDE_W: f32 = 300.0;
+/// The inspector's chapter list: row pitch, card height, the strip the
+/// scroll bar takes, and the wheel travel worth one row.
+const CHAPTER_ROW_PITCH: f32 = 52.0;
+const CHAPTER_CARD_H: f32 = 104.0;
+const CHAPTER_BAR_GUTTER: f32 = 9.0;
+const CHAPTER_WHEEL_PX: f32 = 26.0;
+/// The icon gutter left of the rows, and the pad right of them.
+const CUT_GUTTER: f32 = 56.0;
+const CUT_PAD: f32 = 16.0;
+/// How far from a clip's edge a press still takes hold of it: the drawn
+/// grip sits 3–7px inside the edge, so this covers it with room to spare.
+const CUT_GRIP: f32 = 12.0;
+// The Timeline Edit design's tokens, sRGB hex (its oklch values converted).
+const CUT_BG: u32 = 0x0e0f10;
+/// Stacked current-chapter tag and transport readout (35:24 / 73:126).
+const CUT_CHAPTER_TAG: u32 = 0xd00070;
+/// The selected Figma transport/toolbar uses a black ground.
+const CUT_BAR: u32 = 0x000000;
+/// The lit tab / toggle ground: the app's TOOL_BG.
+const CUT_TOOL_ON: u32 = 0x0b1926;
+/// The inspector's segmented controls: a hairlined housing on a near-black ground.
+const CUT_SEG_BG: u32 = 0x131313;
+const CUT_SEG_EDGE: u32 = 0x2d2d2d;
+const CUT_TL: u32 = 0x161515;
+/// The inspector's segment rows.
+const CUT_LANE: u32 = 0x151719;
+/// A kept piece of picture, and of sound (alternating, so neighbours part).
+const CUT_FILM: u32 = 0x25282b;
+const CUT_SOUND: u32 = 0x0c1d2f;
+const CUT_SOUND_ALT: u32 = 0x0f2438;
+/// The top of a sound clip's vertical gradient (#112a42 → `CUT_SOUND`).
+const CUT_SOUND_TOP: u32 = 0x112a42;
+const CUT_WAVE: u32 = 0x5db0f5;
+/// In is blue, out is red; the cut button a lighter red.
+const CUT_IN: u32 = 0x4aa3ee;
+const CUT_OUT: u32 = 0xff6a72;
+/// The playhead and the keyframes the selection snapped to.
+const CUT_HEAD: u32 = 0xf2f3f4;
+const CUT_INK: u32 = 0xededec;
+/// Chapters and the keyframe chip.
+const CUT_AMBER: u32 = 0xe9ac00;
+const CUT_AMBER_INK: u32 = 0x1a1408;
+/// Lossless / snapped.
+const CUT_GREEN: u32 = 0x35c15f;
+/// Warnings only: long GOPs, what snapping costs, the cut button.
+const CUT_CORAL: u32 = 0xf08566;
+const CUT_CORAL_INK: u32 = 0xf5b3a0;
+const CUT_CUE: u32 = 0xc1a9ee;
+/// A chapter flag already passed; the snap lamp.
+const CUT_FLAG_PAST: u32 = 0x393a3a;
+pub(crate) const ENCODE_BADGE_FILL: u32 = 0xe4d3ff;
+const CUT_LAMP: u32 = 0x20c45f;
+/// Mode and session header (Figma 77:778).
+const TAB_W: f32 = 113.;
+const TAB_H: f32 = 30.;
+const TAB_GAP: f32 = 4.;
+
+
+const DETECT_OFFSET_MIN: i8 = -2;
+const DETECT_OFFSET_MAX: i8 = 8;
+const DETECT_PREVIEW_PIXEL: u8 = 100;
+const DETECT_REVIEW_WIDE_W: f32 = 460.;
+
+#[derive(Clone, Copy)]
+enum Action { OpenPipeline, LaunchEditor(bool), ResetEdit, ApplyEdit, CancelEdit, DetectRun, DetectDiscard, DetectAccept, DetectOffset(i8), DetectWhere(bool), DetectRange(u8), DetectRetry(u8), LeaveDiscard, LeaveKeep, LeaveApply, Erase(bool), MaskView(u8), BrushPreset(u16), InvertMask, ClearMask, Fullscreen, CopySource, SaveChanges, ToggleSources, ToggleTheme, ToggleInspector, ToggleDetail, Tool(WorkspacePage), View(Mode), Autodetect, DetectionArea, UndoMask, RedoMask, Brush(bool), Save, Export, Param(bool), Cut(CutAction) }
+#[derive(Clone, Copy, PartialEq)]
+enum CutAction { TogglePosters, FrameChanges(bool), TimeDisplay(bool),
+    // Set in / out: no key or button reaches these while the feature is disabled.
+    #[allow(dead_code)] In, #[allow(dead_code)] Out,
+    /// `B` (true) / `E`: trim the clip under the playhead to start / end there.
+    Trim(bool),
+    /// The start (-1) / end (1) of the clip under the playhead.
+    ClipEdge(i32), NextClip, SelectAll,
+    Split, ToggleSplit, Join, Apply, DeletePicked, Undo, Export, SaveProject, EncodeAll, Encode(f64), Snap(Snap), Play, Zoom(bool), Step(i32), Keyframe(i32), Chapter(i32) }
+pub(crate) fn contains(r: RectPx, x: f32, y: f32) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+fn inset_rect(r: RectPx, pad: f32) -> RectPx {
+    let pad = pad.min((r.w - 1.0).max(0.0) / 2.0).min((r.h - 1.0).max(0.0) / 2.0);
+    RectPx { x: r.x + pad, y: r.y + pad, w: r.w - pad * 2.0, h: r.h - pad * 2.0 }
+}
+// Keep the explicit geometry/pipeline inputs at this boundary.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ui_label(items: &mut Vec<Item>, x: f32, y: f32, px: f32, color: [f32; 4], text: impl Into<String>, align: Align, width: f32) {
+    items.push(Item::Text(TextItem { interface: true, align, valign: VAlign::Middle, max_width: Some(width.max(0.0)),
+        ..TextItem::new(x, y, px, color, text) }));
+}
+const FOOTER_GAP: f32 = 5.;
+pub(crate) const FOOTER_BUTTON_W: f32 = 108.;
+
+pub(crate) fn draw_panel_button(items: &mut Vec<Item>, r: RectPx, label: &str, key_label: &str, icon: bool, hovered: bool, disabled: bool) {
+    let border = if disabled { 0x252525 } else if hovered { 0x555555 } else { 0x303030 };
+    let ink = hex_color(if disabled { 0x686868 } else if hovered { 0xffffff } else { 0xc8c8c8 });
+    let cy = r.y + r.h / 2.0;
+    items.push(Item::Rect(RectItem { radius: 7.0, border_w: 1.0, border_color: hex_color(border),
+        ..RectItem::new(r, hex_color(0x050506)) }));
+    if icon { draw_split_icon(items, r.x + 13.0, cy, ink, 0.6); }
+    let key_label = if r.w < 90. { "" } else { key_label };
+    let key_w = if key_label.is_empty() { 0.0 } else if key_label.chars().count() > 1 { 29.0 } else { 23.0 };
+    ui_label(items, r.x + if icon { 28.0 } else { 10.0 }, cy, 12.0, ink, label, Align::Left,
+        r.w - if icon { 37.0 + key_w } else { 20.0 + key_w });
+    if key_label.is_empty() { return; }
+    let key = RectPx { x: r.x + r.w - key_w - 6.0, y: cy - 9.0, w: key_w, h: 18.0 };
+    items.push(Item::Rect(RectItem { radius: 5.0, ..RectItem::new(key, hex_color(if disabled { 0x151515 } else { 0x1b1b1b })) }));
+    ui_label(items, key.x + key.w / 2.0, cy, 10.0, ink, key_label, Align::Center, key.w);
+}
+
+pub(crate) const SECTION_HEAD_H: f32 = 32.;
+
+pub(crate) fn draw_sidebar_panel(items: &mut Vec<Item>, bounds: RectPx) {
+    items.push(Item::Rect(RectItem { radius: 10., ..RectItem::new(bounds, hex_color(0x0f0f0f)) }));
+}
+
+pub(crate) fn sidebar_section_body(section: RectPx) -> RectPx {
+    RectPx { y: section.y + SECTION_HEAD_H, h: (section.h - SECTION_HEAD_H).max(0.), ..section }
+}
+
+pub(crate) fn sidebar_heading(items: &mut Vec<Item>, x: f32, cy: f32, width: f32, title: &str, count: Option<usize>) {
+    sidebar_heading_reserving(items, x, cy, width, title, count, 0.);
+}
+
+/// A section heading whose title stops `reserve` short of the count pill,
+/// for a control that sits between them.
+pub(crate) fn sidebar_heading_reserving(items: &mut Vec<Item>, x: f32, cy: f32, width: f32, title: &str, count: Option<usize>, reserve: f32) {
+    let mut title_width = width - reserve;
+    if let Some(count) = count {
+        let count = count.to_string();
+        let w = sidebar_count_w(count.len());
+        let pill = RectPx { x: x + width - w, y: cy - 8., w, h: 16. };
+        items.push(Item::Rect(RectItem { radius: 8., ..RectItem::new(pill, hex_color(0x222222)) }));
+        inspector_label(items, pill.x + w / 2., cy, 12., hex_color(0xd1d1d1), count, Align::Center, w);
+        title_width -= w + 6.;
+    }
+    items.push(Item::Text(TextItem { header: true, valign: VAlign::Middle, max_width: Some(title_width.max(0.)),
+        ..TextItem::new(x, cy, 13., hex_color(SOURCE_INK), title) }));
+}
+
+fn sidebar_count_w(digits: usize) -> f32 { 29_f32.max(14. + digits as f32 * 8.) }
+
+/// What a heading gives up for its Clear button: the button and its gap.
+pub(crate) const SIDEBAR_CLEAR_RESERVE: f32 = 44.;
+
+/// The Clear button of a list heading, left of the count pill: one
+/// rectangle for drawing and hit testing. Same arguments as the heading.
+pub(crate) fn sidebar_clear(x: f32, cy: f32, width: f32, count: usize) -> RectPx {
+    let w = SIDEBAR_CLEAR_RESERVE - 6.;
+    RectPx { x: x + width - sidebar_count_w(count.to_string().len()) - 6. - w, y: cy - 8., w, h: 16. }
+}
+
+pub(crate) fn draw_sidebar_clear(items: &mut Vec<Item>, r: RectPx, label: &str, hovered: bool, enabled: bool) {
+    let live = hovered && enabled;
+    inspector_label(items, r.x + r.w / 2., r.y + r.h / 2., 11., hex_color(if !enabled { 0x5a5a5a } else if live { 0xe6e6e6 } else { 0x9a9a9a }),
+        label, Align::Center, r.w);
+}
+
+/// Layout input shared by the Process and Export pages.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PageViewport {
+    pub size: (f32, f32),
+    /// Canvas inset, including the compact strip exposed during the slide.
+    pub sidebar_width: f32,
+    pub panel_width: f32,
+    pub panel_x: f32,
+}
+
+impl PageViewport {
+    #[cfg(test)]
+    pub fn new(size: (f32, f32), sidebar_visible: bool) -> Self {
+        Self::sliding(size, SOURCES_DEFAULT_W, if sidebar_visible { 1. } else { 0. })
+    }
+
+    fn sliding(size: (f32, f32), width: f32, slide: f32) -> Self {
+        let panel_width = width.min((size.0 * 0.45).clamp(SOURCES_DEFAULT_W, 480.));
+        let sidebar_width = sliding_rail_width(panel_width, slide);
+        Self {
+            size, panel_width, sidebar_width,
+            panel_x: if slide > 0. { sidebar_width - panel_width } else { -panel_width },
+        }
+    }
+
+    pub fn panel_visible(self) -> bool { self.panel_x + self.panel_width > 0. }
+
+    fn compact_button(self) -> RectPx {
+        RectPx { x: 7., y: HEADER_H + 7., w: 30., h: 30. }
+    }
+}
+
+pub(crate) fn slide_ease(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+/// The rail's white keycap: a 24px disc with the slot number in black.
+pub(crate) fn draw_keycap(items: &mut Vec<Item>, cap: RectPx, n: usize, fill: [f32; 4]) {
+    items.push(Item::Rect(RectItem { radius: cap.h / 2.0, ..RectItem::new(cap, fill) }));
+    items.push(Item::Text(TextItem { header: true, align: Align::Center, valign: VAlign::Middle, max_width: Some(cap.w - 2.0),
+        ..TextItem::new(cap.x + cap.w / 2.0, cap.y + cap.h / 2.0, 15.0, [0.0, 0.0, 0.0, fill[3]], n.to_string()) }));
+}
+/// The inspector's dashed hairline: rects, there is no line primitive.
+pub(crate) fn draw_dashed_hairline(items: &mut Vec<Item>, x0: f32, x1: f32, y: f32) {
+    let mut x = x0;
+    while x < x1 {
+        items.push(Item::Rect(RectItem::new(RectPx { x, y, w: 3.0_f32.min(x1 - x), h: 1.0 }, hex_color(INSPECTOR_DASH))));
+        x += 6.0;
+    }
+}
+/// A sidebar pane that can reverse direction while its grip is sliding.
+pub(crate) struct SidebarFold {
+    open: bool,
+    started: Option<Instant>,
+}
+
+impl Default for SidebarFold {
+    fn default() -> Self { Self { open: true, started: None } }
+}
+
+impl SidebarFold {
+    pub(crate) fn fraction(&self) -> f32 {
+        let progress = self.started.map_or(1., |at| (at.elapsed().as_secs_f32() / DETAIL_SLIDE_S).min(1.));
+        if self.open { progress } else { 1. - progress }
+    }
+
+    pub(crate) fn toggle(&mut self) {
+        let fraction = self.fraction();
+        self.open = !self.open;
+        let done = if self.open { fraction } else { 1. - fraction };
+        self.started = Some(Instant::now() - std::time::Duration::from_secs_f32(done * DETAIL_SLIDE_S));
+    }
+
+    pub(crate) fn animating(&self) -> bool {
+        self.started.is_some_and(|at| at.elapsed().as_secs_f32() < DETAIL_SLIDE_S)
+    }
+}
+
+pub(crate) fn hex_color(rgb: u32) -> [f32; 4] {
+    [((rgb >> 16) & 255) as f32 / 255.0, ((rgb >> 8) & 255) as f32 / 255.0, (rgb & 255) as f32 / 255.0, 1.0]
+}
+fn intersect(a: RectPx, b: RectPx) -> RectPx {
+    let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
+    let (x1, y1) = ((a.x + a.w).min(b.x + b.w), (a.y + a.h).min(b.y + b.h));
+    RectPx { x: x0, y: y0, w: (x1 - x0).max(0.0), h: (y1 - y0).max(0.0) }
+}
+/// Shared workspace header, including its one-point bottom border.
+const CUT_HEADER_H: f32 = 40.0;
+pub(crate) const HEADER_H: f32 = CUT_HEADER_H;
+/// Sources sidebar (278:584): 157px cards on a 12px gap, a 100px preview.
+const SOURCE_H: f32 = 169.0;
+/// A portrait preview's height stops at this fraction of the card's width
+/// (a 4:3 landscape card's height).
+const PORTRAIT_THUMB_MAX: f32 = 0.75;
+/// Below this panel width the source cards put their label on the preview.
+const SOURCE_OVERLAY_W: f32 = 260.0;
+/// Below this the cards drop the label: preview and keycap only, the
+/// heading drops its title, and the inspector and Duplicate go.
+const SOURCE_COMPACT_W: f32 = 180.0;
+/// The Sources rail's width until the user drags its edge: the narrowest that
+/// still keeps the cards' name strip, the heading and the inspector.
+const SOURCES_DEFAULT_W: f32 = SOURCE_COMPACT_W;
+/// Below this the focused preview washes out under a big slot number.
+const SOURCE_KEYCAP_W: f32 = 140.0;
+/// The narrowest the rail's panel can be dragged.
+const RAIL_MIN_W: f32 = 110.0;
+
+/// The app's rows the design leaves out: the footer line above the
+/// inspector and the Duplicate / Add files buttons under it.
+pub(crate) const RAIL_FOOTER_H: f32 = 36.0;
+/// The sidebar's slide, seconds (the design's "panels slide outward over 200 ms").
+const RAIL_SLIDE_S: f32 = 0.2;
+const FULLSCREEN_RAIL_EDGE: f32 = 4.;
+const FULLSCREEN_RAIL_GRACE: f32 = 32.;
+/// The rail's heading strip under the header: "Sources N" and the sidebar
+/// toggle, which lives in the rail rather than the header.
+const SOURCE_LIST_TOP_PAD: f32 = 9.;
+pub(crate) const RAIL_HEAD_H: f32 = 36.0;
+/// Collapsed, the rail is this strip: the toggle over one keycap per clip.
+const RAIL_MINI_W: f32 = 44.0;
+const RAIL_MINI_PITCH: f32 = 40.0;
+pub(crate) const RAIL_ACTIONS_H: f32 = 40.0;
+/// The focused inspector (278:609) is 216px; the grip strip along its top
+/// edge folds it away over `DETAIL_SLIDE_S` — quicker than the rail, it
+/// moves less.
+pub(crate) const RAIL_INSPECTOR_H: f32 = 216.0;
+pub(crate) const RAIL_GRIP_H: f32 = 14.0;
+pub(crate) const DETAIL_SLIDE_S: f32 = 0.15;
+/// The grip as measured off the Figma: an 8px #151515 strip under a 1px
+/// #060606 line, three 5×4 #2a2a2a discs outlined in near-black on a 6px
+/// pitch.
+const RAIL_GRIP_STRIP_H: f32 = 8.0;
+const RAIL_GRIP_BG: u32 = 0x151515;
+const RAIL_GRIP_LINE: u32 = 0x060606;
+const RAIL_GRIP_DOT: (f32, f32) = (5.0, 4.0);
+const RAIL_GRIP_PITCH: f32 = 6.0;
+const RAIL_GRIP_DOT_FILL: u32 = 0x2a2a2a;
+/// The focused card's ring, the idle card's grey edge (as the design's
+/// card renders, #444444), and the keycap plate (white @ 0.5 in Figma;
+/// linear blending wants less).
+pub(crate) const SOURCE_RING: u32 = 0xff9d00;
+/// Side by side's ring on the focused picture, drawn inside its edge.
+const FOCUS_RING_W: f32 = 2.0;
+/// Cut mode's snap control: the switch alone.
+const CUT_SNAP_W: f32 = 32.0;
+/// The same with its "Snap to Keyframes" label, when the toolbar has room.
+const CUT_SNAP_LABEL_W: f32 = 154.0;
+const CUT_SWITCH_W: f32 = 32.0;
+const CUT_SWITCH_H: f32 = 16.0;
+pub(crate) const SOURCE_EDGE: u32 = 0x444444;
+pub(crate) const SOURCE_EDGE_HOVER: u32 = 0x5c5c5c;
+const SOURCE_KEYCAP: [f32; 4] = [1.0, 1.0, 1.0, 0.3];
+/// Focused inspector (278:609): its ground, the dashed hairlines, the path.
+pub(crate) const INSPECTOR_BG: u32 = 0x0f0f0f;
+const INSPECTOR_DASH: u32 = 0x252525;
+pub(crate) const INSPECTOR_PATH: u32 = 0x3694eb;
+/// Sources card variables: surface, border, ink, secondary, subtle.
+// Surface and border are Figma variables with no user left in code; kept as
+// the token record.
+#[allow(dead_code)]
+pub(crate) const SOURCE_SURFACE: u32 = 0x11151b;
+#[allow(dead_code)]
+pub(crate) const SOURCE_BORDER: u32 = 0x323b47;
+pub(crate) const SOURCE_INK: u32 = 0xf0f3f7;
+pub(crate) const SOURCE_SECONDARY: u32 = 0xb3bdc9;
+pub(crate) const SOURCE_SUBTLE: u32 = 0x8d9aab;
+pub(crate) const WORKSPACE_PANEL: [f32; 4] = [0.0196, 0.0196, 0.0235, 1.0];
+pub(crate) const WORKSPACE_TEXT: [f32; 4] = [209.0 / 255.0, 209.0 / 255.0, 209.0 / 255.0, 1.0];
+pub(crate) const WORKSPACE_DIM: [f32; 4] = [0.57, 0.57, 0.57, 1.0];
+pub(crate) const WORKSPACE_MUTED: [f32; 4] = [0.43, 0.43, 0.43, 1.0];
+pub(crate) const WORKSPACE_RULE: [f32; 4] = [0.09, 0.09, 0.09, 1.0];
+const CONTROL_BG: [f32; 4] = [26.0 / 255.0, 26.0 / 255.0, 26.0 / 255.0, 1.0];
+
+
+// ---- 2a "Instrument HUD, remixed" palette ----
+/// Signal accent — the one hot colour in the design, and where the whole
+/// palette comes from: 2a's lime read as a different product next to the
+/// logo. This is the mark's upper bar (`assets/logo.png`, #006dcf) lifted
+/// to #1580de, the one deliberate departure from the file: the bar itself
+/// clears only ~4:1 against the HUD's black, which is under the bar for
+/// 10–11px mono. Side by side with the mark it still reads as the same
+/// blue; illegible status text would not.
+/// The crop marquee's ratio presets, `A` to step through: (the keycap's
+/// label, w/h). Image pixels are taken as square, like everywhere else.
+/// The same list, in the same order, is the canvas's row of ratio buttons
+/// (`aspect_buttons`): landscape to portrait through square, scope last.
+const ASPECTS: [(&str, Option<f32>); 9] = [
+    ("ratio custom", None),
+    ("ratio 16:9", Some(16.0 / 9.0)),
+    ("ratio 3:2", Some(3.0 / 2.0)),
+    ("ratio 4:3", Some(4.0 / 3.0)),
+    ("ratio 1:1", Some(1.0)),
+    ("ratio 3:4", Some(3.0 / 4.0)),
+    ("ratio 2:3", Some(2.0 / 3.0)),
+    ("ratio 9:16", Some(9.0 / 16.0)),
+    ("ratio 2.39:1", Some(2.39)),
+];
+/// The canvas ratio buttons: slimmer than a bar button so the row sits in
+/// the fitted picture's 24px margin.
+const ASPECT_BUTTON_H: f32 = 22.0;
+const ASPECT_GAP: f32 = 4.0;
+/// A preset's button label: its ratio, or "Custom" for the unlocked one.
+fn aspect_label(name: &'static str) -> &'static str {
+    match name.trim_start_matches("ratio ") { "custom" => "Custom", ratio => ratio }
+}
+
+pub(crate) const ACCENT: [f32; 4] = [0.082, 0.502, 0.871, 1.0];
+/// A rubber band smaller than this on both axes is still a click.
+const BAND_MIN: f32 = 4.0;
+/// Logical pixels on each side of the playhead that start scrubbing in vacant lanes.
+const PLAYHEAD_GRAB: f32 = 8.0;
+/// Frame background / ink on the accent (#050506). Opaque: the window
+/// no longer lets the desktop through.
+const FRAME_BG: [f32; 4] = [0.0196, 0.0196, 0.0235, 1.0];
+pub(crate) const FRAME_INK: [f32; 4] = [0.0196, 0.0196, 0.0235, 1.0];
+const ERR: [f32; 4] = [1.0, 0.35, 0.3, 1.0];
+pub(crate) const TRACK: [f32; 4] = [1.0, 1.0, 1.0, 0.14];
+
+// Launch window — the design system's `Splash` surface.
+const LAUNCH_BG: [f32; 4] = [0.027, 0.027, 0.035, 1.0];
+/// Smallest window that still gets the plate. Under it the vanishing
+/// point leaves the frame and the horizon stops reading, so the launch
+/// window falls back to the mark centred on the flat ground.
+const SPLASH_MIN_W: f32 = 900.0;
+const SPLASH_MIN_H: f32 = 520.0;
+/// Where the plate's horizon is driven to, down the window.
+const HORIZON_Y: f32 = 0.578;
+/// Clear space each side of the mark at the plate's size.
+const LOCKUP_CLEAR: f32 = 80.0;
+/// The lockup's width, as a fraction of the frame (the card's 61%).
+const LOCKUP_W: f32 = 0.61;
+/// The mark stands ON the line: its baseline sits this fraction of its
+/// own height above it — the card's 5px under a 130px lockup.
+const LOCKUP_LIFT: f32 = 0.04;
+/// Three stacked shadows, (dy, blur, alpha) in the card lockup's px: a
+/// tight contact shadow, a wider fall, and an ambient halo that
+/// separates the metal from the lit horizon. Tighter than the card's
+/// (6/9, 14/20, 0/16): at the card's drops the tagline's shadow parts
+/// from the tagline and reads as a second, blurred line of type. Alphas
+/// run above the card's for the linear-blending reason the scrims do.
+const SHADOW_PASSES: [(f32, f32, f32); 3] = [(2.0, 4.0, 0.80), (5.0, 10.0, 0.55), (0.0, 9.0, 0.65)];
+/// The floor projection: pinhole distance as a multiple of the mark's
+/// width, the floor's tilt from the screen plane, and how much light
+/// the floor gives back.
+const FLOOR_PERSP: f32 = 1.36;
+const FLOOR_TILT: f32 = std::f32::consts::FRAC_PI_3; // 60° — shallower than the card's 72°, so it runs further toward the viewer
+const FLOOR_ALPHA: f32 = 0.15;
+/// How far below the horizon the reflection starts, as a fraction of the
+/// mark's height — a gap of floor between the tagline and its mirror,
+/// so the two never read as one doubled line.
+const FLOOR_DROP: f32 = 0.10;
+/// The brand's `void` (#06070a): the ground every Splash layer darkens to.
+const VOID: [f32; 4] = [0.024, 0.027, 0.039, 1.0];
+/// Ground under the traffic lights and under the message.
+const SPLASH_SCRIM: [f32; 4] = [0.024, 0.027, 0.039, 0.80];
+/// The brand's `scanline` token is white at 0.07, composited in sRGB;
+/// blended in linear space that would glow, so it runs far lower here.
+const SCANLINE: [f32; 4] = [1.0, 1.0, 1.0, 0.012];
+/// How far the foot's last line sits off the bottom edge, as a fraction
+/// of the frame (the card's 41px of 400).
+const FOOT_BOTTOM: f32 = 0.10;
+/// The foot's height (rule, instruction, formats and the two steps
+/// between them) — what centres the lockup in the bare fallback.
+const FOOT_H: f32 = 51.0;
+/// The instruction (#c3ccd6), the design system's `ink-muted` for the
+/// labels, and the hairline above them (#616b7b at half).
+const INSTRUCTION: [f32; 4] = [0.765, 0.800, 0.839, 1.0];
+const INK_MUTED: [f32; 4] = [0.604, 0.651, 0.706, 1.0];
+const RULE: [f32; 4] = [0.380, 0.420, 0.482, 0.5];
+/// The logo's own blue and red (the brand's `blue` #00adfa and `red`
+/// #fc0a1c), for the ticks either side of the formats.
+const BRAND_BLUE: [f32; 4] = [0.0, 0.678, 0.980, 1.0];
+const BRAND_RED: [f32; 4] = [0.988, 0.039, 0.110, 1.0];
+/// The status lamp (`green` #16d97e) and its glow.
+const LAMP: [f32; 4] = [0.086, 0.851, 0.494, 1.0];
+const LAMP_GLOW: [f32; 4] = [0.086, 0.851, 0.494, 0.07];
+/// What the launch window says it opens.
+const FORMATS: &str = "MP4 · MOV · MKV · Y4M";
+/// The recent row (the Splash design's recent files): 16:9 tiles on the
+/// 4px grid, spaced well apart, `radius-8`.
+const TILE_W: f32 = 132.0;
+const TILE_H: f32 = 74.0;
+const TILE_GAP: f32 = 64.0;
+const TILE_R: f32 = 8.0;
+/// A group's stack: each card behind the front one sits `STACK_STEP` px
+/// higher and `STACK_INSET` px narrower a side. The row reserves the
+/// full rise above every tile, so the header never moves as groups
+/// come and go.
+/// The hovered tile's lift: how much it grows, and how long the ease takes.
+const TILE_LIFT: f32 = 0.08;
+const TILE_LIFT_S: f32 = 0.15;
+const STACK_STEP: f32 = 5.0;
+const STACK_INSET: f32 = 6.0;
+const STACK_RISE: f32 = STACK_STEP * (recent::STACK as f32 - 1.0);
+/// Header line, the step between the row's lines, the metadata line.
+const RECENT_HEAD: f32 = 14.0;
+const RECENT_STEP: f32 = 8.0;
+const RECENT_META: f32 = 16.0;
+/// Floor kept clear above the row (under the horizon) and below it
+/// (over the foot).
+const RECENT_CLEAR: f32 = 16.0;
+/// The tile's recessed ground (the brand's `well`, #04050a).
+const WELL: [f32; 4] = [0.016, 0.020, 0.039, 1.0];
+/// The bevel: white hairlines. The design's sRGB alphas (0.16 all round,
+/// 0.34 on top) are run lower here because blending is linear-space.
+const BEVEL: [f32; 4] = [1.0, 1.0, 1.0, 0.09];
+const BEVEL_LIT: [f32; 4] = [1.0, 1.0, 1.0, 0.20];
+/// The corner chips: `void` at 0.85 under `ink` (#e8edf2).
+const CHIP_BG: [f32; 4] = [0.016, 0.020, 0.039, 0.85];
+const CHIP_INK: [f32; 4] = [0.910, 0.929, 0.949, 1.0];
+/// The brand's `ink-faint` (#7a8694): the key hint beside the header.
+/// Version, git hash (`+dirty` with uncommitted edits) and build time, stamped by
+/// build.rs. The launch window prints it so a screenshot says which build it is.
+const BUILD: &str = env!("ABNER_BUILD");
+
+fn build_label(w: f32, h: f32) -> Item {
+    Item::Text(TextItem {
+        align: Align::Right,
+        valign: VAlign::Middle,
+        tracking: 0.4,
+        ..TextItem::new(w - 16.0, h - 14.0, 9.5, INK_FAINT, format!("build {BUILD}"))
+    })
+}
+
+const INK_FAINT: [f32; 4] = [0.478, 0.525, 0.580, 1.0];
+
+/// The same stamp at the right end of the workspace status line. Its own
+/// placement is measured by the renderer (one right-aligned run);
+/// `status_build_width` is the `MONO_ADV` estimate of the room it takes,
+/// plus its gap, so the hint beside it steps left.
+pub(crate) fn status_build_label(items: &mut Vec<Item>, vp: (f32, f32), cy: f32) {
+    items.push(Item::Text(TextItem { interface: true, align: Align::Right, valign: VAlign::Middle, tracking: 0.4,
+        ..TextItem::new(vp.0 - 16.0, cy, 9.5, INK_FAINT, format!("build {BUILD}")) }));
+}
+pub(crate) fn status_build_width() -> f32 {
+    (6 + BUILD.chars().count()) as f32 * 9.5 * MONO_ADV + 16.0
+}
+
+// Crop marquee. The dimmer runs high for the reason the HUD's panels do
+// (see shader.wgsl): linear-space blending means a modest alpha barely
+// touches bright footage, and this one has to read as "not exported".
+const CROP_DIM: [f32; 4] = [0.0, 0.0, 0.0, 0.95];
+/// Outside the search area while detection runs: dimmed, still readable
+/// (blending is linear, so this alpha leaves roughly a third of the picture).
+const SEARCH_DIM: [f32; 4] = [0.0, 0.0, 0.0, 0.88];
+const MASK_HISTORY: usize = 24;
+/// Autodetect's own colour: its range, its frames, its proposal.
+const DETECT_ORANGE: [f32; 4] = [1.0, 136.0 / 255.0, 0.0, 1.0];
+/// The amber of a pending decision (the unapplied-mask question).
+const WARNING: [f32; 4] = [240.0 / 255.0, 190.0 / 255.0, 110.0 / 255.0, 1.0];
+const CROP_LINE: [f32; 4] = [1.0, 1.0, 1.0, 0.95];
+const CROP_INK: [f32; 4] = [0.0, 0.0, 0.0, 0.75];
+const CROP_LINE_W: f32 = 1.5;
+const CROP_DASH: f32 = 7.0;
+const CROP_GAP: f32 = 5.0;
+const CROP_HANDLE: f32 = 9.0;
+/// How far below fit a pinch may go while the crop marquee is up.
+const CROP_ZOOM_OUT: f32 = 0.8;
+/// Half-size of a corner's grab square — a little wider than it is drawn.
+const CROP_GRAB: f32 = 11.0;
+/// The marquee's label chips (Figma: white @0.12, flat, 10px #d1d1d1). The
+/// alpha is the linear-space equivalent of the design's sRGB 0.12 — at 0.12
+/// here a white wash reads several times brighter than in the mock.
+const CROP_CHIP: [f32; 4] = [0.0, 0.0, 0.0, 0.8];
+/// The guide lines running out of each marquee side across the canvas.
+const CROP_GUIDE: [f32; 4] = [1.0, 1.0, 1.0, 0.22];
+const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(350);
+const CROP_CHIP_PAD: (f32, f32) = (10.0, 3.0);
+/// Screen size the marquee needs before the corner coordinates show, and
+/// before the size/ratio label in the middle does.
+const CROP_LABELS_MIN: (f32, f32) = (180.0, 72.0);
+const CROP_LABEL_MIN: (f32, f32) = (130.0, 24.0);
+
+
+/// Transport strip: 13px pad + 32px controls + 11px gap + the status line.
+const TRANSPORT_H: f32 = 60.0;
+/// Persistent footer for tool, selection, zoom, export results and shortcut hints.
+/// Every page's footer bar is the Timeline's height, so its buttons fit.
+const STATUS_H: f32 = CUT_STATUS_H;
+/// Timeline footer: 6px around its compact action buttons.
+pub(crate) const CUT_STATUS_H: f32 = 38.0;
+/// Extra grab margin above/below the 5px seek track.
+const SEEK_GRAB: f32 = 9.0;
+/// Advance width of the monospace UI font, in em — used only to step
+/// between right-aligned status segments and keycap chips, never to
+/// place a glyph (the renderer measures those exactly).
+pub(crate) const MONO_ADV: f32 = 0.60;
+
+/// Logical height of a standard macOS titlebar. The window has no visible
+/// bar (`set_titlebar_glass` makes it transparent and runs the content
+/// under it), but the traffic-light buttons still float in that strip, so
+/// launch content clears them. The loaded workspace uses HEADER_H instead.
+const TITLEBAR_H: f32 = 28.0;
+
+/// The ratio a crop is shown with: a locked preset by its own name, a free
+/// rect as its reduced ratio while that stays readable (640×360 → 16:9),
+/// otherwise as `n.nn:1`.
+fn ratio_label(w: u32, h: u32, preset: Option<&str>) -> String {
+    if let Some(name) = preset {
+        return name.trim_start_matches("ratio ").to_string();
+    }
+    let gcd = |mut a: u32, mut b: u32| { while b != 0 { (a, b) = (b, a % b); } a.max(1) };
+    let g = gcd(w, h);
+    let (rw, rh) = (w / g, h / g);
+    if rw <= 32 && rh <= 32 { format!("{rw}:{rh}") } else { format!("{:.2}:1", w as f32 / h.max(1) as f32) }
+}
+
+/// How long a `notify` line stays in the status bar.
+const NOTICE_S: f32 = 3.0;
+
+/// RGBA frame → RGB PNG bytes. A decoded video frame's alpha is always
+/// opaque, so the channel is dropped: a quarter smaller and no consumer
+/// gets to treat the picture as translucent.
+fn encode_png_rgb(rgba: &[u8], w: u32, h: u32) -> anyhow::Result<Vec<u8>> {
+    anyhow::ensure!(rgba.len() >= (w as usize) * (h as usize) * 4, "frame buffer is short");
+    let rgb: Vec<u8> = rgba.as_chunks::<4>().0.iter().take((w * h) as usize).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, w, h);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&rgb)?;
+    writer.finish()?;
+    Ok(out)
+}
+
+/// How long an `alert` toast stays up, seconds.
+const ALERT_S: f32 = 6.;
+
+/// A cut-mode status line that says an edit was refused, for the toast.
+fn is_refusal(status: &str) -> bool {
+    ["Nothing ", "No split", "Join needs", "Could not", "Cannot "].iter().any(|p| status.starts_with(p))
+}
+
+/// The shader's `turbo` (Google's Turbo colormap, polynomial fit), sRGB.
+#[allow(clippy::excessive_precision)] // the published coefficients, as in shader.wgsl
+fn turbo(x: f32) -> [f32; 3] {
+    let p = |c: [f32; 6]| (c[0] + x * (c[1] + x * (c[2] + x * (c[3] + x * (c[4] + x * c[5]))))).clamp(0., 1.);
+    [p([0.13572138, 4.61539260, -42.66032258, 132.13108234, -152.94239396, 59.28637943]),
+     p([0.09140261, 2.19418839, 4.84296658, -14.18503333, 4.27729857, 2.82956604]),
+     p([0.10667330, 12.64194608, -60.58204836, 110.36276771, -89.90310912, 27.34824973])]
+}
+
+/// The shader's `signed_map`: mid grey at 0, warm for A brighter, cool for B.
+fn signed_map(s: f32) -> [f32; 3] {
+    let end = if s > 0. { [1.0, 0.55, 0.1] } else { [0.15, 0.55, 1.0] };
+    std::array::from_fn(|i| 0.5 + (end[i] - 0.5) * s.abs().min(1.))
+}
+
+fn name_of(path: &std::path::Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+pub(crate) fn fmt_time(t: f64) -> String {
+    let t = t.max(0.0);
+    let m = (t / 60.0) as u64;
+    format!("{m:02}:{:06.3}", t - m as f64 * 60.0)
+}
+
+/// `HH:MM:SS:FF`, non-drop: the frame count over the rounded rate.
+fn fmt_tc(t: f64, fps: f64) -> String {
+    let base = fps.round().max(1.0) as u64;
+    let frames = (t.max(0.0) * fps).round() as u64;
+    let (s, f) = (frames / base, frames % base);
+    format!("{:02}:{:02}:{:02}:{f:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+fn fmt_hms(t: f64) -> String {
+    let s = t.max(0.0) as u64;
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// A length, as short as it reads: `0:20`, `37:38`, `1:02:10`.
+fn fmt_span(t: f64) -> String {
+    let s = t.max(0.0).round() as u64;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+fn fmt_size(b: u64) -> String {
+    const MIB: f64 = 1024.0 * 1024.0;
+    let b = b as f64;
+    if b >= 1024.0 * MIB {
+        format!("{:.2} GiB", b / (1024.0 * MIB))
+    } else {
+        format!("{:.1} MiB", b / MIB)
+    }
+}
+
+mod mask_page;
+use mask_page::{Leave, MaskState};
+mod crop_page;
+use crop_page::{CropGrab, CropState};
+mod detect;
+use detect::{Detection, DetectionReview, DetectState};
+mod launch;
+use launch::LaunchState;
+#[cfg(test)]
+use launch::{RecentClip, RecentRow, RecentTile};
+mod rail;
+pub(crate) use rail::draw_rail_grip;
+use rail::{sliding_rail_width, RailState};
+mod shell;
+pub(crate) use shell::footer_bar;
+use shell::{draw_cut_footer_button, draw_sidebar_toggle, footer_button, Control, HeaderStyle, Workspace};
+mod timeline;
+use timeline::{CutDrag, CutThumbs, SplitPreview, TimelineState};
+
+#[cfg(test)]
+mod tests;

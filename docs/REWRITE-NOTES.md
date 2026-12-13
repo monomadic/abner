@@ -1,6 +1,10 @@
 # If abner were written again: structural notes
 
-Written 2026-12-10 against commit `7b3e7b9`.
+Written 2026-12-10 against commit `7b3e7b9`. Revised 2026-12-12 after a review:
+the claims for jobs, actions, the hit list and scenarios were narrowed to what
+they deliver, sections 11 and 12 were added, and the order at the end was
+changed to put the one correctness fix ahead of restructuring.
+[REWRITE-TASKS.md](REWRITE-TASKS.md) breaks this into tasks.
 
 The question: same language, same dependencies (winit, wgpu, FilmCraft, figleaf,
 fastmkv, ab_glyph, the AppKit shim), same product. What would change in how the
@@ -141,7 +145,23 @@ needing their own geometry lookups.
 
 **Cost.** Drags need care: a drag in progress must keep its target when the
 layout under it changes (the timeline's edge drag already handles this with
-`cut_edge_grab`). The hit list has to carry enough for that.
+`timeline.edge_grab`). The hit list has to carry enough for that.
+
+There is a larger hazard, and the sentence above ("resolved against the previous
+frame's `hits`") walks into it. Today a press is tested against geometry
+computed at the press. A list from the last drawn frame is one frame old, and
+the layout can change in between without a redraw: a resize, a scroll, a key
+that toggles a panel, a worker's result. Drawing and input would agree with
+each other and both be late. So presses, releases and scrolls must resolve
+against hits built from the current state (the same build run again with the
+items discarded); only hover may use the last frame's. That costs a build per
+press and needs every builder to run outside the draw path. If one cannot, this
+change does not go ahead on that surface.
+
+Two details belong in the first version, not a later one. The hit's target is a
+type parameter, so the draw side never depends on the UI's `Action`. And the
+clip a hit records follows the renderer's model, which is one rectangular clip
+and one independent rounded clip, not a stack.
 
 ## 3. One action vocabulary
 
@@ -176,7 +196,14 @@ the platform.
 longer disagree. A new command is added in one place. The key bindings become
 data, which is most of the way to making all of them configurable.
 
-**Cost.** Low. This is mostly mechanical and can be done in the existing code.
+**Cost.** Uneven. This section describes one design but it is two commitments.
+Shared state for controls and menus (`state` and `perform`, with menu picks
+mapped onto actions) is mechanical and removes a real duplication. Routing
+every key through `Action` and giving every action a text form is a larger
+design choice: it reshapes `App::key` and adds a grammar to maintain. In the
+existing code only the first is clearly worth doing. The second waits for a
+feature that needs it (configurable bindings, a command palette); scenarios do
+not, since typed steps serve them better than strings.
 
 ## 4. Typed time
 
@@ -219,6 +246,14 @@ everything. Variable-frame-rate sources mean a "grid" is a pts table, not a
 rate, so `Grid` must be backed by the real timestamps. The half-period offsets
 exist because of real pts jitter; the typed version has to handle the same files.
 
+One part of this is not optional. TASKS.md item 24 is a known bug: the player
+names frames from the header's rate, so a file whose real rate differs drifts
+from its container, reports a short frame count and has frames a step never
+shows. Its fix is exactly `Grid` over real timestamps. That piece should be
+built for the bug, with `SourceTime` and `FrameIndex` introduced on the paths
+the bug touches and nowhere else. The rest of this section stays a rewrite-only
+idea until another bug asks for it.
+
 ## 5. One job type for background work
 
 **Today.** There are 18 `Receiver` fields across `App`, `Cut`, the recent row,
@@ -232,25 +267,45 @@ answer to cancellation, progress, and waking the event loop. `cut.rs` has a loca
 **Instead.**
 
 ```rust
-struct Job<T> { rx: Receiver<T>, cancel: Cancel, progress: Arc<Progress> }
+struct Job<T> { rx: Receiver<T>, cancel: Cancel }
 
 impl<T> Job<T> {
-    fn spawn(wake: &Waker, f: impl FnOnce(&Cancel, &Progress) -> T + Send) -> Job<T>;
+    fn spawn(wake: &Notify, f: impl FnOnce(&Cancel) -> T + Send) -> Job<T>;
     fn poll(&mut self) -> Poll<T>;      // Pending | Ready(T) | Gone
 }
 impl<T> Drop for Job<T> { /* raises cancel */ }
 ```
 
-Dropping a job cancels it, which is what "drops the model when the clip list
-changes" already wants. Every job wakes the loop the same way when it finishes.
-A streaming variant covers thumbnails and the preview worker.
+As built (`src/job.rs`, R1 to R8) there is no progress handle: no converted
+worker reports progress. Dropping a job raises its cancel flag, for a worker
+that reads it (see below: most do not). Every job calls the runner's waker once
+when it finishes (`App::set_wake`, R8), so the loop need not stay hot while one
+runs. The streaming variant, `Stream<T>`, carries the timeline's frame info and
+waveform; the recent and timeline thumbnails are one `Job` per file, and the
+preview worker and the other receivers R7 lists stay as they are.
 
-**What it buys.** One place to get the lost-wakeup and thread-leak rules right
-(the player has three such rules, each "a shipped bug"). "Attention owns the
-decoder" (thumbnail jobs wait while a seek is landing) becomes a priority on the
-job runner, not a check at each call site.
+**What it buys.** One way to hand back a result, to tell "still running" from
+"ended without a value", and to wake the loop when a worker ends.
 
-**Cost.** Low. It can be introduced one receiver at a time.
+**What it does not buy, unless more is done.** The first version of this section
+claimed two things the type does not deliver.
+
+- *Cancellation.* Dropping a job raises a flag. Work stops only if the worker
+  reads it, and only one does: the timeline's frame-info reader (R5) stops at
+  its next packet. The mask save, the crop export and the frame copy must finish
+  what they write, and the others were not written to check. So "dropping a job
+  cancels it" is true of the flag and false of the work. R53 surveyed which
+  workers could honour it and found that detached work can pile up when a clip
+  or window closes; the background reads are TASKS.md item 30, and long user
+  work moves to a process-level job service (items 26 to 29) that outlives
+  windows instead of being cancelled with them.
+- *Scheduling.* "Attention owns the decoder" does not become a job-runner
+  priority: there is no runner, only threads, and the thumbnail guard stays the
+  explicit check it is. A scheduler would be a separate design, justified by a
+  case the guard does not cover. None is known.
+
+**Cost.** Low. It can be introduced one receiver at a time, and it is worth
+that much. It is a local cleanup, not a fix for a class of bugs.
 
 ## 6. A processor session that cannot lose frames by omission
 
@@ -331,6 +386,11 @@ this is hindsight. The atlas text path has real work in it (physical-pixel
 rasterising, the never-reset-mid-frame rule) that a single text system must
 match.
 
+In the existing code, "one text system" needs evidence before it is a plan: an
+inventory of the text features each surface uses, whether figleaf has each, and
+the same representative screens drawn both ways and compared. The honest
+outcome may be two systems with a written rule for which text uses which.
+
 ## 8. A workspace of crates
 
 **Today.** One application crate with 30-odd modules, plus `crates/processor-api`
@@ -358,7 +418,14 @@ enforced: the UI cannot reach into the player's cache.
 and the per-tick texture uploads live; it needs a clear contract. More
 `Cargo.toml` files to keep the FilmCraft pin in step across.
 
-## 9. Scenarios and offscreen frames in place of capture flags
+In the existing code this is gated on measurement. The build-time benefit is
+assumed above, not measured: record clean and incremental build times first,
+and see how much of the root crate's time a split could parallelise. Check the
+dependency edges too; a module that reaches upward is not a boundary yet. If
+the numbers do not show a gain, the crates are extra structure in a project
+whose identity is quick experiments, and should not be made.
+
+## 9. Scenarios and offscreen frames beside the capture flags
 
 **Today.** There are 28 command-line flags. About fifteen exist so a UI state can
 be reached for a window capture without injecting keystrokes: `--crop`, `--mask`,
@@ -368,21 +435,41 @@ be reached for a window capture without injecting keystrokes: `--crop`, `--mask`
 `--processor-render`. Each new state needs a new flag. Visual checks are a manual
 `screencapture` of the live window.
 
-**Instead.** With one `Action` vocabulary (change 3), a scenario is data:
+**Instead.** With shared actions (change 3), a scenario is typed data:
 
 ```toml
 sources = ["a.mp4", "b.mp4"]
 size = [1280, 800]
-actions = ["tool:timeline", "seek:2.5", "cut:split", "toggle:inspector"]
+
+[[step]]
+tool = "timeline"
+[[step]]
+wait_for = "keyframes"
+[[step]]
+seek = 2.5
+[[step]]
+cut = "split"
 ```
+
+Steps are a serde enum, so the file's shape is checked like the config's and no
+action needs a string form. Waiting is on a named state (the keyframe scan has
+delivered, no seek is landing), never on a number of seconds: a fixed sleep
+passes on a fast machine and fails on a slow one.
 
 `abner --scenario s.toml` reaches the state in the live app. The same file, run
 against `abner-ui` with an offscreen wgpu target, writes a PNG. That gives
 golden-image tests for layout, and a way for an agent or CI to check a visual
 change without a window on screen.
 
-**What it buys.** The capture flags are replaced by one. Layout regressions
-(overlaps at narrow widths, a rail that squashes mid-slide) become test failures.
+**What it buys.** States that take a sequence of steps become reachable, which
+a flag cannot express. With the offscreen half, layout regressions (overlaps at
+narrow widths, a rail that squashes mid-slide) become test failures.
+
+In a rewrite the flags would never have been written. In the existing code they
+stay: the project's notes and history refer to them and a flag is the shorter
+way to a single state. So scenarios are a second way to express some of the
+same states, and are worth adding only if sequences are actually wanted. This
+is an optional tool, to be tried on one real case before it grows.
 
 **Cost.** Golden images are brittle across GPU drivers and font versions; the
 comparison needs a tolerance and the fonts must be the bundled ones. Video frames
@@ -408,6 +495,47 @@ in a golden test need a fixed decoder path.
   ("tried and rejected") belong in `HISTORY.md` or per-topic files in `docs/`,
   leaving the instructions short enough to be read every time.
 
+## 11. The other two large files
+
+The first version of these notes listed `processor_gui.rs` (7,721 lines) and
+`media_io.rs` (5,379) in the table and then planned only `app.rs`. That was an
+omission.
+
+**`media_io.rs`** holds several export paths in one file: packet copy of kept
+ranges, re-encode of kept ranges, the processed pipeline export, in-place
+metadata edits, and the MP4 and Matroska writers they share, with subtitles,
+chapters and safe-output helpers between them. In a rewrite each would be a
+module from the start: a source model, a planner that decides copy against
+encode, one module per container writer, one per path. In the existing code
+the same split can be made by moving groups of functions, once a survey has
+confirmed the groups and which ones are tangled. No export's behaviour or
+output order changes; the split is for reading.
+
+**`processor_gui.rs`** is a page, a preview worker with its own protocol, two
+session wrappers and a settings-schema reader in one file, with one `impl
+Panel` block of about 3,100 lines. It already has child modules, so the pattern
+exists. The worker and its protocol are the first candidate to stand alone: it
+is the part with threads in it and should be testable without a panel. What
+the panel and `App` read and write on each other is the same question change 1
+asks of the other pages, and has not been answered.
+
+## 12. Boundaries have to enforce something
+
+Moving `impl App` blocks into `src/app/timeline.rs` and friends improves
+navigation and nothing else: a child module can read every private field of its
+parent's struct, so the timeline can still write a mask field. Two things would
+make the split more than file organisation. Page state structs whose fields are
+private to their module enclose that state from everything else; that is
+enforceable now. A `Ctx` (change 1) would enclose the app from the pages; that
+is the larger design and may not be worth it. Until one of them is done, the
+split should be described as organisational, and after the first is done, as
+enclosing in one direction only.
+
+The same test applies to every structure proposed here: say what it prevents,
+and check that it does. A job that "cancels" work nobody stops, a hit list that
+agrees with a stale frame, and a crate boundary that modules reach across are
+all structure without enforcement.
+
 ---
 
 ## What this would not fix
@@ -425,20 +553,27 @@ in a golden test need a fixed decoder path.
 
 ## Order, if done to the existing code
 
-A rewrite is not on the table, but most of this can be reached in place. Ordered
-by payoff against risk:
+A rewrite is not on the table, but most of this can be reached in place. The
+first version of this list ordered everything by structural payoff. That put a
+known timing bug last and committed to the larger structures before any of them
+had shown a benefit. Revised:
 
-1. **Jobs (5).** Small, local, one receiver at a time. Removes a class of bugs.
-2. **Actions (3).** Mechanical. Unlocks scenarios and configurable keys.
-3. **Split `app.rs` by page (1), without the trait.** Move the Timeline, Crop and
-   Mask code and their fields into modules as plain structs owned by `App`. No
-   behaviour change. The trait comes after the seams are visible.
-4. **Scenarios (9), live-window half.** Replace the capture flags once actions
-   exist.
-5. **Hit list (2).** Page by page, starting with the newest surface.
-6. **Session trait (6).** With the next API version bump, not before.
-7. **Crates (8).** After the page split; `abner-player` first, since it is
-   nearly separable already.
-8. **Draw vocabulary (7).** Gradually, as surfaces are redrawn with figleaf.
-9. **Typed time (4).** Last and only if a timing bug justifies it. In a rewrite
-   it would be first; as a retrofit it touches everything.
+1. **Finish jobs (5) and state what they delivered.** Result delivery and
+   wakeups; survey cancellation before claiming it.
+2. **The frame grid from typed time (4), for TASKS.md item 24.** The one
+   correctness fix here. Scoped to the paths the bug touches.
+3. **Split the large files, without new abstractions.** `app.rs` by page (1),
+   stopping before the trait, with page state made private (12);
+   `media_io.rs` and `processor_gui.rs` by survey (11). Low risk, and can run
+   alongside anything else.
+4. **Shared action state (3).** Controls and menus only. Keys and text forms
+   wait for a feature that needs them.
+5. **Prototype scenarios (9) and the hit list (2).** One real scenario; one
+   piloted surface, with tests for worker readiness and stale geometry. Roll
+   out only if the pilot earns it.
+6. **Session wrappers (6).** Forwarding tests now. An API version bump only if
+   the tests expose a limitation worth the compatibility cost.
+7. **Crates (8) and one draw vocabulary (7).** Only when measurements or an
+   actual boundary problem justify the added structure.
+
+No step depends on finishing the list. Each is useful if the work stops there.

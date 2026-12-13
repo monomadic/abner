@@ -13,13 +13,13 @@ use crate::canvas::{ BarPosition, CanvasVideo, Canvas, ButtonBar, PreviewButton,
 use abner_processor_api::{VideoFrame, FramePixels, PixelFormat};
 use crate::{
     app::{
-        ACCENT, CUT_HEADER_BLUE, CUT_STATUS_H, HEADER_H,
+        CUT_STATUS_H, HEADER_H,
         INSPECTOR_PATH, Icon, Key, RAIL_GRIP_H,
         RAIL_INSPECTOR_H, SECTION_HEAD_H, SOURCE_INK, SOURCE_RING,
         SOURCE_SUBTLE, WORKSPACE_DIM,
-        WORKSPACE_TEXT, draw_panel_button,
+        draw_panel_button,
         draw_icon, draw_rail_grip, hex_color, mix,
-        ui_label, fmt_time, TRACK, FRAME_INK,
+        ui_label, fmt_time,
     },
     player::Rgba,
     probe::VideoInfo,
@@ -188,8 +188,8 @@ const LENGTHS: [(&str, &str, u32, u32); 4] = [
     ("5s", "5 seconds", 0, 5),
 ];
 /// Processor identity above the presets. Taller windows also show its description.
-const INFO_H: f32 = 90.0;
-const INFO_DESCRIPTION_H: f32 = 56.0;
+const INFO_H: f32 = 76.0;
+const INFO_DESCRIPTION_H: f32 = 75.0;
 /// The default processor icon's index among the renderer's bundled SVGs.
 const PROCESSOR_ICON: usize = 12;
 const RENDER_ROW: f32 = 44.0;
@@ -720,7 +720,7 @@ const PROGRESS_H: f32 = crate::render_log::HEADER_H + 8.0 + LOG_ROWS as f32 * cr
 enum Event {
     Frame(u64, Preview),
     Progress(u64, usize, usize),
-    Archived(u64, preview_disk::Writer),
+    Archived(u64, Box<preview_disk::Writer>),
     Done(u64, Result<(), String>),
 }
 fn stage_status(name: &str, progress: &Progress) -> String {
@@ -935,7 +935,7 @@ impl Worker {
                     && result.is_ok() && request.cancel.check().is_ok()
                     && preview_disk::warn(writer.finish()).is_some()
                 {
-                    let _ = tx.send(Event::Archived(generation, writer));
+                    let _ = tx.send(Event::Archived(generation, Box::new(writer)));
                 }
                 active_worker.lock().unwrap().clear();
                 if tx.send(Event::Done(generation, result)).is_err() {
@@ -1662,7 +1662,7 @@ impl Default for Panel {
             current: None,
             renders_scroll: 0.0,
             length: 0,
-            loop_preview: false,
+            loop_preview: true,
             expected: 1,
             autoplay: None,
             thumb_uploads: vec![],
@@ -2198,7 +2198,6 @@ impl Panel {
     fn queue_preview(&mut self, span: usize, what: &'static str) {
         if self.picker.is_some() { return; }
         self.log.shown = true;
-        if span > 1 { self.loop_preview = true; }
         self.pending_preview = Some((span, what));
         self.toggle_play = self.playback;
         self.show_rendered = true;
@@ -2812,19 +2811,6 @@ impl Panel {
     fn footer(vp: (f32, f32)) -> RectPx {
         RectPx { x: 0.0, y: Self::bottom(vp), w: vp.0, h: FOOTER_H }
     }
-    /// Export, Render, then Preview: the page's own action ends the bar.
-    fn action_buttons(&self, viewport: PageViewport) -> [RectPx; 3] {
-        let bar = self.tool_bar(viewport);
-        let c = bar.content();
-        let w = ((c.w - 2. * ButtonBar::GAP) / 3.).min(94.);
-        std::array::from_fn(|i| RectPx {
-            x: c.x + c.w - w - (2 - i) as f32 * (w + ButtonBar::GAP),
-            y: bar.r.y + bar.r.h - 35., w, h: 30.,
-        })
-    }
-    pub(crate) fn export_button(&self, viewport: PageViewport) -> RectPx {
-        self.action_buttons(viewport)[0]
-    }
     /// Top of the processor list below the source summary and chain heading.
     fn group_top(&self, vp: (f32, f32)) -> f32 {
         let _ = vp;
@@ -2848,8 +2834,13 @@ impl Panel {
             let preset = self.preset_panel(vp);
             preset.y + preset.h + 100.
         } else { HEADER_H };
+        let preferred = if self.added.iter().any(|v| *v) && self.visible_renders().next().is_none() {
+            SECTION_HEAD_H
+        } else {
+            (vp.1 * 0.25).max(110.)
+        };
         let height = ((bottom - top - RAIL_GRIP_H).max(0.) * self.detail_fold.fraction()).min(
-            (vp.1 * 0.25).max(110.) * self.detail_fold.fraction());
+            preferred * self.detail_fold.fraction());
         let pane = RectPx { x: side.x + RAIL_PAD_X, y: bottom - height,
             w: (side.w - 2. * RAIL_PAD_X).max(0.), h: height };
         let grip = RectPx { x: side.x, w: side.w, y: pane.y - RAIL_GRIP_H, h: RAIL_GRIP_H };
@@ -2983,8 +2974,8 @@ impl Panel {
         let width = Canvas::column_width(vp.0, x, self.right(vp));
         let mut layout = Canvas::layout(RectPx{x,y:HEADER_H,w:width,h:(Self::bottom(vp)-HEADER_H).max(0.)}, Some(BarPosition::Below),
             Some(TimelineAttachment{x,width,lanes_height:0.,
-                transport_height:86.+if self.log.shown {PROGRESS_H+12.} else {0.}}));
-        if width < 440. && !self.editor_bar && self.active_editor.is_none() {
+                transport_height:75.+if self.log.shown {PROGRESS_H+12.} else {0.}}));
+        if width < 316. && !self.editor_bar && self.active_editor.is_none() {
             let extra = 30_f32.min(layout.r.h);
             layout.r.h -= extra;
             let bar = layout.button_bar.as_mut().unwrap();
@@ -3047,20 +3038,21 @@ impl Panel {
         true
     }
     fn loop_button(&self, viewport: PageViewport) -> RectPx {
-        let t = self.canvas_layout(viewport).timeline.unwrap().transport;
-        RectPx { x: t.x + t.w - 50., y: t.y + 23., w: 46., h: 24. }
+        let bar = self.tool_bar(viewport);
+        let c = bar.content();
+        let width = c.w.min(154.);
+        RectPx { x: c.x + c.w - width, y: bar.r.y + bar.r.h - 32., w: width, h: 24. }
     }
     fn length_button(&self, viewport: PageViewport, i: usize) -> RectPx {
         let bar = self.tool_bar(viewport);
         let c = bar.content();
-        // Neighbours share a 1px edge, as the view selector's segments do.
-        let w = (c.w / LENGTHS.len() as f32).min(32.);
-        RectPx { x: c.x + i as f32 * (w - 1.), y: bar.r.y + 9., w, h: 22. }
+        let w = ((c.w + 3.) / LENGTHS.len() as f32).min(33.75);
+        RectPx { x: c.x + i as f32 * (w - 1.), y: bar.r.y + 8., w, h: 18. }
     }
-    /// The Preview action becomes Cancel while a
-    /// render runs, Redo after one failed.
     fn preview_label(&self) -> &'static str {
-        if self.busy { "Cancel" } else if self.render_error.is_some() { "Redo" } else { "Preview" }
+        if self.busy { return "Cancel"; }
+        if self.render_error.is_some() { return "Redo"; }
+        ["Preview Frame", "Preview 5 Frames", "Preview 1 Second", "Preview 5 Seconds"][self.length]
     }
     fn info_description(&self) -> Option<&str> {
         let descriptor = self.descriptors.get(self.selected)?;
@@ -3076,7 +3068,7 @@ impl Panel {
 
     fn preset_panel(&self, vp: (f32, f32)) -> RectPx {
         let info = self.info(vp);
-        RectPx { x: info.x + 16., y: info.y + info.h + 20., w: info.w - 32., h: 60. }
+        RectPx { x: info.x + 20., y: info.y + info.h + 20., w: info.w - 40., h: 37. }
     }
     /// The renders pane's rows, under its heading strip.
     fn renders_list(&self, viewport: PageViewport) -> RectPx {
@@ -3097,22 +3089,17 @@ impl Panel {
         RectPx { x: row.x + row.w - 28.0, y: row.y + (row.h - 22.0) / 2.0, w: 22.0, h: 22.0 }
     }
     pub(crate) fn timeline(&self, viewport: PageViewport) -> RectPx {
-        let transport = self.transport(viewport);
+        let controls = self.transport(viewport);
         let canvas = self.viewer(viewport);
-        let gap = if canvas.w < 350. { 4. } else { 16. };
-        let x = transport.x + transport.width + gap;
-        RectPx { x, y: transport.y + 3.,
-            w: (self.loop_button(viewport).x - gap - x).max(1.0), h: 28.0 }
+        let padding = controls.x - canvas.x;
+        let x = controls.x + controls.width + padding;
+        RectPx { x, y: controls.y, w: (canvas.x + canvas.w - padding - x).max(1.), h: 32. }
     }
     fn transport(&self, viewport: PageViewport) -> PreviewTransport {
-        let attachment = self.canvas_layout(viewport).timeline.unwrap().transport;
-        let gap = if attachment.w < 350. { 4. } else { 16. };
-        let width = (attachment.w - 3. * gap - 50. - 40.).min(PreviewTransport::WIDTH);
-        PreviewTransport { x: attachment.x + gap, y: attachment.y + 18., width }
-    }
-    fn settings_switch(&self, vp: (f32, f32)) -> RectPx {
-        let pane = self.side_rect(vp);
-        RectPx { x: pane.x + pane.w - 78.0, y: HEADER_H + 4.0, w: 61.0, h: 27.0 }
+        let r = self.canvas_layout(viewport).timeline.unwrap().transport;
+        let padding = if r.w < 350. { 4. } else { 20. };
+        let width = (r.w - 3. * padding - 40.).clamp(1., PreviewTransport::WIDTH);
+        PreviewTransport { x: r.x + padding, y: r.y + 20., width }
     }
     /// Preset controls use the same bounds for drawing and pointer input.
     fn preset_buttons(&self, vp: (f32, f32)) -> [RectPx; 5] {
@@ -3121,7 +3108,11 @@ impl Panel {
             return picker::preset_rects(settings.x, settings.y + 23.0, settings.w);
         }
         let panel = self.preset_panel(vp);
-        picker::preset_rects(panel.x + 10., panel.y + 25., panel.w - 20.)
+        let field = RectPx { x: panel.x, y: panel.y + 14., w: panel.w - 52., h: 23. };
+        let save = RectPx { x: field.x + field.w + 1., w: 25., ..field };
+        let delete = RectPx { x: save.x + 26., ..save };
+        let absent = RectPx { w: 0., ..field };
+        [field, absent, absent, save, delete]
     }
     fn begin_save_preset(&mut self) {
         if let Some((i, value)) = &self.editing {
@@ -3273,11 +3264,31 @@ impl Panel {
         if !self.added.iter().any(|v| *v) { return; }
         self.draw_info(items, vp);
         let preset = self.preset_panel(vp);
-        items.push(Item::Rect(RectItem { radius: 14., border_w: 2., border_color: hex_color(0x787878),
-            ..RectItem::new(preset, hex_color(0x000000)) }));
-        text(items, preset.x + 10., preset.y + 9., 8., "PRESETS", WORKSPACE_DIM, preset.w - 20.);
+        for (name, y, width) in [("PRESETS", preset.y, 44.), ("SETTINGS", preset.y + preset.h + 25., 50.)] {
+            items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(
+                RectPx { x: preset.x, y, w: width, h: 11. }, hex_color(0xffd400)) }));
+            items.push(Item::Text(TextItem { regular: true, tracking: 0.6,
+                ..TextItem::new(preset.x + 3., y, 8., hex_color(0), name) }));
+        }
         self.draw_preset_controls(items, self.preset_buttons(vp));
-        self.draw_fields(items, viewport, self.fields_clip(vp));
+        let clip = self.fields_clip(vp);
+        items.push(Item::Clip(Some(clip)));
+        for (i, r) in self.inspector_actions(vp).into_iter().enumerate() {
+            let enabled = self.modifies_video() || (i == 0 && self.busy);
+            let ink = hex_color(if enabled { 0xffffff } else { 0x777777 });
+            let label = if i == 1 { "Render Clip" } else { self.preview_label() };
+            items.push(Item::Rect(RectItem { radius: 7., border_w: 1., border_color: ink,
+                ..RectItem::new(r, hex_color(if enabled && self.hovered(r) { 0x1a1a1a } else { 0 })) }));
+            items.push(Item::Label(picker::label(label, r, 11., ink, picker::MONO_FONT)
+                .align(figleaf::paint::Align::Center, figleaf::paint::Align::Center)));
+        }
+        items.push(Item::Clip(None));
+        self.draw_fields(items, viewport, clip);
+    }
+    fn inspector_actions(&self, vp: (f32, f32)) -> [RectPx; 2] {
+        let panel = self.preset_panel(vp);
+        let top = self.fields_clip(vp).y + self.settings_height(vp) - self.scroll;
+        std::array::from_fn(|i| RectPx { x: panel.x, y: top + i as f32 * 46., w: panel.w, h: 32. })
     }
     fn slider_fraction(&self, row: RectPx, x: f32) -> f64 {
         let (start, width) = slider_span(row);
@@ -3293,8 +3304,8 @@ impl Panel {
             return;
         };
         let in_picker = self.picker.is_some();
-        let ink = hex_color(if in_picker { 0xd1d1d1 } else { 0xe6e6e6 });
-        let blue = hex_color(if in_picker { 0x0059ff } else { 0x007be5 });
+        let ink = hex_color(0xd1d1d1);
+        let blue = hex_color(0x0059ff);
         items.push(Item::Clip(Some(clip)));
         for (i, f) in self.fields.iter().enumerate() {
             let row = if self.picker.is_some() {
@@ -3322,7 +3333,7 @@ impl Panel {
                     items,
                     row.x,
                     row.y + if in_picker { 3.0 } else { 0.0 },
-                    if in_picker { 10.0 } else { 11.0 },
+                    10.0,
                     &f.title,
                     ink,
                     if in_picker && matches!(f.kind, Kind::Enum(_)) {
@@ -3367,7 +3378,7 @@ impl Panel {
                 let value_rect = slider_value(row);
                 let hovered = self.hovered(row);
                 let focused = editing.is_some();
-                field_title(items, row, &f.title, ink, in_picker);
+                field_title(items, row, &f.title, ink);
                 let mut value_box = ui_shape(
                     value_rect,
                     hex_color(if focused || hovered {
@@ -3377,13 +3388,13 @@ impl Panel {
                     }),
                 )
                 .radius(4.0);
-                if focused || !hovered {
+                if !in_picker || focused || !hovered {
                     value_box = value_box.stroke(
                         1.0,
                         if focused {
                             blue
                         } else {
-                            hex_color(if in_picker { 0x303234 } else { 0x4e4e4e })
+                            hex_color(if in_picker { 0x303234 } else { 0xffffff })
                         },
                         StrokeAlign::Inside,
                     );
@@ -3392,61 +3403,11 @@ impl Panel {
                 self.draw_field_value(items, value_rect, &shown, ink, 2.0, focused);
                 let amount =
                     ((value.as_f64().unwrap_or(min) - min) / (max - min)).clamp(0., 1.) as f32;
-                let track_height = if in_picker { 8.0 } else { 4.0 };
-                let track = RectPx {
-                    x: row.x,
-                    y: row.y + 28.0 - track_height / 2.0,
-                    w: row.w,
-                    h: track_height,
-                };
-                items.push(Item::Shape(
-                    ui_shape(track, hex_color(0x303234)).radius(2.0),
-                ));
+                let track = RectPx { x: row.x, y: row.y + 24., w: row.w, h: 8. };
+                items.push(Item::Shape(ui_shape(track, hex_color(0x303132)).radius(2.)));
                 let (start, width) = slider_span(row);
-                let cx = start + width * amount;
-                if in_picker {
-                    let thumb = RectPx { x: cx - 7., w: 14., ..track };
-                    items.push(Item::Shape(ui_shape(thumb, blue).radius(2.)));
-                    continue;
-                }
-                if hovered || focused || self.dragging == Some(i) {
-                    items.push(Item::Shape(
-                        ui_shape(
-                            RectPx {
-                                x: cx - SLIDER_HOVER_RADIUS,
-                                y: row.y + 28.0 - SLIDER_HOVER_RADIUS,
-                                w: 2.0 * SLIDER_HOVER_RADIUS,
-                                h: 2.0 * SLIDER_HOVER_RADIUS,
-                            },
-                            blue,
-                        )
-                        .radius(SLIDER_HOVER_RADIUS),
-                    ));
-                }
-                if amount > 0.0 {
-                    items.push(Item::Shape(
-                        ui_shape(
-                            RectPx {
-                                w: cx - track.x,
-                                ..track
-                            },
-                            blue,
-                        )
-                        .radius(2.0),
-                    ));
-                }
-                items.push(Item::Shape(
-                    ui_shape(
-                        RectPx {
-                            x: cx - 6.0,
-                            y: row.y + 22.0,
-                            w: 12.0,
-                            h: 12.0,
-                        },
-                        if in_picker { hex_color(0xf0f0f0) } else { ink },
-                    )
-                    .radius(6.0),
-                ));
+                let thumb = RectPx { x: start + width * amount - 7., w: 14., ..track };
+                items.push(Item::Shape(ui_shape(thumb, blue).radius(2.)));
             } else if let Kind::Spatial { key, crop } = &f.kind {
                 let wide = !*crop;
                 let r = if wide { mask_tile(row) } else { spatial_button(row) };
@@ -3553,7 +3514,7 @@ impl Panel {
                     }
                 }
             } else if matches!(f.kind, Kind::Bool) {
-                field_title(items, row, &f.title, ink, in_picker);
+                field_title(items, row, &f.title, ink);
                 let on = value.as_bool().unwrap_or(false);
                 draw_rail_switch(
                     items,
@@ -3582,7 +3543,7 @@ impl Panel {
                     .radius(4.0)
                     .stroke(
                         1.0,
-                        if focused { blue } else { hex_color(0x303234) },
+                        if focused { blue } else { hex_color(if in_picker { 0x303234 } else { 0xffffff }) },
                         StrokeAlign::Inside,
                     ),
                 ));
@@ -3663,7 +3624,6 @@ impl Panel {
                 },
                 value,
                 ink,
-                self.picker.is_some(),
             );
         }
     }
@@ -3694,16 +3654,20 @@ impl Panel {
         masks as f32*mask_pitch(w)+(self.spatial_count()-masks).div_ceil(2) as f32*104.
     }
     fn field_pitch(&self,i:usize)->f32 {
-        if matches!(self.fields[i].kind,Kind::Spatial{..}){104.}else{44.}
+        match self.fields[i].kind {
+            Kind::Spatial { .. } => 104.,
+            Kind::Number { .. } => 45.,
+            _ => 50.,
+        }
     }
     fn settings_height(&self,vp:(f32,f32))->f32 {
         let spatial=self.spatial_count();
-        self.spatial_height(self.right(vp)-32.)+(spatial..self.fields.len()).map(|i|self.field_pitch(i)).sum::<f32>()
+        self.spatial_height(self.right(vp)-40.)+(spatial..self.fields.len()).map(|i|self.field_pitch(i)).sum::<f32>()
     }
     fn row(&self, i: usize, vp: (f32, f32)) -> RectPx {
         if self.picker.is_some() { return self.picker_row(i, vp); }
         let spatial=self.spatial_count();let masks=self.mask_count();
-        let width=self.right(vp)-32.;
+        let width=self.right(vp)-40.;
         let paired=i>=masks&&i<spatial;
         let column=if paired {(i-masks)%2}else{0};
         let offset=if i<masks {i as f32*mask_pitch(width)}
@@ -3711,7 +3675,7 @@ impl Panel {
             else {self.spatial_height(width)+(spatial..i).map(|j|self.field_pitch(j)).sum::<f32>()};
         let w=if paired {(width-12.)/2.}else{width};
         RectPx {
-            x: self.side_rect(vp).x + 16.0 + column as f32*(w+12.),
+            x: self.side_rect(vp).x + 20.0 + column as f32*(w+12.),
             y: self.fields_clip(vp).y + offset - self.scroll,
             w,
             h: if i<masks {mask_pitch(width)-8.} else if paired {96.} else {36.},
@@ -3753,7 +3717,7 @@ impl Panel {
             }
             self.scroll = (self.scroll - dy).clamp(
                 0.0,
-                (self.settings_height(vp) - self.fields_clip(vp).h).max(0.0),
+                (self.settings_height(vp) + 78. - self.fields_clip(vp).h).max(0.0),
             );
             return true;
         }
@@ -3788,20 +3752,15 @@ impl Panel {
         }
         if hit(Self::footer(vp), x, y) { return true; }
         if !self.editor_bar && self.active_editor.is_none() {
-            let [_, render, preview] = self.action_buttons(viewport);
-            if hit(preview, x, y) { self.activate_preview(); return true; }
-            if hit(render, x, y) {
-                if self.modifies_video() { self.request_segment(); }
+            if hit(self.loop_button(viewport), x, y) {
+                self.loop_preview = !self.loop_preview;
+                if !self.loop_preview { self.autoplay = None; }
                 return true;
             }
             if let Some(i) = (0..LENGTHS.len()).find(|i| hit(self.length_button(viewport, *i), x, y)) {
                 self.length = i;
                 return true;
             }
-        }
-        if hit(self.loop_button(viewport), x, y) {
-            self.loop_preview = !self.loop_preview;
-            return true;
         }
         if hit(self.log_close(viewport), x, y) {
             self.log.shown = false;
@@ -3834,8 +3793,6 @@ impl Panel {
                         self.open_render(id);
                     }
                 }
-            } else if self.added.iter().any(|v| *v) && hit(self.settings_switch(vp), x, y) {
-                self.toggle_enabled(self.selected);
             } else { return self.added.iter().any(|v| *v) && self.settings_click(x, y, vp); }
             return true;
         }
@@ -3909,6 +3866,17 @@ impl Panel {
             return true;
         }
         if hit(self.fields_clip(vp), x, y) {
+            if self.picker.is_none() {
+                let [preview, render] = self.inspector_actions(vp);
+                if hit(preview, x, y) {
+                    self.activate_preview();
+                    return true;
+                }
+                if hit(render, x, y) {
+                    if self.modifies_video() { self.request_segment(); }
+                    return true;
+                }
+            }
             self.preset_name=None;
             for i in 0..self.fields.len() {
                 let row = self.row(i, vp);
@@ -4103,7 +4071,7 @@ impl Panel {
                         self.status = format!("Preparing temporal context · {done}/{total} frames");
                     }
                     Event::Archived(g, writer) if g == self.generation => {
-                        self.publish_render(writer);
+                        self.publish_render(*writer);
                     }
                     Event::Done(g, result) if g == self.generation => {
                         self.busy = false;
@@ -4373,7 +4341,7 @@ impl Panel {
                 crate::app::draw_sidebar_clear(items, r, "clear", over(r), !self.clearable_renders().is_empty());
             }
             items.push(Item::Clip(Some(list)));
-            if self.visible_renders().next().is_none() {
+            if list.h > 0. && self.visible_renders().next().is_none() {
                 items.push(Item::Text(TextItem { regular: true, wrap: Some(pane.w - 32.0),
                     ..TextItem::new(pane.x + 16.0, list.y + 20.0, 11.0, WORKSPACE_DIM,
                         "Nothing rendered for this source yet. Click a render to return to its frame, chain and settings.") }));
@@ -4463,29 +4431,28 @@ impl Panel {
         }
         let i = self.selected;
         let d = &self.descriptors[i];
-        let x = pane.x + 10.;
+        let x = pane.x + 20.;
         let tx = x + 32.;
-        let width = pane.x + pane.w - tx - 10.;
+        let width = pane.x + pane.w - tx - 20.;
         items.push(Item::Clip(Some(pane)));
-        let tag = RectPx { x, y: pane.y + 10., w: 107., h: 12. };
-        items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(tag, hex_color(0xffcf00)) }));
-        ui_label(items, x + 3., tag.y + 6., 9., hex_color(0x141414), "PROCESSOR SETTINGS", Align::Left, tag.w - 6.);
-        let switch = self.settings_switch(vp);
-        draw_processor_switch(items, switch, self.enabled[i], self.switch_position(i, Instant::now()));
-        items.push(Item::FrameIcon { x, y: pane.y + 28., index: PROCESSOR_ICON });
-        text(items, tx, pane.y + 33., 13., &d.name, hex_color(SOURCE_INK), width);
-        text(items, tx, pane.y + 52., 11., &category_label(&self.categories[i]), hex_color(0xff9d00), width);
+        items.push(Item::FrameIcon { x, y: pane.y + 20., index: PROCESSOR_ICON });
+        text(items, tx, pane.y + 24., 13., &d.name, hex_color(SOURCE_INK), width);
+        text(items, tx, pane.y + 42., 11., &category_label(&self.categories[i]), hex_color(0xff8d28), width);
         if pane.h > INFO_H {
             let description = self.info_description().map(str::to_owned)
+                .or_else(|| self.picker_description().map(|text| {
+                    // The catalog carries the full explanation. Its opening sentence
+                    // supplies a summary when the plugin declares no description.
+                    text.split_inclusive(". ").next().unwrap_or(text).trim().to_owned()
+                }))
                 .unwrap_or_else(|| input_label(self.capabilities[i]));
-            let area = RectPx { x: tx, y: pane.y + 75., w: width, h: 44. };
+            let area = RectPx { x: tx, y: pane.y + 70., w: width, h: pane.h - 101. };
             items.push(Item::Clip(Some(area)));
-            items.push(Item::Text(TextItem { regular: true, wrap: Some(width),
-                ..TextItem::new(tx, area.y, 11., WORKSPACE_DIM, description) }));
+            items.push(Item::Label(picker::label(description, area, 11., hex_color(0xa3a5a8), picker::MONO_FONT)
+                .size(11., 14.).wrap()));
             items.push(Item::Clip(Some(pane)));
         }
-        text(items, tx, pane.y + pane.h - 19., 10., &d.id, hex_color(INSPECTOR_PATH), width);
-        items.push(Item::Rect(RectItem::new(RectPx { y: pane.y + pane.h - 1., h: 1., ..pane }, hex_color(0x303030))));
+        text(items, tx, pane.y + pane.h - if pane.h > INFO_H { 31. } else { 18. }, 10.5, &d.id, hex_color(INSPECTOR_PATH), width);
         items.push(Item::Clip(None));
     }
     fn preview_area(&self, viewport: PageViewport, show_ui: bool) -> RectPx {
@@ -4529,6 +4496,7 @@ impl Panel {
         (dims[0] > 0 && base.w > 0.).then(|| dims[0] as f32 / (base.w * scale.max(0.1)))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_preview(&self, items: &mut Vec<Item>, area: RectPx, slot: usize, view: (f32, (f32, f32)),
         show_ui: bool, settings: &crate::config::Compare, mut draw: impl FnMut(&mut Vec<Item>, CanvasVideo)) {
         let mode = if self.comparing() { self.comparison } else { Mode::Overlay };
@@ -4584,6 +4552,7 @@ impl Panel {
 
     /// `view` is the app's shared zoom/center, which the viewer's canvas
     /// applies exactly as the timeline's does.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(&self, items: &mut Vec<Item>, viewport: PageViewport, slot: usize, view: (f32, (f32, f32)), show_ui: bool,
         settings: &crate::config::Compare, draw_video: impl FnMut(&mut Vec<Item>, CanvasVideo)) {
         let vp = viewport.size;
@@ -4634,24 +4603,18 @@ impl Panel {
                 (r, *label, self.length == i, self.hovered(r))
             }).collect();
             crate::canvas::segmented(items, &lengths, true);
-            use crate::canvas::BarAction;
-            let actions = [(BarAction::Export, "Export", false), (BarAction::Segment, "Segment", !self.modifies_video()),
-                (BarAction::Preview, self.preview_label(), !self.busy && !self.modifies_video())];
-            for (r, (action, label, disabled)) in self.action_buttons(viewport).into_iter().zip(actions) {
-                ButtonBar::action(items, r, action, label, self.hovered(r), disabled);
-            }
+            let toggle = self.loop_button(viewport);
+            let switch = RectPx { x: toggle.x + toggle.w - 38., y: toggle.y + 4., w: 32., h: 16. };
+            ui_label(items, toggle.x, toggle.y + 12., 12., hex_color(0xf4f3ed),
+                "Loop On Previews", Align::Left, switch.x - toggle.x - 4.);
+            draw_rail_switch(items, switch, if self.loop_preview { 1. } else { 0. });
         }
-        let looped = self.loop_button(viewport);
-        ButtonBar::button(items, looped, "Loop", self.loop_preview, self.hovered(looped), false);
         self.draw_progress(items, viewport, r);
         if !self.added.iter().any(|v| *v) { items.push(Item::Rect(RectItem::new(self.progress_panel(viewport), [0.0, 0.0, 0.0, 0.72]))); }
         self.draw_transport(items, viewport);
         let t = self.timeline(viewport);
-        let track = RectPx { y: t.y + 12.0, h: 4.0, ..t };
-        items.push(Item::Rect(RectItem { radius: 2.0, ..RectItem::new(track, TRACK) }));
-        let fraction = self.out_fraction(self.time);
-        items.push(Item::Rect(RectItem { radius: 2.0,
-            ..RectItem::new(RectPx { w: track.w * fraction, ..track }, ACCENT) }));
+        let track = RectPx { y: t.y + 10., h: 8., ..t };
+        items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(track, hex_color(0x303132)) }));
         let at = |pts: f64| t.x + t.w * self.out_fraction(pts);
         // Where the timeline joined two kept ranges: a notch through the track.
         for k in self.keeps.iter().skip(1) {
@@ -4691,18 +4654,22 @@ impl Panel {
                 [amber[0], amber[1], amber[2], pulse],
             )));
         }
-        let x = at(self.time);
-        items.push(Item::Rect(RectItem { radius: 6.0,
-            ..RectItem::new(RectPx { x: x - 6.0, y: track.y - 4.0, w: 12.0, h: 12.0 }, ACCENT) }));
+        let thumb = RectPx { w: track.w.min(14.), ..track };
+        let x = (at(self.time) - thumb.w / 2.).clamp(track.x, track.x + track.w - thumb.w);
+        items.push(Item::Rect(RectItem { radius: 2.,
+            ..RectItem::new(RectPx { x, ..thumb }, hex_color(0x0059ff)) }));
         let canvas = self.viewer(viewport);
-        let left = if canvas.w < 350. { canvas.x + 4. } else { t.x };
-        let readout_w = canvas.x + canvas.w - 8. - left;
-        ui_label(items, left, t.y + 37.0, 11.0, WORKSPACE_TEXT,
-            format!("{} / {}", fmt_time(crate::cut::output_time(&self.keeps, self.time)), fmt_time(self.out_duration())), Align::Left, readout_w * 0.65);
-        ui_label(items, left + readout_w, t.y + 37.0, 10.0, WORKSPACE_DIM,
-            format!("frame {}/{}", (crate::cut::output_time(&self.keeps, self.time) * self.rate).round() as i64,
+        let narrow = t.w < 225.;
+        let left = if narrow { canvas.x + 4. } else { t.x };
+        let cy = t.y + if narrow { 45. } else { 28. };
+        let readout_w = t.x + t.w - left;
+        let output = crate::cut::output_time(&self.keeps, self.time);
+        ui_label(items, left, cy, 11., hex_color(0xe6e6e6),
+            format!("{} / {}", fmt_time(output), fmt_time(self.out_duration())), Align::Left, readout_w * 0.62);
+        ui_label(items, t.x + t.w, cy, 10., hex_color(0xa0a0a0),
+            format!("FRAME {} / {}", (output * self.rate).round() as i64,
                 (self.out_duration() * self.rate).round() as i64),
-            Align::Right, readout_w * 0.35);
+            Align::Right, readout_w * 0.38);
         crate::app::footer_bar(items, vp);
         if self.right(vp) > 0.0 && self.picker.is_none() { self.draw_settings(items, viewport); }
         self.draw_floating_card(items, viewport);
@@ -4780,27 +4747,6 @@ impl Drop for Panel {
             worker.cancel();
         }
     }
-}
-/// Figma Process Switch (103:2651), drawn by figleaf from Figma's own values:
-/// a 61x27 frame, fill 0A0A0A, a 1.5 stroke inside, radius 8; a 28x21 thumb,
-/// radius 5, blue when on and grey with a hairline when off; the label in
-/// EDEDED 12 / 12.5 with Figma's inner shadow (black 41%, Y 1, blur 2.8).
-/// The thumb and its label travel together. Figma sets the label in Bold;
-/// the bundled header face is Medium. The off hairline is Figma's white at
-/// 20% written as the opaque grey it makes on the thumb.
-fn draw_processor_switch(items: &mut Vec<Item>, r: RectPx, on: bool, position: f32) {
-    use figleaf::{Rect, Shape, StrokeAlign, Text, paint::Align as Place};
-    items.push(Item::Shape(Shape::rect(Rect::new(r.x, r.y, r.w, r.h)).radius(8.0)
-        .fill(hex_color(0x0a0a0a))
-        .stroke(1.5, hex_color(0xa4a7ad), StrokeAlign::Inside)));
-    let thumb = Rect::new(r.x + 3.0 + (r.w - 34.0) * position, r.y + 3.0, 28.0, 21.0);
-    let shape = Shape::rect(thumb).radius(5.0).fill(mix(0x535353, CUT_HEADER_BLUE, position));
-    items.push(Item::Shape(if on { shape } else { shape.stroke(0.5, hex_color(0x757575), StrokeAlign::Inside) }));
-    items.push(Item::Label(Text::new(if on { "ON" } else { "OFF" }, thumb)
-        .size(12.0, 12.5)
-        .color(hex_color(0xededed))
-        .inner_shadow([0.0, 0.0, 0.0, 0.41], [0.0, 1.0], 2.8)
-        .align(Place::Center, Place::Center)));
 }
 /// The rail's pill switch, Figma "Processor card · toggle" Switch (143:5040),
 /// based on Figma's values: a 32x16 pill, fill FF9D00, a 1px white stroke
@@ -4961,7 +4907,7 @@ impl Panel {
             else if self.busy || self.render_result.is_some() { format!("{state} · {:.1}s", elapsed.as_secs_f64()) }
             else { state.into() };
         crate::render_log::Head { lamp, state, failed, fraction, step: self.frame_bar(),
-            live: self.busy.then(|| (elapsed.as_secs_f64(), line)), closable, tools: 0.0 }
+            live: self.busy.then_some((elapsed.as_secs_f64(), line)), closable, tools: 0.0 }
     }
     /// The Render Log pane under the transport. `outer` is the clip in
     /// force, put back after the rows' own.
@@ -4976,38 +4922,35 @@ impl Panel {
             // Bare glyphs, as the reference draws them: no box, the hover
             // lifts the ink to white and names the control beneath.
             let hover = self.hovered(b);
-            let ink = if button == PreviewButton::PlayPause { FRAME_INK } else if hover { hex_color(0xffffff) } else { WORKSPACE_DIM };
+            let (cx, cy) = (b.x + b.w / 2., b.y + b.h / 2.);
             if button == PreviewButton::PlayPause {
-                let d = b.w.min(32.0);
-                let circle = RectPx { x: b.x + (b.w - d) / 2.0, y: b.y + (b.h - d) / 2.0, w: d, h: d };
-                items.push(Item::Rect(RectItem { radius: 16.0, ..RectItem::new(circle, ACCENT) }));
+                let d = b.w.min(32.);
+                let circle = RectPx { x: cx - d / 2., y: cy - d / 2., w: d, h: d };
+                items.push(Item::Rect(RectItem { radius: 16., ..RectItem::new(circle, hex_color(0x1580de)) }));
             }
-            let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
-            match button {
-                PreviewButton::Previous => draw_icon(items, Icon::KeyBack, cx, cy, ink),
-                PreviewButton::StepBack => draw_icon(items, Icon::StepBack, cx, cy, ink),
-                PreviewButton::PlayPause if self.playback => {
-                    for x in [-5.0, 1.5] {
-                        items.push(Item::Rect(RectItem { radius: 0.75,
-                            ..RectItem::new(RectPx { x: cx + x, y: cy - 6.0, w: 3.5, h: 12.0 }, ink) }));
-                    }
+            if button == PreviewButton::PlayPause && self.playback {
+                for dx in [-4.5, 1.] {
+                    items.push(Item::Rect(RectItem { radius: 0.75,
+                        ..RectItem::new(RectPx { x: cx + dx, y: cy - 6., w: 3.5, h: 12. }, hex_color(0xffffff)) }));
                 }
-                PreviewButton::PlayPause => items.push(Item::Triangle {
-                    r: RectPx { x: cx - 4.0, y: cy - 6.5, w: 10.0, h: 13.0 },
-                    color: ink,
-                    left: false,
-                    radius: 0.75,
-                }),
-                PreviewButton::StepForward => draw_icon(items, Icon::StepFwd, cx, cy, ink),
-                PreviewButton::Next => draw_icon(items, Icon::KeyFwd, cx, cy, ink),
+            } else {
+                let (index, dx, dy) = match button {
+                    PreviewButton::Previous => (33, -8., -7.),
+                    PreviewButton::StepBack => (34, -6., -6.),
+                    PreviewButton::PlayPause => (35, -4.5, -6.),
+                    PreviewButton::StepForward => (36, -6., -6.),
+                    PreviewButton::Next => (37, -8., -7.),
+                };
+                items.push(Item::PaintedFrameIcon { x: cx + dx, y: cy + dy, index,
+                    tint: hover.then(|| hex_color(0xffffff)), opacity: 1. });
             }
-            if hover {
+            if hover && self.timeline(viewport).w >= 225. {
                 let name = match button {
                     PreviewButton::Previous => "Prev rendered",
                     PreviewButton::StepBack => "Frame back",
                     PreviewButton::PlayPause if self.playback => "Pause",
                     PreviewButton::PlayPause => "Play",
-                    PreviewButton::StepForward => "Frame on",
+                    PreviewButton::StepForward => "Frame forward",
                     PreviewButton::Next => "Next rendered",
                 };
                 // Under the row from its left edge: the buttons sit too close
@@ -5091,8 +5034,7 @@ mod tests {
         let previous = p.switch_slides[0].unwrap();
         let before = previous.position(true, half + Duration::from_secs_f32(SWITCH_SLIDE_S / 2.0));
         assert!(before > 0.5 && before < 1.0);
-        let right = p.settings_switch(vp);
-        p.click(right.x + 5.0, right.y + 5.0, viewport);
+        p.click(card.x + 5.0, card.y + 5.0, viewport);
         assert!(!p.enabled[0]);
         let reversed = p.switch_slides[0].unwrap();
         assert_eq!(reversed.from, previous.position(true, reversed.at));
@@ -5188,9 +5130,15 @@ mod tests {
         p.toggle_enabled(1);
         p.move_selected(-1);
         p.length = 1;
-        assert!(!p.loop_preview);
+        let viewport = PageViewport::new((1280., 800.), true);
+        let toggle = p.loop_button(viewport);
+        assert!(p.loop_preview);
+        p.click(toggle.x + 4., toggle.y + 12., viewport);
         p.request_preview();
-        assert!(p.loop_preview, "rendering more than one frame switches Loop on");
+        assert!(!p.loop_preview, "requesting a preview respects the switch");
+        let toggle = p.loop_button(viewport);
+        p.click(toggle.x + toggle.w - 16., toggle.y + 12., viewport);
+        assert!(p.loop_preview);
         p.begin_render(2.0, "5 frames");
         deliver(&mut p, 2.0, 5);
         let second = p.rendering;
@@ -5380,7 +5328,7 @@ mod tests {
         assert!(p.current.is_none());
         let mut items=vec![];
         p.draw_renders(&mut items,viewport);
-        assert!(items.iter().any(|i|matches!(i,Item::Text(t) if t.text.starts_with("Nothing rendered for this source"))));
+        assert_eq!(p.renders_list(viewport).h, 0., "empty history leaves the inspector room for its settings");
         p.input_owner(10);
         p.open_render(first);
         p.time=p.take_seek().unwrap();
@@ -5722,11 +5670,11 @@ mod tests {
         }
         assert!(p.seek.is_none() && p.pending_preview.is_none(), "the switch neither seeks nor renders");
         // The progress panel is not there until a preview is asked for: the
-        // canvas Preview button brings it up.
+        // inspector Preview button brings it up.
         assert_eq!(p.progress_panel(viewport).h, 0.0);
         let before = p.viewer(viewport);
         p.length = 1; // The inspector is set to five frames.
-        let preview = p.action_buttons(viewport)[2];
+        let preview = p.inspector_actions(vp)[0];
         p.click(preview.x + 5.0, preview.y + 5.0, viewport);
         assert_eq!(p.pending_preview.take(), Some((5, "5 frames")));
         assert!(p.log.shown);
@@ -5740,7 +5688,7 @@ mod tests {
         assert_eq!(p.pending_preview, Some((5, "5 frames")));
         assert_eq!(p.length, 1);
         assert!(p.pending_preview.is_some() && p.log.shown && p.log.lines[0].text == "kept");
-        assert_eq!(p.preview_label(), "Preview");
+        assert_eq!(p.preview_label(), "Preview 5 Frames");
         p.busy = true;
         assert_eq!(p.preview_label(), "Cancel");
         let token = p.cancel.clone();
@@ -6185,13 +6133,13 @@ mod tests {
             let vp=(width,800.);let a=p.row(0,vp);let b=p.row(1,vp);let next=p.row(2,vp);
             // The mask leads at full width: tile, then Paint mask | Autodetect.
             let tile=mask_tile(a);let [paint,detect]=mask_buttons(a);
-            assert_eq!(tile.w,p.right(vp)-32.);
+            assert_eq!(tile.w,p.right(vp)-40.);
             assert!(tile.y+tile.h<paint.y && paint.x+paint.w<detect.x);
-            assert!(detect.x+detect.w<=width-16.+0.01);
+            assert!(detect.x+detect.w<=width-20.+0.01);
             assert!(paint.y+paint.h<=a.y+a.h && a.y+a.h<b.y,"the crop tile starts below the mask's buttons");
             let crop=spatial_button(b);
             assert!(crop.y+crop.h<next.y);
-            assert_eq!(next.w,p.right(vp)-32.);
+            assert_eq!(next.w,p.right(vp)-40.);
         }
         assert_eq!(p.settings_rows(),3);
         assert_eq!(p.mask_count(),1);
@@ -6455,7 +6403,7 @@ mod tests {
         panel.edit_text(crate::text_edit::Edit::SelectAll);panel.text_input("0.25");panel.key(Key::Enter);
         assert_eq!(panel.settings["strength"],json!(0.25));
         assert_eq!(row.h,36.);
-        assert_eq!(panel.settings_height((1280.,800.)),132.,"all regular settings share the compact pitch");
+        assert_eq!(panel.settings_height((1280.,800.)),145.);
         let i = panel.fields.iter().position(|f| f.key == "mode").unwrap();
         let row = panel.row(i, vp);
         panel.click(row.x + 20.0, row.y + 25.0, viewport);
@@ -7504,8 +7452,9 @@ mod tests {
         assert_eq!(panel.pending_preview, Some((0, "segment")));
         assert_eq!(panel.take_seek(), Some(0.5));
         panel.pending_preview = None;
-        let button = panel.action_buttons(PageViewport::new((720., 480.), true))[1];
-        assert!(panel.click(button.x + 1., button.y + 1., PageViewport::new((720., 480.), true)));
+        let viewport = PageViewport::new((1280., 900.), true);
+        let button = panel.inspector_actions(viewport.size)[1];
+        assert!(panel.click(button.x + 1., button.y + 1., viewport));
         assert_eq!(panel.pending_preview, Some((0, "segment")));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -7673,7 +7622,26 @@ mod tests {
             assert!(rect.w >= 15. && rect.x + rect.w < track.x);
         }
         assert!(track.w >= 40.);
-        assert!(track.x + track.w <= p.loop_button(viewport).x);
+        assert!(track.x + track.w <= p.side_rect(viewport.size).x);
+    }
+
+    #[test]
+    fn inspector_actions_scroll_into_view_and_target_the_frame_or_clip() {
+        let vp = (720., 480.);
+        let viewport = PageViewport::new(vp, true);
+        let mut p = populated(registry());
+        p.enter();
+        p.toggle_enabled(0);
+        p.segment_start = 2.;
+        let clip = p.fields_clip(vp);
+        p.scroll(-1000., (clip.x + 24., clip.y + 8.), viewport);
+        let [preview, render] = p.inspector_actions(vp);
+        assert!(preview.y >= clip.y && render.y + render.h <= clip.y + clip.h);
+        p.click(preview.x + 5., preview.y + 5., viewport);
+        assert_eq!(p.pending_preview.take(), Some((1, "frame")));
+        p.click(render.x + 5., render.y + 5., viewport);
+        assert_eq!(p.pending_preview.take(), Some((0, "segment")));
+        assert_eq!(p.take_seek(), Some(2.));
     }
 
     #[test]
@@ -7682,6 +7650,10 @@ mod tests {
         let _=std::fs::remove_dir_all(&root);
         let vp=(1280.,900.);
         let click=|panel:&mut Panel,index:usize|{let r=panel.preset_buttons(vp)[index];assert!(panel.click(r.x+r.w/2.,r.y+r.h/2.,PageViewport::new(vp, true)));};
+        let choose_first = |panel: &mut Panel| {
+            click(panel, 0);
+            panel.choose_dropdown_row(1);
+        };
         let mut panel=Panel::with_presets(registry(),Some(root.clone()));panel.open=true;panel.added.fill(true);
         panel.settings["strength"]=json!(0.75);
         click(&mut panel,3);assert_eq!(panel.preset_name.as_deref(),Some("Custom 1"));
@@ -7694,13 +7666,13 @@ mod tests {
         let file=panel.user_presets.values().next().unwrap().clone();assert!(file.is_file());
         let mut reloaded=Panel::with_presets(registry(),Some(root.clone()));reloaded.open=true;reloaded.added.fill(true);
         assert_eq!(reloaded.settings["strength"],json!(0.5));
-        click(&mut reloaded,2);assert_eq!(reloaded.settings["strength"],json!(0.75));assert!(!reloaded.enabled[0]);
+        choose_first(&mut reloaded);assert_eq!(reloaded.settings["strength"],json!(0.75));assert!(!reloaded.enabled[0]);
         reloaded.settings["strength"]=json!(0.9);click(&mut reloaded,3);reloaded.key(Key::Enter);
         assert_eq!(reloaded.user_presets.len(),1);assert_eq!(crate::processor_presets::load(&root,"example.buffered").0[0].1.settings["strength"],json!(0.9));
         // A description written into the file by hand survives a save over the preset.
         std::fs::write(&file,std::fs::read_to_string(&file).unwrap().replace("\"settings\"","\"description\": \"Gentle.\",\n  \"settings\"")).unwrap();
         let mut kept=Panel::with_presets(registry(),Some(root.clone()));kept.open=true;kept.added.fill(true);
-        click(&mut kept,2);let field=kept.preset_buttons(vp)[0];kept.cursor=(field.x+field.w/2.,field.y+field.h/2.);
+        choose_first(&mut kept);let field=kept.preset_buttons(vp)[0];kept.cursor=(field.x+field.w/2.,field.y+field.h/2.);
         assert_eq!(kept.preset_tip(vp).map(|t|t.0),Some("Gentle."));
         click(&mut kept,3);assert_eq!(kept.preset_tip(vp),None,"no tooltip over the name being typed");kept.key(Key::Enter);
         assert_eq!(crate::processor_presets::load(&root,"example.buffered").0[0].1.description,"Gentle.");
@@ -7708,11 +7680,12 @@ mod tests {
         kept.cursor=(0.,0.);assert_eq!(kept.preset_tip(vp),None);
         click(&mut reloaded,4);assert!(!file.exists());assert_eq!(reloaded.settings["strength"],json!(0.5));
         reloaded.descriptors[0].presets.push(abner_processor_api::Preset{id:"builtin".into(),name:"Built-in".into(),description:"A quarter strength.".into(),settings:json!({"strength":0.25})});
-        click(&mut reloaded,2);click(&mut reloaded,4);assert_eq!(reloaded.descriptors[0].presets.len(),1);assert!(reloaded.status.contains("Built-in presets cannot"));
+        choose_first(&mut reloaded);click(&mut reloaded,4);assert_eq!(reloaded.descriptors[0].presets.len(),1);assert!(reloaded.status.contains("Built-in presets cannot"));
         for vp in [(720., 480.), (1280., 800.), (1440., 900.)] {
             let [name, previous, next, save, delete] = reloaded.preset_buttons(vp);
             assert!(name.w > 0.0);
-            for pair in [previous, name, next, save, delete].windows(2) {
+            assert_eq!((previous.w, next.w), (0., 0.));
+            for pair in [name, save, delete].windows(2) {
                 assert!(pair[0].x + pair[0].w <= pair[1].x);
             }
             assert!(delete.x + delete.w <= vp.0 - 15.0);

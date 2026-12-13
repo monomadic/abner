@@ -46,6 +46,541 @@ different things depending on the page.
 - **Discoverability.** `?` draws the page's shortcuts beside the shared ones
   (`src/shortcuts.rs`), and a header tab's tooltip names its key.
 
+## 2026-12-13 — The four failing app tests
+
+Four `app::tests` had failed since the Render page commits `f931ade` and
+`44c08f0`. The page's behaviour is unchanged; the tests followed the redesign:
+- `canvas_bar_metrics_match_across_all_pages`: the Render tool bar now wraps to
+  two rows under 316px, not 440px (`44c08f0` changed it on purpose).
+- `processor_scrub_release_supersedes_old_decode_and_skips_hidden_sources` and
+  `processor_drag_shows_landings_and_settles_without_release` find the seek
+  track in the drawn frame; it is 8px tall now, not 4px.
+- `fullscreen_process_inspector_slides_over_the_picture_and_accepts_input`
+  clicked the inspector's on/off switch, which `f931ade` removed. It now opens
+  the preset menu from the fullscreen inspector and closes it with Escape,
+  checking that Escape reaches the menu before it leaves fullscreen.
+
+`processor_drag_shows_landings_and_settles_without_release` had also failed
+about one run in three on its own (noted as pre-existing in earlier entries).
+Its last step returns to a cached frame and expects no queued seek, but the
+scrub asks `seek_cached` for half a frame before the frame (`source_seek`),
+which is resident only once the landing's rewind window has converted, after
+the landing itself; and the obsolete seek it parked was a real one, which sets
+the reader decoding away and can evict that frame. The step now waits (with a
+deadline and an assertion) for the span to be resident and only marks the
+obsolete seek in flight. 50 runs alone and five full suites passed.
+
+The app still treats a Process-page scrub back to a frame whose predecessor is
+not resident as cold (queued behind an in-flight seek), though the exact seek
+would land on the cached frame. That is unchanged here.
+
+## 2026-12-13 — R23. Launch, rail and CLI-flag fields in state structs
+
+Three commits, each a field grouping and a rename of every use, nothing else
+(R22's method, which the owner chose to apply whatever reads the fields):
+- `LaunchState` (`App::launch`, in `launch.rs`): `logo_aspect`, `plate_size`,
+  `plate_horizon`, `video_splash`, `backdrop_src`, `backdrop`, `recent`,
+  `drag_hover`, names unchanged.
+- `RailState` (`App::rail`, in `rail.rs`): `scroll`, `width`, `resize`,
+  `copy_drag`, `status`, `visible` (was `sidebar_visible`), `slide` (was
+  `rail_slide`), `show_detail`, `detail_slide`, and the fullscreen rail's
+  `fullscreen_open` / `fullscreen_slide`. `fullscreen_inspector_open` is the
+  inspector's, not the rail's, and stays on `App`.
+- `Pending` (`App::pending`, in `mod.rs` beside `App`, fields private since the
+  page files are its child modules): `processor_mask`, `mask_ask`,
+  `autodetect`, `frame_detail_boot`, `cut_boot`.
+
+Fields keep their declaration order and doc comments; each struct's `new` sets
+the constructor's values. `mod.rs` no longer imports `Backdrop` and `RecentRow`
+(only the struct names them; the tests still import `RecentRow`). No behaviour
+change: `--crop`, `--mask`, a 130px-rail `--crop`, `--no-detail`, `--cut` and
+`--processor-mask-ask` captures match the build before each commit, apart from
+pointer and timing noise the old build shows against itself; the launch window
+matches by eye. The same four tests fail before and after, as in R22.
+
+## 2026-12-13 — R22. Mask, Crop and autodetect fields in state structs
+
+Three commits, each a field grouping and a rename of every use, nothing else:
+- `MaskState` (`App::mask_page`, in `mask_page.rs`): 15 fields, `mask_` dropped —
+  `erase`, `view`, `coverage`, `undo`, `redo`, `history_id`, `status`, `save`;
+  `brush_diameter`, `brush_slider_drag`, `painting`, `stroke_last`,
+  `stroke_before`, `editor_baseline`, `leave_prompt` keep their names.
+  `MaskState::new` takes the configured brush size.
+- `CropState` (`App::crop_page`, in `crop_page.rs`): `drag`, `last_click`,
+  `aspect`, `export`.
+- `DetectState` (`App::detect`, in `detect.rs`): `range`, `drag`, `panel`,
+  `samples`, `samples_drag`, `sensitivity_drag`, `area`, `area_visible`,
+  `result`, `watermark_task`.
+
+Fields keep their declaration order and doc comments; `masks`, `mask_mode` and
+`crop` stay on `App`. R22 asked for R21's method, whose rule moves a field only
+if nothing outside its page reads it; every one of the 29 fails that (the
+shared editor code R19 left in `mod.rs` — `begin_editor`, `finish_editor`,
+`record_mask`, `paint_at_cursor`, `active_marquee`, `apply_watermark` — and
+`tick`, `activate`, `mouse_down`, `cursor_moved` read them, and the pages read
+each other's). The owner chose to group them anyway, so every field is
+`pub(super)`; the later task that makes the state structs' fields private is
+where those uses get settled.
+
+No behaviour change: `--mask`, `--crop`, `--crop x,y,w,h` and
+`--processor-mask-ask` captures match the build before each commit, and the 12
+autodetect tests pass. Four tests fail on this branch before and after R22,
+from the Render page commits `f931ade` and `44c08f0` made in the same checkout:
+`canvas_bar_metrics_match_across_all_pages`,
+`fullscreen_process_inspector_slides_over_the_picture_and_accepts_input`,
+`processor_drag_shows_landings_and_settles_without_release` (also the old
+flaky one) and `processor_scrub_release_supersedes_old_decode_and_skips_hidden_sources`.
+
+## 2026-12-13 — R21. The timeline's own fields grouped into `TimelineState`
+
+`src/app/timeline.rs` defines `TimelineState`, `App::timeline`, holding the nine
+`App` fields that only timeline code (and the constructor and tests) used, with
+the `cut_` prefix dropped: `frames`, `gop`, `thumbs`, `chapter_first`,
+`chapter_seen`, `chapter_wheel`, `posters`, `edge_grab`, `hot`. `TimelineState::new`
+gives the values `App::new` gave (`posters` starts true, so no derived
+`Default`). Uses are renamed and nothing else changed; the five fields tests set
+or read are `pub(super)`.
+
+R21 listed 21 candidates; by its own rule (every use outside `timeline.rs` in the
+constructor or a test) the other 12 stay on `App`, because code in `mod.rs` reads
+them: `cut_tab` (scroll routing), `cut_scrub_press`, `cut_band_base` and
+`cut_drag` (`mouse_up`; `cut_drag` also in `tick` and `crop_page.rs`),
+`cut_hover_at` and `cut_prefetch` (`prefetch_hover`), `frame_changes`,
+`cut_thumb` and `split_preview` (`tick`, frame-detail drawing), `cut_picks`
+(the picked segment lookup), `cut_last_t` (`tick`) and `split_tool`
+(`crop_page.rs`'s cursor). Moving those needs that code moved first.
+
+No behaviour change: `--cut`, `--mask` and `--crop` captures match the R20
+build's. The capture helper used until now took the first on-screen Abner window,
+which can be another Abner the user has open; it now takes the window owned by
+the process it started.
+
+## 2026-12-13 — R20. Launch window, rail and shell in their own files
+
+Three commits, everything moved byte for byte (each new file differs from the
+old `mod.rs` only by `use super::*;` and `pub(super)`):
+- `src/app/launch.rs`: `RecentTile`, `RecentClip`, `RecentRow`, `Backdrop`, the
+  launch setters, `tick_backdrop`, `launch_frame` (which holds the plate and logo
+  layout) and the `impl App` block holding `push_recent_row`.
+- `src/app/rail.rs`: `SourceRailLayout`, `SourceStage`, `SourceRowMetrics`,
+  `SourceCardLayout`, `build_sources`, `build_inspector`, the rail resize and the
+  inspector fold, `draw_rail_grip`, `sliding_rail_width`.
+- `src/app/shell.rs`: `Workspace`, `Control`, `HeaderStyle`, `ModeSelector`,
+  `controls`, the header toggles, `build_transport`, `build_status_line`,
+  `footer_fullscreen`, `footer_button`, `footer_bar`, `draw_cut_footer_button`.
+
+Kept in `mod.rs`: `App::workspace` (the rail calls it too, R19's two-files rule);
+`SidebarFold` (shared with the Process and Export pages); `rail_sliding` and
+`over_sources` (they reach past the rail). `draw_rail_grip` and `footer_bar` are
+re-exported `pub(crate)` from `mod.rs`, since the Process and Export pages call
+them by their `crate::app::` paths; `RecentClip` and `RecentTile` are imported
+under `#[cfg(test)]`, as only the tests build them. `mod.rs` is 5,080 lines
+(from 6,654). No behaviour change: `--cut`, `--mask`, `--crop`, a 130px-rail
+`--crop` and a `--no-inspector --cut` capture match the R19 build's (apart from
+the brush ring under the pointer and the window-focus noise both builds show);
+the launch window matches by eye, its backdrop being a playing video.
+
+R20 expected `mod.rs` to hold only the struct, constructor, clock and seek,
+`key`, the pointer entry points, `activate` and `build_hud` afterwards. It does
+not: 177 methods and the shared drawing and formatting helpers remain, which the
+moves R20 names do not reach. CLAUDE.md's status-line note named `footer_export`
+and `draw_footer_end`, neither of which exists: the status line holds Fullscreen
+and cut mode's buttons, and Export is the canvas toolbar's trailing button; the
+note now says so.
+
+## 2026-12-13 — R19. Mask, Crop and autodetect code in their own files
+
+Three commits, one file each, every function moved byte for byte into an
+`impl App` block with `use super::*;`:
+- `src/app/mask_page.rs`: 26 functions (painting, strokes, the brush, mask undo
+  and redo, save, import and export, the inspector, the leave prompt) and `Leave`.
+- `src/app/crop_page.rs`: 14 functions (the marquee, `aspect_buttons`,
+  `build_crop_labels`, `export_crop`) and `CropGrab`.
+- `src/app/detect.rs`: 24 functions (the autodetect setup and review,
+  `detect_watermark`, `poll_watermark`, the `detection_*` helpers),
+  `Detection` and `DetectionReview` with its `impl`.
+
+The task's rule that a function used by two of the files stays in `mod.rs` was
+applied with a call graph of the candidates: `ensure_mask`, `record_mask`,
+`inplace_mask`, `full_crop`, `active_marquee`, `draw_aspect_buttons`,
+`build_crop_layer`, `build_marquee`, `detection_panel_rect`,
+`refresh_detection_review` and `autodetect_setup` stay. Left as not these pages
+(leave when unsure): `begin_editor`, the shared editor's entry; `applied_crop` and
+`crop_schedule`, the input crop playback applies; `open_processor_mask`, the
+Process page's; `set_logo_aspect`, the launch logo. The only edits are
+`pub(super)` on what `mod.rs` and `tests.rs` reach, and a `mod` line and an import
+per file. `mod.rs` is now 6,654 lines (from 7,642). No behaviour change: `--mask` and `--crop`
+captures of each commit's build match the R18 build's. The autodetect page cannot
+be reached from the command line without a processor that takes a mask (the
+default build has none), so it rests on the existing autodetect tests.
+
+## 2026-12-13 — R18. The timeline UI in `src/app/timeline.rs`
+
+The cut-mode `impl App` block (2,187 lines, doc comment included) moved to
+`src/app/timeline.rs` with `use super::*;`, together with the six types the task
+names (`CutDrag`, `ThumbCell`, `ThumbMsg`, `SplitPreview`, `CutThumbs` with its
+`impl`, `CutLanes`) and three functions from the first `impl App` block, in a
+second `impl App` there: `cut_frame_cells` and `cut_encode_rail` (named `cut_`)
+and `export_timeline_metadata_clips` (called only from the moved block).
+`ThumbPlay` stays in `mod.rs`: the task does not list it, and the child module
+can name its parent's private types. `mod.rs` is 7,642 lines (from 9,964).
+
+Code moved byte for byte; the only edits are visibility. A parent module cannot
+call a child's private items, so everything `mod.rs` or `tests.rs` reaches in the
+moved code became `pub(super)`, as the compiler named them: five types
+(`CutDrag`, `CutThumbs`, `SplitPreview`, `ThumbCell`, and `CutLanes`, which
+`cut_lanes` returns; `ThumbMsg` stays private), 50 functions (including
+`CutThumbs::new` and `slot_of`) and 17 fields. `mod.rs` imports `CutDrag`,
+`CutThumbs` and `SplitPreview`. No behaviour change. A `--cut`
+capture of the old and new builds is identical outside the build stamp (the
+first after-capture differed only in the lane's hover highlight, which a second
+capture of each build showed to be pointer timing, not the build).
+
+## 2026-12-13 — R17. `App`'s tests in `src/app/tests.rs`
+
+The `#[cfg(test)] mod tests { … }` block at the end of `src/app/mod.rs` (4,662
+lines, from line 9963) moved to `src/app/tests.rs`, byte for byte: the body
+keeps its four-space indentation, since the task forbids reformatting, and
+`use super::*;` still resolves. `mod.rs` keeps `#[cfg(test)] mod tests;` and is
+now 9,964 lines. No behaviour change.
+
+## 2026-12-13 — R16. `app.rs` is now `src/app/mod.rs`
+
+A `git mv`, the first step of splitting `App` by page (REWRITE-TASKS Phase 3).
+The eight `include_bytes!` paths to `assets/` (the header icons and the footer's
+Join icon) gained a `../`; there were no `include_str!` or `#[path]` uses. No
+behaviour change. CLAUDE.md, FIGMA.md and REWRITE-TASKS' search commands name
+the new path (the searches now `grep -rn … src/app/`, ready for the files R17 on
+add); REWRITE-NOTES' size table keeps the old name, as a dated measurement.
+
+## 2026-12-13 — R54. The frame grid: frames are the file's own (TASKS.md item 24)
+
+The player named frame `i` as `i × period` from the header's rate and asked
+FilmCraft for it by that time, so a file whose real rate differs got frame times
+the container disagrees with, a short frame count, and frames a step never
+showed. Now `src/grid.rs` holds each clip's real frame start times (`SourceTime`
+µs, `FrameIndex`, `Grid`), built when the player opens from a new FilmCraft call,
+`MediaSource::video_times` (fork branch `abner-video-times`, commit `ad7a1486`,
+pushed; the pin moved in `Cargo.toml` and `crates/processing`). MP4 and fully
+indexed Matroska give the whole table; a lazily opened Matroska file gives the
+spans read so far, the piecewise grid the owner chose in R49: exact there,
+rate-estimated between, extended as the reader moves without re-keying cached
+frames. A source with no table keeps today's rate grid and requests exactly.
+Cache keys and requests are the real starts, so `shown_pts` is the container's
+time. Frame step goes to the next / previous start on the FOCUSED clip's grid
+(it used the first clip's rate ± half periods), and the seek bar snaps to it.
+
+Five commits (steps 1–5). Found and fixed on the way:
+- A cold exact seek into an unread part of a lazy Matroska file was snapped on
+  the rate's guess and landed a frame off (1.43 s → 1.48 s); `Player::seek` now
+  snaps only where the frame is known (`exact_seeks_land_alike_cold_and_warm`).
+- Real times showed two things the rate grid had papered over in exports: the
+  shared export fixture's `-shortest` left a gap in its video (333 ms, then
+  458 ms), where the grid invented two frames; the owner chose to fix the
+  fixture, so a processed export refuses a source with gaps. And Matroska's 1 ms
+  times make 30 fps frames 33 or 34 ms long, so the processed export's
+  constant-rate check now allows 2 ms, as its contiguity check does.
+
+New tests on R49's clips (`r54_clip`: 25 fps under a 24 fps header, 30-then-15
+fps, timestamps from 1.5 s): stepping reaches every container frame once at its
+own time, the frame count is the container's (for lazy Matroska once its end is
+read), and two clips of different real rates stay within a frame. All earlier
+sync and seek tests pass unchanged. Left on the header's rate, as TASKS.md item
+33: the "frame before" subtractions, the frame-number labels, `fps_of`, the
+Process page's source side, the watermark plan, and a check that the timeline
+and exports (raw container times) agree with the player on a Matroska file that
+starts at an offset.
+
+## 2026-12-12 — R49. The frame grid: survey and design, approved
+
+REWRITE-TASKS R49 classes every use of the header's rate (bug path, origin, or
+not affected) and designs the fix for TASKS.md item 24, now R54's specification
+in that section. Measured: FilmCraft resolves a request as the last sample at or
+before the time, after rounding to the track timebase; its decoded frames carry
+no time; and it rebases a Matroska track to 0 where the container's packet table
+keeps the file's start offset, so the table has to come from FilmCraft (a new
+`MediaSource::video_times`), not from container metadata. Building a Matroska
+file's whole table at open was ruled out: it is the cluster walk fork commit
+`11ebe47d` removed (3.7 s to the first picture on a cold 2 GB file). The owner
+chose a piecewise grid instead, exact in the spans FilmCraft has indexed and
+rate-based between them. Found on the way and left for its own check: the
+timeline's frame and keyframe lists and the exports read raw container times,
+which may sit off the player by a Matroska file's start offset.
+
+## 2026-12-12 — R8. Jobs wake the loop; Phase 1 done
+
+`App::set_wake` takes the runner's `notify` (the same waker the players use),
+right after `Runner::new` builds it, and hands it to the open `Cut`
+(`Cut::set_wake`); every `Job` and `Stream` spawned later calls it when it
+ends. Until this change `App::wake` was a no-op, so a finished job was found by
+the next tick. The loop no longer stays hot for a pending source copy, and the
+launch window's 100 ms re-poll no longer runs for pending recent thumbnails or a
+source copy: both jobs wake it themselves. Decisions on each job term:
+`source_copy.is_some()` in `animating` removed (its only display is a static
+status line); `recent.pending()` and `source_copy.is_some()` in the launch
+window's re-poll removed (`RecentRow::pending` had no other caller and went with
+it); `export_page.has_jobs()` kept in both, because the Export page's queue is
+not a converted job and draws a moving progress bar. The mask save, crop export,
+frame copy, and every `Cut` job were never terms there. New test:
+`finished_jobs_call_the_installed_wake`.
+
+Checks by hand: an idle paused window (`--mask` on a 720p clip) runs at about
+3 to 4% CPU in `top`, the same as the build before this change, so the
+"no CPU when idle" baseline is not zero for reasons outside R8 (not
+investigated). The mask save's "Saved …" was not checked in the window: it
+needs an `S` key press, and the brief forbids injected keystrokes. The new test
+covers the same wake path with Copy Frame.
+
+**What Phase 1 delivered.** One way to hand back a worker's result (`Job`,
+`Stream`, `job::take`), to tell "still running" (`Pending`) from "ended without
+a value" (`Gone`, including a panic), and now to wake the loop when a worker
+ends. It did not make work stop when its owner goes: dropping a job raises a
+flag that only the frame-info reader reads. It added no scheduling. R53's
+answers: the background reads ignore the flag because `fc::deadlined` makes its
+own (TASKS.md item 30); detached work piles up when a clip is closed and
+reopened mid-scan, when keyframe steps cross clips, and when the timeline's clip
+changes while posters decode; and user work runs on after its window closes,
+which the owner chose to make the rule through a process-level job service
+(TASKS.md items 26 to 29). REWRITE-NOTES.md §5 is corrected to match: no
+progress handle, `Notify` not `Waker`, what `Stream` carries, and which worker
+reads the flag.
+
+## 2026-12-12 — R60. A job service for the process: approved, now TASKS.md 26 to 31
+
+The owner's answer to R53 was first to cancel user work when its clip or window
+closes. Weighing the risks (⌘W and Backspace close a clip with no confirmation,
+so one stray key would discard a long render) led to a different structure,
+which the owner approved: long-running user work belongs to a process-level job
+service under `Desktop`, windows submit `Recipe`s, closing a clip or window never
+stops a job, and only quitting does (the recipe is already on disk from submit,
+so it is offered at the next launch). Answers to the design's questions: a
+user-set limit on concurrent jobs (`[jobs] parallel`, default 1), quitting asks
+only when a job is running, and every Export page shows the whole queue with its
+own jobs marked. The owner also gave a longer-range reason: Abner is meant to
+serve other Abner instances over the network one day, and a peer can only submit
+work described by data, so the service's boundary stays data only.
+
+The work is TASKS.md items 26 (the service and its limit), 27 (moving the
+window-owned work onto it, with the publishing and partial-file cautions), 28
+(quit and launch recovery at the process level), 29 (the Window-menu job list),
+30 (background reads stop with their owner, R53's question 1) and 31 (resuming
+an encode mid-way, later). TASKS.md item 25 now says R1 to R7 and R53 are done.
+
+## 2026-12-12 — R53. Survey: what happens to a worker whose owner is gone
+
+A survey task; no code changed. The table (one row per production spawn site)
+and the three answers are in docs/REWRITE-TASKS.md under R53, as the task asks.
+In short:
+
+- No background read uses its Job flag except the frame reader. The scan, key
+  index and both thumbnail workers go through `fc::deadlined`, which makes its own
+  flag, so the follow-up is one change there (take the caller's `Cancel`), not a
+  one-liner per site. The cue read takes no flag at all.
+- Dropping the owner of user-requested work means different things today: the
+  timeline's GOP repair and the Export page's job are cancelled, while the
+  timeline export, crop export, `source_copy` work, mask save and metadata save
+  run to the end. Flagged for an owner decision.
+- Work piles up without a count bound when a clip is closed and reopened during
+  a scan (about 3 threads per open for 30 s), when keyframes are stepped across
+  clips, and when the timeline's active clip changes while posters decode
+  (`CutThumbs::reset` clears the 2-job cap). Deadlines bound each thread, except a
+  read stuck in the kernel.
+- No ordering beyond the existing thumbnail guard is needed; no scheduler task.
+
+## 2026-12-12 — R7. Survey: the receivers that stay
+
+A survey task (docs/REWRITE-TASKS.md R7); no code changed. Every receiver that
+is not a `Job` or `Stream` after R1 to R6, with what sends on it and whether one
+of those types fits without a behaviour change:
+
+- **`App::movie_warnings`** (`app.rs`). Sent by every export, encode and crop
+  job: the `WarningSender` is cloned into `Recipe::run` and friends, which report
+  a published movie's warnings (`encode_recovery::notify_warnings`). A
+  long-lived, many-sender channel that outlives any one worker. **Leave it.**
+- **Process panel `Worker::rx: Receiver<Event>`** (`processor_gui.rs`). Sent by
+  the one preview worker that lives across renders (fed through a
+  mutex-and-condvar `Mailbox`): `Frame`, `Progress` (`try_send`, dropped when the
+  bounded `sync_channel(FRAMES + 2)` is full), `Archived`, `Done`, each tagged with
+  a generation the UI filters on. Bounded, long-lived, own protocol; a `Stream`
+  ends with its worker and is unbounded. **Leave it.**
+- **Export page `Job::done`** (`export_page.rs`). One result, sent by the export
+  closure, but the thread is not started when the job is made: `launch` holds
+  the closure until the session queue runs it (one export at a time), and the
+  job also carries a pause gate, `Cancellation`, the `active` list and
+  `copy_cancel`. `Job::spawn` starts at once, so it would break the queue; tests
+  also build export jobs around a raw `done` channel. **Leave it.**
+- **`watermark::Task::receiver`** (`watermark.rs`). One result from the
+  "watermark detection" thread, so close to a one-shot, but not a plain one:
+  the task carries a frame-count `Progress` and a stall watchdog (`expired`)
+  that `poll_watermark` reads while it waits, its cancel flag must be an
+  `Arc<AtomicBool>` for Filmcraft's `with_cancel` (which `job::Cancel::flag`
+  cannot give, the same limit R5 met for `read_wave`), the ignored
+  `inspect_detection_clip` test waits on it with `recv_timeout`, which `Job` has
+  no form of, and six tests inject results through `Task::test_pending`'s
+  `Sender`. **Not converted.** Converting would mean adding a blocking wait and an
+  `Arc` accessor to `job.rs` and reshaping those tests; that belongs with R53/R8
+  if anyone wants it.
+- **`media_io.rs`.** The task file says three receivers; there are three
+  channels, met through four types. `AudioFeed::rx` (a `sync_channel(256)` per
+  audio stream, sent by its encoder thread in a `thread::scope`), `Feed::Thread`
+  (the chain's input, a `sync_channel(1)` from the reader thread), and the
+  writer's `frames` (`sync_channel(1)` from the chain thread, taken by
+  `write_frames` or `write_webp`). All are bounded for backpressure, read with a
+  blocking `recv` and fed from scoped threads that borrow the export's data;
+  `Job`/`Stream` are unbounded, non-blocking and detached. **Leave them.**
+
+So R1 to R6 converted every receiver that was a plain UI worker; what is left
+is protocols and pipeline stages, as expected.
+
+## 2026-12-12 — R6. The thumbnail workers are `Job`s
+
+`Job::spawn_named(name, wake, f)` keeps a worker's thread name (it returns the
+`io::Error` if the thread cannot start; `Job::spawn` is now built on the same
+code and still panics as `thread::spawn` did), and `Job::ready(value)` is a job
+that has already finished, with no thread.
+
+Recent row: `recent::spawn_thumbs` started one `recent-thumb` thread per file on
+ONE shared channel, so each entry of `RecentRow::workers` carried several
+results. It now returns one `Job` per file, `workers` is `Vec<Job<ThumbResult>>`,
+and `drain` polls each. A thread that cannot start still yields
+`(path, Err("could not start a worker"))`, now as a `Job::ready`.
+`spawn_thumbs` and `RecentRow::refresh` take the wake (`App` passes `self.wake`).
+
+Timeline posters: every `cut-thumb` worker sends exactly one message, so
+`CutThumbs`'s shared `tx`/`rx` became `jobs: Vec<Job<ThumbMsg>>`. `reset` clears
+the jobs where it made a new channel (both discard what the old workers send).
+The loop body in `tick_cut_thumbs` is unchanged; only its header went from
+`while let … try_recv()` to a `for` over the jobs that finished this tick, which
+are taken in the order they were spawned rather than the order they finished.
+A failed spawn still marks the key failed. The "attention owns the decoder"
+check (no new job while a seek is landing) is untouched.
+
+Kept as it was, for R7/R53 to judge: a `cut-thumb` worker that panics leaves its
+key in `pending` (no message ever names it), as before.
+
+Seen while checking, not caused here:
+`app::tests::split_guide_previews_pixels_without_moving_clock_and_restores_on_leave`
+failed once in twelve full-suite runs with this change (`app.rs` line 13408) and
+passes alone; ten more full runs with the change all passed.
+
+## 2026-12-12 — R5. `job::Stream`; the timeline's frame and wave readers use it
+
+`job.rs` gains `Stream<T>`: `spawn(wake, f)` hands the worker a `send` that
+returns false once the receiver is gone and calls `wake` after each message it
+delivers; `drain(each)` takes what has arrived and says whether the worker has
+ended; dropping it raises its `Cancel`. Like `Job`, it wakes once more when the
+worker returns or panics, after its sender is dropped, so the end is seen (an
+addition to the task's sketch). Four tests: order, ended only after return, one
+wake per send plus the end, drop raises the flag and fails later sends.
+
+`Cut::frame_rx` and `Cut::wave_rx` are `Option<Stream<…>>`. In `Cut::poll` the
+batch handling (sorting `frame_info`, appending `wave`) moved into `drain`'s
+closure unchanged. `frame_cancel` is gone: the frame reader polls its stream's
+flag (`cancel.flag()`), and `start_frame_reader` drops the old `Stream` before
+starting the next, which raises the old reader's flag as the explicit store did.
+
+Differences from the task file: `read_frames` and `read_wave` took a `Sender`;
+they now take `send: &dyn Fn(Vec<_>) -> bool`, and the five test calls that
+passed a channel wrap it as `&|b| tx.send(b).is_ok()`. `read_wave` still reads
+`Cut::cancel`, not its stream's flag: it hands the flag to Filmcraft's
+`with_cancel`, which wants an `&Arc<AtomicBool>` that `Cancel::flag()` cannot give.
+`Cut::cancel` stays anyway for the encode job, and is raised in `Drop` as before.
+
+Pre-existing, not touched: `app::tests::processor_drag_shows_landings_and_settles_without_release`
+fails when run on its own ("resident target bypasses the obsolete seek
+immediately", `app.rs` line 12919), every time on `main` as well. It passes in
+the full suite.
+
+## 2026-12-12 — R4. `Cut`'s one-shot receivers are `Job`s
+
+`scan`, `cue_rx`, `encode` and `export` in `Cut` are `Option<Job<…>>`, spawned
+with `Job::spawn(&self.wake, …)` (the scan and cue reads in `Cut::open`, the
+re-scan `Cut::poll` starts after an encode, `start_encode`, `start_export`).
+`Cut::poll`'s local `take` is gone: `cut.rs` imports `crate::job::take`, which has
+the same shape, so the four `match take(…)` blocks are unchanged, status lines
+included. `Cut` has its own `wake: Notify`, passed to `Cut::new` and `Cut::open`;
+`App` passes `self.wake.clone()` at its three call sites and the fifteen tests that
+build a `Cut` pass a no-op. `Cut::cancel`, `frame_cancel` and `Drop` are untouched,
+and the encode worker still runs with the `Cut`'s own `cancel` flag (its `Job`
+flag goes unread). `frame_rx` and `wave_rx` stay channels until R5.
+
+## 2026-12-12 — R3. `KeyIndex::rx` is a `Job`
+
+The keyframe read that ⌥← / ⌥→ start outside the timeline
+(`keyframe_step`, `crate::cut::keyframes`) is spawned with
+`Job::spawn(&self.wake, …)`, and `poll_key_index` drains it with `job::take`. The
+log line for a worker that ends without a value is still "the reader stopped".
+Replacing the index for another clip drops the old job, which raises its cancel
+flag; the read does not check the flag, so as before it runs to the end and its
+result is discarded. The keyframe-step tests cover the queued-press path and
+pass unchanged.
+
+## 2026-12-12 — R2. `App`'s four one-shot receivers are `Job`s
+
+`mask_save`, `crop_export`, `frame_copy` and `source_copy` are
+`Option<Job<…>>` (docs/REWRITE-TASKS.md R2). Each spawn site calls
+`Job::spawn(&self.wake, …)` and returns its result in place of sending it; each
+drain uses `job::take`, keeping every status line, including
+`"… failed: worker stopped"` and `"Could not save source: worker stopped"` for a
+worker that ends without a value. `App::wake` is a no-op until R8 installs the
+loop's waker. No worker reads its cancel flag, so a mask save or export still runs
+to the end when its result is never read.
+
+Wider than the task file said: `source_copy` has five spawn sites
+(`export_timeline_metadata_clips`, three in `copy_source`,
+`save_metadata_changes`) and drains in `poll_source_copy`; `frame_copy` drains in
+`take_frame_png`, not in `tick`. All were converted. The metadata-clips worker
+had early `tx.send(Err(…)); return;` exits; they are now `return Err(…)`.
+`source_copy_failure_does_not_add_a_source` injected a raw channel; it now spawns
+a `Job` returning the same error and polls until the slot clears, with the same
+assertions. `job.rs`'s module-wide `allow(dead_code)` from R1 is gone; only
+`Cancel::raised`, `Cancel::flag` and `Job::cancel`, which no worker uses yet,
+keep an item-level allow.
+
+## 2026-12-12 — R1. `src/job.rs`: one type for a one-shot worker
+
+The first restructuring task (docs/REWRITE-TASKS.md, notes §5). `Job<T>` runs a
+closure on its own thread, sends what it returns and then calls a wake function
+(`crate::player::Notify`); `poll` answers `Pending` / `Ready` / `Gone` (`Gone` =
+the worker ended without sending, what `TryRecvError::Disconnected` means today);
+dropping a `Job` raises its `Cancel` flag, which a worker may read and need not.
+`job::take` has the shape of the helper inside `Cut::poll`, so call sites keep
+their `match`. Nothing is converted yet, so the module carries
+`#![allow(dead_code)]` until R2 uses it. Five tests: value through `poll`, one
+wake after the send, a panicking worker is `Gone`, drop raises the flag, `take`
+clears the slot on `Ready` and `Gone` only.
+
+The wake is sent from a guard that owns the sender, so it also fires when the
+worker panics (after the sender is dropped): a `Gone` job wakes the loop like a
+finished one.
+## 2026-12-12 — Clippy 1.98 is clean again
+
+`cargo clippy --all-targets -- -D warnings` failed on `main` with 27 errors, most
+from lints new in clippy 1.98, which blocked the "both checks pass" rule of the
+restructuring tasks (docs/REWRITE-TASKS.md). Fixed with no behaviour change:
+`chunks_exact(N)` → `as_chunks::<N>()` for pixel loops (same chunks, remainder
+dropped as before); `#[allow(clippy::too_many_arguments)]` on four functions, as
+the repo already does elsewhere; `Event::Archived` boxes its `preview_disk::Writer`
+(328 bytes against 72 for the next variant); collapsed `if let` chains, a match
+guard for the fullscreen `F` key, `then_some` where the value is a plain
+expression, `filter` + `map` for a `filter_map(… .then(…))`; an empty
+`if matches!(…) {}` in `cut_action` removed; and `fit_alpha_crop` moved above
+`spatial.rs`'s test module, unchanged.
+
+## 2026-12-11 — Timeline edge drags close up on release, tweened
+
+Since the lanes close up over removed material (2026-12-10), an edge drag
+re-laid the timeline on every pointer move: a clip trimmed at its start stayed
+pinned to the seam while the pointer walked away, and the clips after a trimmed
+end slid under the pointer mid-gesture. Now the grab freezes the layout
+(`Cut::hold_layout`): material already gone stays closed, material the drag
+removes stays OPEN as empty space (the edge follows the pointer), and material it
+regains opens at once. On mouse-up (`settle_layout`) the gaps the drag opened
+close over `SETTLE_S` (250 ms, smoothstep), so the clips after it are seen moving
+to where they land. `pos`/`source` take a weighted layout (each removed range
+with how far it is closed), so drawing and hit testing follow the tween with no
+second path. Any other edit to the cuts ends the tween at once.
+
 ## 2026-12-10 — Keyframe steps land on keys that sit off the frame grid
 
 ⌥← / ⌥→ on a 4K Matroska clip moved the playhead and left the picture alone, or

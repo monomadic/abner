@@ -11,14 +11,7 @@ Effort estimates come from the 2026-09-04 comparison against switchblade.
 1. *(done 2026-09-04 — see HISTORY.md)*
 2. *(done 2026-09-04 — see HISTORY.md)*
 3. *(done 2026-09-16 — see HISTORY.md)*
-24. **The player's frame grid is the header's rate, not the file's.** `player.rs`
-    names frame `i` as `i * frame_s` and asks FilmCraft for it by that time. A file
-    whose real rate differs (a Matroska clip at 23.98 with a 23.976 header: 301 ms
-    adrift after 30 minutes) gets frame times that disagree with the container's,
-    a frame count that is short, and about one real frame in 6000 that a frame step
-    never shows. Keyframe steps were made to survive it (HISTORY 2026-12-10); the fix
-    is per-frame timestamps from the packet table, as animations already carry in
-    `starts`. Sync and frame precision are the product, so this is first.
+24. *(done 2026-12-13 — see HISTORY.md)*
 
 ## Next
 
@@ -54,6 +47,56 @@ Effort estimates come from the 2026-09-04 comparison against switchblade.
    target as `late_before` from Abner (the rewind window would then need its own decode
    after landing).
 
+26. **One job service for the process** (approved 2026-12-12, REWRITE-TASKS R60).
+    Long-running user work belongs to the process, not to a window: a `Jobs`
+    service owned by `Desktop` (`lib.rs`, beside the shared `registry`). A window
+    submits a `Recipe` (`encode_recovery`) and gets a job id; closing a clip or
+    window never stops a job. The service runs up to `[jobs] parallel` jobs at
+    once, in submission order: a new key in `abner.default.toml` with its
+    `config.rs` field and range check (default 1, today's behaviour; 1 to 8). The
+    preview releases its processor sessions before any job starts
+    (`release_sessions`). The Export page's per-window queue moves onto the
+    service, and every window's Export page shows the whole queue in order with
+    the jobs it submitted marked. Keep the boundary data only: a `Recipe` in, an
+    id and progress and result events out, no window or GPU state, and no
+    assumption that the submitter is a local window. Abner is meant to serve other
+    Abner instances over the network one day, and a remote peer can only submit
+    work described by data. Build no networking for it now. Needs REWRITE-TASKS
+    R8 (jobs wake the loop).
+27. **Move the window-owned long work onto the job service.** The timeline's
+    export and GOP repair (`Cut::start_export`, `start_encode`), the crop export
+    (`App::export_crop`), and every `source_copy` path
+    (`export_timeline_metadata_clips`, the three in `copy_source`,
+    `save_metadata_changes`). Results go back to the window that submitted them,
+    found by window id, if it is still open (`OpenExportAsSource`,
+    `OpenExportsAsSources`, `OpenCopiedSource`); otherwise they stay in the job
+    list. A metadata save's `RefreshSource` goes to every window showing that
+    path. The mask save and Copy Frame as PNG stay window-owned `Job`s
+    (milliseconds; the mask's pixels live with the clip). Carry these over from
+    R60: `copy_sibling` writes straight to its final `…-copy` name, so anything
+    that stops it must remove the partial file; never check a cancel flag inside
+    publishing (`publish_by_rename` claims the name with an empty file first, and
+    the metadata save's last `rename` replaces the source); a stopped export
+    keeps its working file and recovery record, and the job list is where the
+    user discards them.
+28. **Quit and recovery at the process level.** Quitting asks only when a job is
+    running: quit and offer it at the next launch, or wait. Queued-only jobs are
+    already saved on submit (`Record::save`) and come back without a prompt.
+    Recovery on launch moves from each `Runner` (`recover_encodes`) to `Desktop`,
+    so it is offered once, not once per window.
+29. **A job list in the Window menu**, each job with its progress, next to the
+    windows' entries. A dedicated Jobs window only if this and the Export page
+    queue turn out to be too cramped: it costs another `Runner` and GPU surface.
+30. **Background reads stop with their owner** (REWRITE-TASKS R53, question 1).
+    The timeline scan and re-scan, the key index scan, and both thumbnail workers
+    ignore the `Job` flag they are given: they run through `fc::deadlined`, which
+    makes its own flag and raises it only at the deadline. Let `deadlined` take the
+    caller's `Cancel` as well, then pass it from `cut::scan`, `cut::keyframes` and
+    `recent::decoded`. Give `media_io::cues` a flag parameter for the cue read.
+    This also bounds the pile-up R53 found: closing and reopening a clip during a
+    scan, stepping keyframes across clips, and switching the timeline's clip
+    while posters decode (`CutThumbs::reset` clears the 2-job cap).
+
 21. *(done 2026-11-05 — Process Render segment uses the preview cache budget;
     Export supports the enabled chain and selective packet copy; see HISTORY.md)*
 
@@ -71,6 +114,38 @@ Effort estimates come from the 2026-09-04 comparison against switchblade.
    rotation to `-1`, which falls through to no transpose. Switchblade falls back to
    software decode (which autorotates); abner has no fallback chain, so such a clip
    renders unrotated. Rare. Either document it at the match or add the sw fallback.
+32. **A paused window should not redraw 10 times a second.** Measured 2026-12-12
+    (after REWRITE-TASKS R8): a paused `--mask` window on a 720p clip uses 3 to 4%
+    CPU, and a `sample` shows the main thread asleep ~98% of the time and the rest
+    in full frame renders (`Gpu::render`). Two 100 ms beats cause it: the
+    `IDLE_TICK` housekeeping wake in `schedule.rs` (switchblade's, verbatim) ends in
+    `request_redraw`, and `App::tick`'s idle `redraw_at` asks for one too. With
+    both at 1 s the same window read about 0.6% (one reading). Since R8, finished
+    jobs and decoders wake the loop themselves, so the beat can do housekeeping
+    without rendering, and render only when the tick changed something (a dirty
+    flag from `App::tick`) or a deadline asks for it. Before removing the render,
+    list what still relies on it: the Export page's progress (`has_jobs`), the
+    receivers R7 left (`media_io`'s channels, `watermark::Task`, the processor
+    preview worker), the caret blink (`next_blink`, already a deadline), and
+    `notify` lines that expire. Keep `schedule::tests` green and change
+    switchblade's copy only if the owner wants the two to stay identical. Check
+    with `top -pid` on a paused window and on the launch window (the backdrop
+    paces itself at the clip's rate, so it is not idle).
+33. **What item 24 left on the header's rate.** R54 moved the player, frame step
+    and the seek bar's snap onto each clip's real frame times (`grid.rs`). R49's
+    table (REWRITE-TASKS, Phase 9) lists the rest, still on `fps`: the "frame
+    before" subtractions (resume target `duration − 1/fps`, the shell's last-frame
+    clamp, the cut edge's `now − 1/fps`), the frame number in the footer and the
+    timeline (`(t · fps).round()`, read `frame_at` instead), `App::fps_of` (the
+    FIRST clip's rate, still the step's fallback and tolerance), `split_target`'s
+    `ceil(t · fps)` before the scan lands, the Process page's source side
+    (`source_frame` / `source_seek` / `Panel::shown`) and the watermark plan.
+    Animations still keep their own `starts` path beside `Grid`. And one check
+    first: the timeline's `Cut::frames` / `keys`, the exports and GOP repair read
+    the container's raw times, which keep a Matroska file's start offset where the
+    player now uses FilmCraft's rebased ones, so on `offset.mkv` (R54's test clip)
+    the timeline and the export ranges may sit 1.5 s off what is shown. Measure
+    that before anything else here; `video_times` could serve both.
 
 ## Later
 
@@ -89,6 +164,18 @@ Effort estimates come from the 2026-09-04 comparison against switchblade.
     still pulls objc2 0.5 transitively, so upgrading now only duplicates the stack.
     Do it when winit 0.31 ships (0.31.0-beta.2 as of 2026-09-04).
 11. *(done 2026-11-20 — strict all-target Clippy cleanup; see HISTORY.md)*
+31. **Resume an interrupted encode where it stopped.** Recovery today restarts
+    every job except the Matroska remux step, which continues from its
+    checkpoint. Writing encodes as segments joined at keyframes (the GOP repair
+    already works that way) would let a job quit at item 28 continue instead of
+    restarting. Worth it once long renders are common; measure first.
+
+25. **Restructuring, one step at a time.** [REWRITE-NOTES.md](docs/REWRITE-NOTES.md)
+    says what would be organised differently; [REWRITE-TASKS.md](docs/REWRITE-TASKS.md)
+    breaks it into tasks R1 to R60, each one commit, worked in the order its "Order"
+    section gives (not by number). R1 to R7 and R53 are done, and R60 became items
+    26 to 31 here. Item 24 above was its R49 and R54 (done 2026-12-13). Tasks marked "Owner decision", "Deferred"
+    or "Gated" there wait for their condition.
 
 ## Ideas (unscheduled, from the README)
 

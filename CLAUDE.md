@@ -142,7 +142,12 @@ from one to the other, keeping its number.
   `animate`; the hit rect never scales). `App::RecentRow`
   owns the tiles, the atlas-cell bookkeeping and hit testing; the renderer's `thumbs`
   atlas (binding 8, mode 14) holds the frames. See HISTORY 2026-09-30 and 2026-10-20.
-- `src/app.rs` — master clock, modes, input, UI overlay. **Zoom** is photo-style: one
+- `src/app/mod.rs` — master clock, modes, input, UI overlay (page code beside it, each an
+  `impl App` block: `timeline.rs` cut mode, `mask_page.rs`, `crop_page.rs`, `detect.rs`
+  autodetect (each page's own fields are a state struct on `App`: `timeline`,
+  `mask_page`, `crop_page`, `detect`, `launch`, `rail`; what a CLI flag asks
+  for once the app is ready is `pending`), `launch.rs` the launch window, `rail.rs` the sources rail, `shell.rs`
+  `Workspace`, controls, header, transport and footer; `tests.rs` the tests; code two of them call stays in `mod.rs`). **Zoom** is photo-style: one
   shared `(zoom, center)` where `center` is the content point (0..1) held mid-view —
   the default fit leaves a 24-point margin at the nearest canvas edge. New clips
   and workspace changes reset the view to fit. Every video applies the shared
@@ -154,10 +159,18 @@ from one to the other, keeping its number.
   backing scale) — below 1 for a clip smaller than its fit; a pinch never goes lower
   than where it starts, and the footer reads `1:1`. **Speed** (`[`/`]`, `\` resets) just scales the master clock's dt —
   decoders need no notion of rate (backpressure absorbs slow, frame-dropping in
-  `take_upto` absorbs fast). Framestep = exact seek to
-  `t + 0.5/fps` (forward) / `t − 1.5/fps` (back) — half-period offsets so pts rounding
-  can't re-land on the same frame — then the delivered frame's true pts is ADOPTED as
-  `t` (`pending` flags + `take_next`). The clock wraps at the shortest stream duration
+  `take_upto` absorbs fast). **Frames are the file's own** (2026-12-13, `src/grid.rs`):
+  each player builds a `Grid` from FilmCraft's frame start times (`video_times`), so a
+  file whose real rate differs from its header's keeps every frame; where FilmCraft has
+  none it is the header's rate, and a lazily opened Matroska file is exact in the spans
+  read so far and rate-estimated between them (its frame count too, until its end is
+  read). `frame_at` is the frame on screen (last start ≤ t); an exact seek lands on
+  `frame_from` (first start ≥ t − ¼ period), and `Player::seek` snaps only where the
+  frame is known, leaving an unread part to the reader. Framestep = exact seek to the
+  next / previous frame's start on the FOCUSED clip's grid (`Player::grid_frame_time`;
+  the old half-period nudges only until its reader has opened), then the delivered
+  frame's true pts is ADOPTED as `t` (`pending` flags + `take_next`); the seek bar
+  snaps with `grid_snap`. The clock wraps at the shortest stream duration
   and exact-seeks everyone to 0.
   **Seeks coalesce** (2026-10-14): `seek_all` moves `t` at once but, while any
   `Video::seeking` player hasn't landed (`SEEK_SETTLE` bounds the wait), parks the
@@ -234,10 +247,10 @@ from one to the other, keeping its number.
   drawing and pointer hit testing: a numbered source rail, focused inspector,
   Sources/Timeline/Crop/Mask toolbar, contextual controls, canvas, persistent transport and
   status line. The status line is 38px (`STATUS_H = CUT_STATUS_H`) on every page and
-  ends in an **Export** button (`footer_export`, `Action::Export` → `App::export`, the
-  File > Export path; dead when `can_export()` is false), drawn like cut mode's
-  Split / Join / Delete / Save / Render footer buttons (`draw_cut_footer_button`); the Process
-  page paints it after its own footer (`draw_footer_end`). The rail opens at 180px (`SOURCES_DEFAULT_W`, the narrowest Overlay-stage width), the minimum window is 720×480, and
+  holds the **Fullscreen** button (`footer_fullscreen`); cut mode adds its Join / Save
+  Changes / Delete / Repair GOPs buttons there (`draw_cut_footer_button`). **Export**
+  (`Action::Export` → `App::export`, the path File > Export takes, which `can_export()`
+  enables) is the canvas toolbar's trailing button, beside Render (`controls`). The rail opens at 180px (`SOURCES_DEFAULT_W`, the narrowest Overlay-stage width), the minimum window is 720×480, and
   the rail's focused inspector exists only when the rail has room for one source
   card + footer + grip + inspector above its end (`Workspace::detail`) — the list
   never shrinks below a card, and cut mode's rail ends at the transport, so a
@@ -269,7 +282,7 @@ from one to the other, keeping its number.
   selects the clip for editing. In the mini strip (40px pitch),
   `SourceRailLayout` supplies visible rows and card rectangles for both drawing and input, so
   clicks, scroll and keep-visible need no second path. The toggle SLIDES the panel over 200 ms
-  (`rail_slide`, `RAIL_SLIDE_S`): `Workspace::rail` is the width the layout grants this
+  (`rail.slide`, `RAIL_SLIDE_S`): `Workspace::rail` is the width the layout grants this
   frame and `Workspace::panel` the panel's own, with `list`/`inspector` starting at
   `rail - panel` — anchor rail content on `list.x`/`panel`, never on 0/`rail`, or it
   squashes mid-slide. The **right toggle** (`inspector_toggle`, timeline only, 43px in
@@ -310,7 +323,7 @@ from one to the other, keeping its number.
   false, so painting can't run into a drag; `C` again drops it. `S` then writes the mask
   AND the video pixels under it at the same size (`<name>.mask.png` + `<name>.crop.png`). `E` (marquee up) re-encodes the whole clip cut to the same rectangle
   (floored to even sides) as ProRes 422 Proxy, `<name>.crop.mov`, via Filmcraft
-  on a worker (`mask::export_prores`, its own `crop_export` receiver). With the marquee up the mask
+  on a worker (`mask::export_prores`, its own `crop_page.export` job). With the marquee up the mask
   tint is NOT drawn (the footage shows plain, everything outside dimmed near-black at
   `CROP_DIM` 0.95 — linear blending, so lower reads grey). `A`/Shift-A step the ratio
   presets (`ASPECTS`: custom, 16:9, 3:2, 4:3, 1:1, 3:4, 2:3, 9:16, 2.39:1), and the same list is a row of
@@ -336,8 +349,11 @@ from one to the other, keeping its number.
   being the start of the clip after it), `t0` is in that timeline time, and a cut takes no
   width, so a clip trimmed at its start sits where the trim began and every clip after a
   trimmed end sits against it. Never write `(t - t0) * pps` for a source time. An edge is
-  dragged by distance from the grab (`cut_edge_grab`), since the time under the pointer
+  dragged by distance from the grab (`timeline.edge_grab`), since the time under the pointer
   moves as the lanes close; at a seam the pointer's side picks the edge (`cut_edge_at`).
+  The close-up waits for the release (2026-12-11): the grab holds the layout
+  (`Cut::hold_layout`), so what the drag removes is open space until mouse-up, then
+  `settle_layout` closes it over `SETTLE_S`, tweened (`advance_settle` in `tick`).
   Removed material comes back by dragging that edge out, by undo, or by clicking the cut's seam marker on the ruler (`cut_seams`, `Cut::restore_cut`, one undo step; its hover names the removed span). Keyframe snap is the default and the whole point: in
   snaps back, out snaps forward, every kept range starts on a keyframe, and the export
   is a native Filmcraft packet copy; frame snap (`K`) re-encodes and the
@@ -345,7 +361,7 @@ from one to the other, keeping its number.
   Filmcraft audio, 20 peaks/s) and subtitles each load on a worker and are drained by
   `Cut::poll` in `tick`. `App` keeps the model across leaving the mode, and it
   follows its clip (`cut_video`) when clips are added, duplicated or closed; closing its
-  own clip moves it to `App::closed` for ⌘Z. The UI is the second `impl App` block in `app.rs`
+  own clip moves it to `App::closed` for ⌘Z. The UI is `src/app/timeline.rs` (an `impl App` block, with its types; the fields only it reads are `TimelineState`, `App::timeline`)
   (`cut_lanes` is the one geometry for drawing AND hit testing; `Workspace` grows
   `timeline`/`side`, and its `transport` is the 50px scrub toolbar). The panel is the
   board's variation A, "clips on tracks": one clip per kept piece with working grips
@@ -445,7 +461,7 @@ from one to the other, keeping its number.
 (launch + drag-over, Single, Side by side, Difference, Mask, Crop, and the component
 board), rebuilt as editable layers from this code on 2026-09-28. **[FIGMA.md](FIGMA.md)
 is the design ↔ code contract** — read it before implementing from Figma: tokens are
-`app.rs` consts mirrored as Figma variables (alphas differ — linear vs sRGB blending),
+`app/mod.rs` consts mirrored as Figma variables (alphas differ — linear vs sRGB blending),
 components are `build_*` functions, and MCP-generated React/CSS is a spec, never code.
 
 The loaded workspace implements the approved Superdesign draft
@@ -466,7 +482,7 @@ the brand's grid-floor plate under a radial vignette, the mark standing on its m
 horizon with the card's three stacked shadows and a floor reflection, a 3px scanline
 over the art, a `READY` lamp level with the traffic lights, and the foot on the near
 floor (hairline, instruction, formats between a blue and a red tick). The card's geometry notes
-and `app.rs`'s launch constants are the same numbers, so change them together. Under
+and `app/mod.rs`'s launch constants are the same numbers, so change them together. Under
 900×520 it falls back to the bare mark on the flat clear — the card's own rule, because
 below that the plate's vanishing point leaves the frame. The shadow is the single
 documented exception to the brand book's "no drop shadow on the lockup".
@@ -530,7 +546,8 @@ shadow, a gradient, round-capped lines, a text effect.
 - Building needs no ffmpeg headers or libraries: decoding is FilmCraft's pure-Rust codecs,
   git-pinned in `Cargo.toml` to a fork revision one commit past switchblade's (it carries the
   VP9 and AV1 VideoToolbox decoders until storytold/filmcraft#2180 and #2608 merge, and on
-  top, branch `abner-hevc-main10`, `VtProfile::HevcMain10` for the export's Main 10; move the
+  top, branch `abner-hevc-main10`, `VtProfile::HevcMain10` for the export's Main 10, and on
+  that, branch `abner-video-times`, `MediaSource::video_times` for the frame grid; move the
   pin to upstream `main` once all of them are there, together with switchblade's). Startup probing, preview
   color validation, thumbnails and waveform decoding need no FFmpeg/FFprobe process.
   Native export, text subtitle extraction and decoded-frame inspection live in `src/media_io.rs`;

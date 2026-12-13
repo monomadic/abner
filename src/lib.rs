@@ -26,6 +26,8 @@ mod watermark;
 mod spatial;
 mod open;
 mod fc;
+mod grid;
+mod job;
 mod player;
 #[cfg(test)]
 mod native_decode_tests;
@@ -509,11 +511,12 @@ struct Runner {
 }
 
 impl Runner {
-    fn new(owner: u64, app: App, config: &config::Config) -> Self {
+    fn new(owner: u64, mut app: App, config: &config::Config) -> Self {
         let waker = waker::Waker::new();
         let worker_waker = waker.clone();
         let notify: player::Notify = Arc::new(move || worker_waker.wake());
         for video in &app.videos { video.player.set_notify(notify.clone()); }
+        app.set_wake(notify.clone());
         let title = title_for(&app.videos);
         Self {
             owner,

@@ -17,7 +17,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+#[cfg(test)]
+use std::sync::mpsc::channel;
+use crate::job::{Job, Stream, take};
+use crate::player::Notify;
 use serde::{Deserialize, Serialize};
 
 /// Waveform resolution: peaks per second of audio.
@@ -26,6 +29,8 @@ pub const WAVE_HZ: f64 = 20.0;
 const WAVE_RATE: usize = 4000;
 /// Two times closer than this are the same boundary.
 const EPS: f64 = 1e-3;
+/// How long the gaps an edge drag opened take to close after the release.
+pub const SETTLE_S: f64 = 0.25;
 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,8 +154,8 @@ fn parse_frame(line: &str) -> Option<FrameInfo> {
 }
 
 /// Decode and stream native metadata in small batches, checking cancellation between packets.
-fn read_frames(path: &Path, cancel: &AtomicBool, tx: std::sync::mpsc::Sender<Vec<FrameInfo>>) {
-    if let Err(e) = crate::media_io::inspect(path, cancel, |batch| tx.send(batch).is_ok()) {
+fn read_frames(path: &Path, cancel: &AtomicBool, send: &dyn Fn(Vec<FrameInfo>) -> bool) {
+    if let Err(e) = crate::media_io::inspect(path, cancel, send) {
         log::warn!("frame inspection: {e}");
     }
 }
@@ -189,10 +194,9 @@ pub struct Cut {
     pub gops: Vec<Gop>,
     pub frames: Vec<f64>,
     pub frame_info: Vec<FrameInfo>,
-    frame_rx: Option<Receiver<Vec<FrameInfo>>>,
-    frame_cancel: Arc<AtomicBool>,
+    frame_rx: Option<Stream<Vec<FrameInfo>>>,
     frame_zoom_limit: f64,
-    encode: Option<Receiver<Result<PathBuf, String>>>,
+    encode: Option<Job<Result<PathBuf, String>>>,
     pub reload: Option<PathBuf>,
     pub chapters: Vec<Chapter>,
     /// Chapters were added here, so an export has something to write even
@@ -213,31 +217,40 @@ pub struct Cut {
     pub status: String,
     edit: Edit,
     undo: Vec<Edit>,
-    scan: Option<Receiver<Result<Scan, String>>>,
-    cue_rx: Option<Receiver<Vec<Cue>>>,
-    wave_rx: Option<Receiver<Vec<u8>>>,
-    export: Option<Receiver<Result<Vec<PathBuf>, String>>>,
+    /// The removed ranges as they stood when an edge was grabbed. While it
+    /// is set, the lanes close up only over material that was ALREADY gone
+    /// then: what the drag removes stays open as empty space until the
+    /// gesture ends (`hold_layout` / `settle_layout`).
+    held: Option<Vec<(f64, f64)>>,
+    /// After the release: how far (0..1, `SETTLE_S`) the gaps the drag
+    /// opened have closed, and the cuts it settles (another edit ends it).
+    settle: Option<(f64, Vec<(f64, f64)>)>,
+    scan: Option<Job<Result<Scan, String>>>,
+    cue_rx: Option<Job<Vec<Cue>>>,
+    wave_rx: Option<Stream<Vec<u8>>>,
+    export: Option<Job<Result<Vec<PathBuf>, String>>>,
     pub exported: Vec<PathBuf>,
     /// Cancels Filmcraft waveform decoding when the mode is dropped.
     cancel: Arc<AtomicBool>,
+    /// Called by every `Job` the model spawns when it finishes (`App::wake`).
+    wake: Notify,
 }
 
 impl Drop for Cut {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
-        self.frame_cancel.store(true, Ordering::Relaxed);
     }
 }
 
 impl Cut {
     /// The model alone, no workers: what the tests drive.
-    pub fn new(path: &Path, duration: f64) -> Self {
+    pub fn new(path: &Path, duration: f64, wake: Notify) -> Self {
         Self {
             path: path.to_path_buf(),
             duration,
             keys: Vec::new(),
             gops: Vec::new(),
-            frame_info: Vec::new(), frame_rx: None, frame_cancel: Arc::new(AtomicBool::new(false)),
+            frame_info: Vec::new(), frame_rx: None,
             frames: Vec::new(), frame_zoom_limit: 600.0, encode: None, reload: None,
             chapters: Vec::new(),
             chapters_edited: false,
@@ -252,40 +265,37 @@ impl Cut {
             status: String::new(),
             edit: Edit::default(),
             undo: Vec::new(),
+            held: None,
+            settle: None,
             scan: None,
             cue_rx: None,
             wave_rx: None,
             export: None, exported: Vec::new(),
             cancel: Arc::new(AtomicBool::new(false)),
+            wake,
         }
     }
 
     /// The model plus its three readers, each on a worker.
-    pub fn open(path: &Path, duration: f64) -> Self {
-        let mut cut = Self::new(path, duration);
+    pub fn open(path: &Path, duration: f64, wake: Notify) -> Self {
+        let mut cut = Self::new(path, duration, wake);
         if let Err(error) = cut.load_project() {
             log::warn!("timeline project could not load: {error}");
             cut.status = format!("Timeline project could not load: {error}");
         }
-        let (tx, rx) = channel();
         let p = path.to_path_buf();
-        std::thread::spawn(move || {
-            let _ = tx.send(scan(&p).map_err(|e| e.to_string()));
-        });
-        cut.scan = Some(rx);
-        let (tx, rx) = channel();
+        cut.scan = Some(Job::spawn(&cut.wake, move |_cancel| {
+            scan(&p).map_err(|e| e.to_string())
+        }));
         let p = path.to_path_buf();
-        std::thread::spawn(move || {
-            let _ = tx.send(read_cues(&p));
-        });
-        cut.cue_rx = Some(rx);
-        let (tx, rx) = channel();
+        cut.cue_rx = Some(Job::spawn(&cut.wake, move |_cancel| {
+            read_cues(&p)
+        }));
         let p = path.to_path_buf();
         let cancel = cut.cancel.clone();
-        std::thread::spawn(move || {
-            read_wave(&p, &cancel, &tx);
-        });
-        cut.wave_rx = Some(rx);
+        cut.wave_rx = Some(Stream::spawn(&cut.wake, move |_stream_cancel, send| {
+            read_wave(&p, &cancel, send);
+        }));
         cut.start_frame_reader();
         cut
     }
@@ -354,12 +364,11 @@ impl Cut {
     }
 
     fn start_frame_reader(&mut self) {
-        self.frame_cancel.store(true, Ordering::Relaxed);
-        self.frame_cancel = Arc::new(AtomicBool::new(false));
+        // Dropping the old reader's `Stream` raises its flag.
+        self.frame_rx = None;
         self.frame_info.clear();
-        let (tx, rx) = channel(); self.frame_rx = Some(rx);
-        let path = self.path.clone(); let cancel = self.frame_cancel.clone();
-        std::thread::spawn(move || read_frames(&path, &cancel, tx));
+        let path = self.path.clone();
+        self.frame_rx = Some(Stream::spawn(&self.wake, move |cancel, send| read_frames(&path, cancel.flag(), send)));
     }
 
     pub fn scanning(&self) -> bool {
@@ -375,14 +384,12 @@ impl Cut {
     }
 
     /// Take whatever the workers have finished.
+    /// Use the loop's waker for jobs spawned from now on (`App::set_wake`).
+    pub fn set_wake(&mut self, wake: Notify) {
+        self.wake = wake;
+    }
+
     pub fn poll(&mut self) {
-        fn take<T>(slot: &mut Option<Receiver<T>>) -> Option<Option<T>> {
-            match slot.as_ref()?.try_recv() {
-                Ok(v) => { *slot = None; Some(Some(v)) }
-                Err(TryRecvError::Disconnected) => { *slot = None; Some(None) }
-                Err(TryRecvError::Empty) => None,
-            }
-        }
         match take(&mut self.scan) {
             Some(Some(Ok(scan))) => {
                 if !self.chapters_edited { self.chapters = scan.chapters; }
@@ -399,19 +406,14 @@ impl Cut {
             Some(None) => self.status = "Keyframe scan failed: worker stopped".into(),
             None => {}
         }
-        if let Some(rx) = &self.frame_rx {
-            loop {
-                match rx.try_recv() {
-                    Ok(mut batch) => {
+        if let Some(stream) = &mut self.frame_rx {
+            let ended = stream.drain(|mut batch| {
                         batch.sort_by(|a,b| a.pts.total_cmp(&b.pts));
                         let reordered = self.frame_info.last().zip(batch.first()).is_some_and(|(a,b)| a.pts > b.pts);
                         self.frame_info.append(&mut batch);
                         if reordered { self.frame_info.sort_by(|a,b| a.pts.total_cmp(&b.pts)); }
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => { self.frame_rx = None; break; }
-                }
-            }
+            });
+            if ended { self.frame_rx = None; }
         }
         if let Some(Some(cues)) = take(&mut self.cue_rx) {
             self.cues = cues;
@@ -419,14 +421,9 @@ impl Cut {
         // The waveform arrives in batches, so it fills in left to right while
         // a long file's audio is still being decoded. The lane says "reading"
         // only until the worker ends.
-        if let Some(rx) = &self.wave_rx {
-            loop {
-                match rx.try_recv() {
-                    Ok(mut batch) => self.wave.append(&mut batch),
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => { self.wave_rx = None; break; }
-                }
-            }
+        if let Some(stream) = &mut self.wave_rx {
+            let ended = stream.drain(|mut batch| self.wave.append(&mut batch));
+            if ended { self.wave_rx = None; }
         }
         match take(&mut self.encode) {
             Some(Some(Ok(path))) => {
@@ -434,8 +431,7 @@ impl Cut {
                 self.start_frame_reader();
                 self.reload = Some(path.clone());
                 self.status = "Encoded split GOPs; original source preserved".into();
-                let (tx, rx) = channel(); self.scan = Some(rx);
-                std::thread::spawn(move || { let _ = tx.send(scan(&path).map_err(|e| e.to_string())); });
+                self.scan = Some(Job::spawn(&self.wake, move |_cancel| scan(&path).map_err(|e| e.to_string())));
             }
             Some(Some(Err(e))) => self.status = format!("Encode failed: {e}"),
             Some(None) => self.status = "Encode failed: worker stopped".into(),
@@ -1015,23 +1011,92 @@ impl Cut {
         (at < b).then_some((a, b))
     }
 
+    /// Grabbing an edge: from now until `settle_layout`, the lanes keep
+    /// open whatever the drag removes, so nothing jumps under the pointer.
+    pub fn hold_layout(&mut self) {
+        self.held = Some(self.edit.cuts.clone());
+        self.settle = None;
+    }
+
+    /// The gesture ended: the gaps it opened close over `SETTLE_S`
+    /// (`advance_settle`), showing which clips move where.
+    pub fn settle_layout(&mut self) {
+        if self.held.is_some() { self.settle = Some((0.0, self.edit.cuts.clone())); }
+    }
+
+    /// Step the closing gaps by `dt` seconds; true while they are moving.
+    pub fn advance_settle(&mut self, dt: f64) -> bool {
+        let Some((p, cuts)) = &mut self.settle else { return false };
+        *p += dt / SETTLE_S;
+        if *p >= 1.0 || *cuts != self.edit.cuts {
+            self.settle = None;
+            self.held = None;
+            return false;
+        }
+        true
+    }
+
+    /// The gaps are closing (the window needs frames until they have).
+    pub fn settling(&self) -> bool {
+        self.settle.is_some()
+    }
+
+    /// The removed ranges the axis closes up over, each with how far it is
+    /// closed (1 = takes no width). `None` = every cut, fully closed.
+    fn layout(&self) -> Option<Vec<(f64, f64, f64)>> {
+        let held = self.held.as_ref()?;
+        let closing = match &self.settle {
+            Some((_, cuts)) if *cuts != self.edit.cuts => return None,
+            Some((p, _)) => { let t = p.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+            None => 0.0,
+        };
+        let mut out = Vec::new();
+        for &(a, b) in &self.edit.cuts {
+            // What of this cut was already gone at the grab stays closed;
+            // the rest is the drag's, open (or closing).
+            let mut at = a;
+            let mut old: Vec<(f64, f64)> = held.iter().map(|h| (h.0.max(a), h.1.min(b))).filter(|h| h.1 - h.0 > 1e-9).collect();
+            old.sort_by(|x, y| x.0.total_cmp(&y.0));
+            for (ha, hb) in old {
+                if ha - at > 1e-9 { out.push((at, ha, closing)); }
+                out.push((ha, hb, 1.0));
+                at = hb;
+            }
+            if b - at > 1e-9 { out.push((at, b, closing)); }
+        }
+        out.retain(|r| r.2 > 1e-9);
+        Some(out)
+    }
+
     /// Source time to timeline time. The lanes close up over removed
     /// material: a cut takes no width, so every kept clip sits against the
-    /// one before it and a time inside a cut is the seam it left.
+    /// one before it and a time inside a cut is the seam it left. While an
+    /// edge is held, what the drag removed is still open (`layout`).
     pub fn pos(&self, t: f64) -> f64 {
-        t - self.edit.cuts.iter().map(|c| (t.min(c.1) - c.0).max(0.0)).sum::<f64>()
+        match self.layout() {
+            None => t - self.edit.cuts.iter().map(|c| (t.min(c.1) - c.0).max(0.0)).sum::<f64>(),
+            Some(l) => t - l.iter().map(|c| (t.min(c.1) - c.0).max(0.0) * c.2).sum::<f64>(),
+        }
     }
 
     /// Timeline time back to source time. A seam is the start of the clip
     /// after it; past the last kept frame is that clip's end.
     pub fn source(&self, u: f64) -> f64 {
+        let ranges = self.layout().unwrap_or_else(|| self.edit.cuts.iter().map(|c| (c.0, c.1, 1.0)).collect());
         let (mut at, mut left, mut last) = (0.0, u.max(0.0), 0.0);
-        for c in &self.edit.cuts {
-            let keep = (c.0 - at).max(0.0);
+        for &(a, b, closed) in &ranges {
+            let keep = (a - at).max(0.0);
             if left < keep - EPS { return at + left; }
-            if keep > EPS { last = c.0; }
+            if keep > EPS { last = a; }
             left = (left - keep).max(0.0);
-            at = c.1;
+            // A range still partly open takes its share of width.
+            let open = (b - a) * (1.0 - closed);
+            if open > EPS {
+                if left < open { return a + left / (1.0 - closed); }
+                left -= open;
+                last = b;
+            }
+            at = b;
         }
         if self.duration - at > EPS { (at + left).min(self.duration) } else { last }
     }
@@ -1153,8 +1218,7 @@ impl Cut {
             Ok(job) => job,
             Err(error) => { self.status = format!("Could not save encode: {error:#}"); return; }
         };
-        let (tx, rx) = channel(); self.encode = Some(rx);
-        std::thread::spawn(move || { let _ = tx.send(job.run(&cancel, &warnings).map_err(|e| e.to_string())); });
+        self.encode = Some(Job::spawn(&self.wake, move |_job_cancel| job.run(&cancel, &warnings).map_err(|e| e.to_string())));
     }
 
     // ---- export ----
@@ -1202,13 +1266,10 @@ impl Cut {
                 Err(error) => { self.status = format!("Could not save encode: {error:#}"); return; }
             }
         }
-        let (tx, rx) = channel();
-        self.export = Some(rx);
-        std::thread::spawn(move || {
-            let result = jobs.into_iter().map(|job| job.run(&Default::default(), &warnings)).collect::<anyhow::Result<Vec<_>>>()
-                .map_err(|e| format!("{e:#}"));
-            let _ = tx.send(result);
-        });
+        self.export = Some(Job::spawn(&self.wake, move |_cancel| {
+            jobs.into_iter().map(|job| job.run(&Default::default(), &warnings)).collect::<anyhow::Result<Vec<_>>>()
+                .map_err(|e| format!("{e:#}"))
+        }));
     }
 }
 
@@ -1422,7 +1483,7 @@ fn parse_srt(text: &str) -> Vec<Cue> {
 
 /// Filmcraft's first audio stream on the presentation clock, mixed to mono at 4 kHz.
 /// Bounded requests retain streaming memory use; cancellation is checked between packets/blocks.
-fn read_wave(path: &Path, cancel: &Arc<AtomicBool>, tx: &std::sync::mpsc::Sender<Vec<u8>>) {
+fn read_wave(path: &Path, cancel: &Arc<AtomicBool>, send: &dyn Fn(Vec<u8>) -> bool) {
     if cancel.load(Ordering::Relaxed) {
         return;
     }
@@ -1476,13 +1537,13 @@ fn read_wave(path: &Path, cancel: &Arc<AtomicBool>, tx: &std::sync::mpsc::Sender
                     count = 0;
                 }
             }
-            if peaks.len() >= WAVE_HZ as usize * 10 && tx.send(std::mem::take(&mut peaks)).is_err()
+            if peaks.len() >= WAVE_HZ as usize * 10 && !send(std::mem::take(&mut peaks))
             {
                 return;
             }
         }
         if !cancel.load(Ordering::Relaxed) && !peaks.is_empty() {
-            let _ = tx.send(peaks);
+            send(peaks);
         }
     });
 }
@@ -1560,28 +1621,28 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("abner_save_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let clip = dir.join("source.mp4");
-        let mut cut = Cut::new(&clip, 10.0);
+        let mut cut = Cut::new(&clip, 10.0, std::sync::Arc::new(|| {}));
         cut.edit.cuts = vec![(2.0, 3.0)];
         cut.edit.splits = vec![1.0, 5.0];
         cut.snap = Snap::Frame;
         cut.chapters = vec![Chapter { start: 4.0, title: "Scene".into(), uid: Some(7) }];
         cut.chapters_edited = true;
         let sidecar = cut.save_project().unwrap();
-        let mut reopened = Cut::new(&clip, 10.0);
+        let mut reopened = Cut::new(&clip, 10.0, std::sync::Arc::new(|| {}));
         reopened.load_project().unwrap();
         assert_eq!(reopened.edit, cut.edit);
         assert_eq!(reopened.snap, Snap::Frame);
         assert_eq!(reopened.chapters[0].title, "Scene");
         assert_eq!(reopened.chapters[0].uid, Some(7), "the source chapter's identity survives a save");
         assert!(reopened.chapters_edited);
-        assert!(Cut::new(&clip, 12.0).load_project().is_err());
+        assert!(Cut::new(&clip, 12.0, std::sync::Arc::new(|| {})).load_project().is_err());
         std::fs::remove_file(sidecar).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
     fn gop_selection_and_zoom_ceiling_do_not_expand_to_the_clip() {
-        let mut c=Cut::new(Path::new("test.mp4"),0.1);
+        let mut c=Cut::new(Path::new("test.mp4"),0.1, std::sync::Arc::new(|| {}));
         c.set_keys(vec![0.0,0.04,0.08]);
         assert_eq!(c.gop_at(0.04),Some((0.04,0.08)));
         assert_eq!(c.gop_at(0.099),Some((0.08,0.1)));
@@ -1603,7 +1664,8 @@ mod tests {
             "testsrc2=size=160x90:rate=1:duration=8", "-c:v", "libx264", "-g", "4", "-bf", "2",
             "-sc_threshold", "0"]).arg(&path).status().unwrap().success());
         let (tx, rx) = channel();
-        read_frames(&path, &AtomicBool::new(false), tx);
+        read_frames(&path, &AtomicBool::new(false), &|b| tx.send(b).is_ok());
+        drop(tx);
         let frames: Vec<_> = rx.into_iter().flatten().collect();
         assert_eq!(frames.len(), 8);
         assert!(frames.windows(2).all(|p| p[0].pts < p[1].pts));
@@ -1613,14 +1675,14 @@ mod tests {
         assert!(parse_frame("best_effort_timestamp_time=N/A|pict_type=B").is_none());
         let cancel = AtomicBool::new(true);
         let (tx, _rx) = channel();
-        read_frames(&path, &cancel, tx);
+        read_frames(&path, &cancel, &|b| tx.send(b).is_ok());
     }
 
     use super::*;
 
     /// 60 s with a keyframe every 2 s, and one 6 s GOP at 40–46.
     fn model() -> Cut {
-        let mut cut = Cut::new(Path::new("/tmp/clip.mp4"), 60.0);
+        let mut cut = Cut::new(Path::new("/tmp/clip.mp4"), 60.0, std::sync::Arc::new(|| {}));
         cut.set_keys((0..30).map(|i| i as f64 * 2.0).filter(|k| !(*k > 40.0 && *k < 46.0)).collect());
         cut
     }
@@ -1644,7 +1706,7 @@ mod tests {
 
     #[test]
     fn split_encoding_requires_complete_ip_only_gop() {
-        let mut cut = Cut::new(Path::new("source.mp4"), 2.0);
+        let mut cut = Cut::new(Path::new("source.mp4"), 2.0, std::sync::Arc::new(|| {}));
         cut.keys = vec![0.0, 1.0];
         cut.gops = vec![Gop { start: 0.0, end: 1.0, packets: 4, bytes: 100 }];
         cut.frames = vec![0.0, 0.25, 0.5, 0.75];
@@ -1899,10 +1961,10 @@ mod tests {
             assert!(gop.bytes > 0);
             assert!((gop.end - gop.start - 1.0).abs() < 1e-5);
         }
-        let mut cut = Cut::new(&clip, 6.0);
+        let mut cut = Cut::new(&clip, 6.0, std::sync::Arc::new(|| {}));
         cut.set_keys(found.keys);
         let (tx, rx) = channel();
-        read_wave(&clip, &Arc::new(AtomicBool::new(false)), &tx);
+        read_wave(&clip, &Arc::new(AtomicBool::new(false)), &|b| tx.send(b).is_ok());
         drop(tx);
         let wave: Vec<u8> = rx.iter().flatten().collect();
         assert!((wave.len() as f64 - 6.0 * WAVE_HZ).abs() <= 4.0, "{} peaks", wave.len());
@@ -1964,7 +2026,7 @@ mod tests {
 
     #[test]
     fn gop_stats_name_the_median_and_the_longest() {
-        let mut c = Cut::new(Path::new("x.mp4"), 30.0);
+        let mut c = Cut::new(Path::new("x.mp4"), 30.0, std::sync::Arc::new(|| {}));
         assert!(c.gop_stats().is_none());
         c.set_keys(vec![0.0, 2.0, 4.0, 10.0, 12.0]);
         assert_eq!(c.gop_stats(), Some((5, 2.0, 6.0)));
@@ -1972,7 +2034,7 @@ mod tests {
 
     #[test]
     fn added_chapters_sort_refuse_near_duplicates_and_move_with_the_cuts() {
-        let mut c = Cut::new(Path::new("x.mp4"), 60.0);
+        let mut c = Cut::new(Path::new("x.mp4"), 60.0, std::sync::Arc::new(|| {}));
         assert_eq!(c.add_chapter(30.0), Some(1));
         assert_eq!(c.add_chapter(10.0), Some(1), "inserted in time order");
         assert_eq!(c.add_chapter(10.3), None, "within half a second of one that exists");
@@ -1996,7 +2058,7 @@ mod tests {
 
     #[test]
     fn restoring_a_cut_keeps_its_ends_as_splits_and_undoes_in_one_step() {
-        let mut c = Cut::new(Path::new("x.mp4"), 60.0);
+        let mut c = Cut::new(Path::new("x.mp4"), 60.0, std::sync::Arc::new(|| {}));
         c.edit.cuts = vec![(10.0, 20.0), (40.0, 50.0)];
         let before = c.edit.clone();
         assert_eq!(c.restore_cut(0), Some((10.0, 20.0)));
@@ -2019,8 +2081,8 @@ mod native_wave_tests {
         let a=mux.add_track(TrackConfig::new(SampleEntry::pcm(PcmConfig{bits:16,float:false,big_endian:false,signed:true,channels:2,sample_rate:4000.}),4000)).unwrap();
         let mut data=Vec::new();for (left,right,count) in [(8192i16,8192i16,200),(16384,16384,200),(32767,-32767,200),(1000,1000,100)]{for _ in 0..count{data.extend_from_slice(&left.to_le_bytes());data.extend_from_slice(&right.to_le_bytes());}}
         mux.write_sample(a,WriteSample{data:&data,duration:700,composition_offset:0,is_sync:true}).unwrap();mux.finish().unwrap();
-        let(tx,rx)=channel();read_wave(&path,&Arc::new(AtomicBool::new(false)),&tx);drop(tx);let peaks:Vec<_>=rx.iter().flatten().collect();assert_eq!(peaks,vec![64,128,0]);
-        let(tx,rx)=channel();read_wave(Path::new("missing"),&Arc::new(AtomicBool::new(true)),&tx);drop(tx);assert!(rx.iter().next().is_none());std::fs::remove_file(path).unwrap();
+        let(tx,rx)=channel();read_wave(&path,&Arc::new(AtomicBool::new(false)),&|b|tx.send(b).is_ok());drop(tx);let peaks:Vec<_>=rx.iter().flatten().collect();assert_eq!(peaks,vec![64,128,0]);
+        let(tx,rx)=channel();read_wave(Path::new("missing"),&Arc::new(AtomicBool::new(true)),&|b|tx.send(b).is_ok());drop(tx);assert!(rx.iter().next().is_none());std::fs::remove_file(path).unwrap();
     }
 }
 
@@ -2030,7 +2092,7 @@ mod native_wave_tests {
     /// lanes place them with `pos`, and that is the time an export gives them.
     #[test]
     fn chapters_and_cues_move_with_their_frames() {
-        let mut cut = Cut::new(Path::new("test.mp4"), 12.);
+        let mut cut = Cut::new(Path::new("test.mp4"), 12., std::sync::Arc::new(|| {}));
         cut.snap = Snap::Frame;
         cut.chapters = [0.5, 2.5, 4., 6.5, 11.].iter().enumerate()
             .map(|(i, t)| Chapter { start: *t, title: format!("Chapter {}", i + 1), uid: None }).collect();
@@ -2070,7 +2132,7 @@ mod native_wave_tests {
     /// sits against it.
     #[test]
     fn the_timeline_closes_up_over_cuts() {
-        let mut cut = Cut::new(Path::new("test.mp4"), 10.);
+        let mut cut = Cut::new(Path::new("test.mp4"), 10., std::sync::Arc::new(|| {}));
         cut.snap = Snap::Frame;
         cut.split(4.);
         cut.split(7.);
@@ -2095,9 +2157,49 @@ mod native_wave_tests {
         assert_eq!(cut.t0, 4.);
     }
 
+    /// An edge drag leaves what it removes as open space until the release,
+    /// then the gap closes over SETTLE_S; material already gone at the grab
+    /// stays closed throughout, and regained material opens at once.
+    #[test]
+    fn an_edge_drag_holds_its_gap_open_until_the_release() {
+        let mut cut = Cut::new(Path::new("test.mp4"), 10., std::sync::Arc::new(|| {}));
+        cut.snap = Snap::Frame;
+        cut.split(4.);
+        cut.split(7.);
+        assert_eq!(cut.trim_clip(3., false), Some((3., 4.)));
+        // Grab the middle clip's start (4) and trim it to 5.
+        cut.begin_trim();
+        cut.hold_layout();
+        assert_eq!(cut.move_edge(4., 5.), 5.);
+        assert_eq!(cut.cuts(), [(3., 5.)]);
+        // The old cut (3..4) is still closed; the drag's second (4..5) is open.
+        assert_eq!((cut.pos(4.), cut.pos(5.), cut.pos(10.)), (3., 4., 9.));
+        assert_eq!((cut.source(3.5), cut.source(4.)), (4.5, 5.));
+        assert!(!cut.settling(), "nothing moves while the edge is held");
+        // Released: half-way it is half closed (smoothstep), then gone.
+        cut.settle_layout();
+        assert!(cut.advance_settle(SETTLE_S / 2.));
+        assert!((cut.pos(5.) - 3.5).abs() < 1e-9);
+        assert!((cut.source(cut.pos(4.5)) - 4.5).abs() < 1e-9, "a partly open range inverts");
+        assert!(!cut.advance_settle(SETTLE_S));
+        assert_eq!((cut.pos(5.), cut.pos(10.)), (3., 8.));
+        // Dragging back out regains material: it opens at once.
+        cut.begin_trim();
+        cut.hold_layout();
+        assert_eq!(cut.move_edge(5., 4.5), 4.5);
+        assert_eq!((cut.pos(4.5), cut.pos(5.)), (3., 3.5));
+        // Another edit mid-settle ends the tween: the axis is the edit's.
+        cut.settle_layout();
+        assert!(cut.advance_settle(0.01));
+        cut.split(8.);
+        cut.trim_clip(9., true);
+        assert!(!cut.advance_settle(0.01));
+        assert_eq!(cut.pos(4.5), 3.);
+    }
+
     #[test]
     fn pipeline_ranges_follow_split_trim_clear_and_undo() {
-        let mut cut = Cut::new(Path::new("test.mp4"), 10.);
+        let mut cut = Cut::new(Path::new("test.mp4"), 10., std::sync::Arc::new(|| {}));
         let stages = vec![("test.stage".into(), serde_json::json!({"mix": 0.75}))];
         cut.split(4.);
         cut.set_pipeline(crate::spatial::ClipPipeline { start: 4., end: 10., stages: stages.clone(), presets: Default::default() });
@@ -2116,7 +2218,7 @@ mod native_wave_tests {
     }
 
     #[test] fn crops_inherit_split_trim_undo_and_round_trip() {
-        let mut cut=Cut::new(Path::new("test.mp4"),10.);
+        let mut cut=Cut::new(Path::new("test.mp4"),10., std::sync::Arc::new(|| {}));
         let full=crate::mask::Crop{x:0.,y:0.,w:320.,h:180.};
         let crop=crate::mask::Crop{x:40.,y:20.,w:120.,h:100.};
         cut.inherit_crop(Some(full));cut.split(5.);cut.set_crop(5.,10.,crop);

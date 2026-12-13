@@ -235,13 +235,13 @@ impl MediaSource for Animation {
                 canvas_rows(pixels, w, chunk.rect).zip(frame.0.chunks_exact(frame_stride))
             {
                 if !frame.1 {
-                    for (dst, src) in dst.chunks_exact_mut(4).zip(src.chunks_exact(3)) {
+                    for (dst, src) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<3>().0) {
                         dst.copy_from_slice(&[src[0], src[1], src[2], 255]);
                     }
                 } else if chunk.replace {
                     dst.copy_from_slice(src);
                 } else {
-                    for (dst, src) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                    for (dst, src) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
                         blend_pixel(dst, src);
                     }
                 }
@@ -367,7 +367,7 @@ impl<W: Write + Seek> Writer<W> {
             "WebP frame duration is out of range"
         );
         let [w, h] = dims;
-        self.alpha |= rgba.chunks_exact(4).any(|pixel| pixel[3] != 255);
+        self.alpha |= rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 255);
         self.encoded.clear();
         WebPEncoder::new(&mut self.encoded).encode(rgba, w, h, ColorType::Rgba8)?;
         // The still encoder writes a padded VP8L chunk after the 12-byte RIFF header.

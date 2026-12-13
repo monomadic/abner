@@ -400,9 +400,9 @@ pub(super) fn detect_checked(
         }
         if scale == 1 && blend::contradicts(
             frames, &component, &maps.opacity, [ox, oy, w],
-            frontier.iter().filter_map(|&(p, d)| {
-                (d > 0 && !bar[p] && ranges[p] >= 0.04).then(|| [x0 + p % cw, y0 + p / cw])
-            }),
+            frontier.iter()
+                .filter(|&&(p, d)| d > 0 && !bar[p] && ranges[p] >= 0.04)
+                .map(|&(p, _)| [x0 + p % cw, y0 + p / cw]),
             checkpoint,
         )? {
             if maps.blend_veto.is_empty() {

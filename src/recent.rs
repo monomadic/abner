@@ -20,7 +20,7 @@
 //! group's stack; a group with no file left drops out of the row.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
+use crate::job::Job;
 use std::time::Duration;
 
 use crate::probe::{self, VideoInfo};
@@ -222,20 +222,20 @@ pub type ThumbResult = (PathBuf, Result<Thumb, String>);
 
 /// Probe each path and pull its thumbnail, one worker per file. Results
 /// arrive in whatever order they finish.
-pub fn spawn_thumbs(paths: &[PathBuf]) -> Receiver<ThumbResult> {
-    let (tx, rx) = channel();
+pub fn spawn_thumbs(paths: &[PathBuf], wake: &crate::player::Notify) -> Vec<Job<ThumbResult>> {
+    let mut jobs = Vec::with_capacity(paths.len());
     for path in paths.iter().cloned() {
-        let tx = tx.clone();
-        let fallback = (tx.clone(), path.clone());
-        let spawned = std::thread::Builder::new().name("recent-thumb".into()).spawn(move || {
+        let fallback = path.clone();
+        let spawned = Job::spawn_named("recent-thumb", wake, move |_cancel| {
             let result = thumb(&path).map_err(|e| format!("{e:#}"));
-            let _ = tx.send((path, result));
+            (path, result)
         });
-        if spawned.is_err() {
-            let _ = fallback.0.send((fallback.1, Err("could not start a worker".into())));
-        }
+        jobs.push(match spawned {
+            Ok(job) => job,
+            Err(_) => Job::ready((fallback, Err("could not start a worker".into()))),
+        });
     }
-    rx
+    jobs
 }
 
 fn thumb(path: &Path) -> anyhow::Result<Thumb> {
