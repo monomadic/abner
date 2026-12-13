@@ -875,6 +875,8 @@ impl Page {
             .any(|page| page.busy() && page.record.as_ref() == Some(&recipe.dest)), "Output is already queued");
         let record = Record::save(&recipe, previous)?;
         let recovered = previous.is_some();
+        // What the finished output records about how it was made (`pipeline`).
+        let snapshot = recipe.clone();
         let Recipe { dest, operation, .. } = recipe;
         self.archive();
         self.record = Some(dest.clone());
@@ -1023,6 +1025,13 @@ impl Page {
                 Ok((dest, warnings))
             }))
             .unwrap_or_else(|_| Err("Export worker panicked".into()));
+            let result = result.map(|(dest, mut warnings)| {
+                let registry = registry.lock().ok();
+                if let Some(w) = crate::pipeline::stamp(&snapshot, &dest, Some(&info), registry.as_deref()) {
+                    warnings.push(w);
+                }
+                (dest, warnings)
+            });
             if (result.is_ok() || (!recovered && stop.check().is_ok())) && let Some(record) = record {
                 record.remove();
             }

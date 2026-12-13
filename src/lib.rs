@@ -15,6 +15,7 @@ mod processor_presets;
 mod dropdown;
 mod export_page;
 mod encode_recovery;
+mod pipeline;
 mod text_edit;
 mod app;
 mod canvas;

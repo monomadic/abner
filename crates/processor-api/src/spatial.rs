@@ -20,6 +20,8 @@ pub struct SpatialBinding {
     pub dimensions: [usize; 2],
     pub crop: Option<[usize; 4]>,
     /// Full image-space 8-bit coverage; underlying image samples are never erased.
+    /// Serialized run-length encoded (`mask_codec`); a plain byte array still reads.
+    #[serde(with = "mask_codec", default)]
     pub mask: Option<Arc<Vec<u8>>>,
     pub revision: u64,
 }
@@ -230,5 +232,92 @@ mod tests {
         bad = b;
         bad.crop = Some([usize::MAX, 0, 1, 1]);
         assert!(bad.resolve(&d, &f).is_err());
+    }
+}
+
+/// A mask as text: `"rle1:"` and base64 of (value, run as LEB128) pairs. Masks
+/// are mostly long runs of 0 and 255, so a 4K mask that is 8 MB as a JSON
+/// array of numbers is usually a few kilobytes here. That is what lets a whole
+/// pipeline, masks included, ride in a container tag. Reads the old array form.
+pub mod mask_codec {
+    use base64::Engine as _;
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::sync::Arc;
+    const PREFIX: &str = "rle1:";
+
+    pub fn encode(mask: &[u8]) -> String {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < mask.len() {
+            let v = mask[i];
+            let mut run = 1u64;
+            while i + (run as usize) < mask.len() && mask[i + run as usize] == v { run += 1; }
+            i += run as usize;
+            out.push(v);
+            loop {
+                let byte = (run & 0x7f) as u8;
+                run >>= 7;
+                if run == 0 { out.push(byte); break; }
+                out.push(byte | 0x80);
+            }
+        }
+        format!("{PREFIX}{}", base64::engine::general_purpose::STANDARD_NO_PAD.encode(out))
+    }
+
+    pub fn decode(text: &str) -> Result<Vec<u8>, String> {
+        let body = text.strip_prefix(PREFIX).ok_or("mask: unknown encoding")?;
+        let bytes = base64::engine::general_purpose::STANDARD_NO_PAD.decode(body).map_err(|e| format!("mask: {e}"))?;
+        let mut out = Vec::new();
+        let mut it = bytes.into_iter();
+        while let Some(v) = it.next() {
+            let (mut run, mut shift) = (0u64, 0);
+            loop {
+                let b = it.next().ok_or("mask: truncated run")?;
+                if shift > 56 { return Err("mask: run too long".into()); }
+                run |= u64::from(b & 0x7f) << shift;
+                shift += 7;
+                if b & 0x80 == 0 { break; }
+            }
+            if out.len() as u64 + run > 1 << 32 { return Err("mask: larger than 4 GiB".into()); }
+            out.resize(out.len() + run as usize, v);
+        }
+        Ok(out)
+    }
+
+    pub fn serialize<S: Serializer>(mask: &Option<Arc<Vec<u8>>>, s: S) -> Result<S::Ok, S::Error> {
+        match mask {
+            Some(m) => s.serialize_some(&encode(m)),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Arc<Vec<u8>>>, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Form { Text(String), Bytes(Vec<u8>) }
+        Ok(match Option::<Form>::deserialize(d)? {
+            None => None,
+            Some(Form::Bytes(b)) => Some(Arc::new(b)),
+            Some(Form::Text(t)) => Some(Arc::new(decode(&t).map_err(serde::de::Error::custom)?)),
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn masks_round_trip_compactly_and_the_array_form_still_reads() {
+            let mut mask = vec![0u8; 3840 * 2160];
+            for row in 500..900 { mask[row * 3840 + 1000..row * 3840 + 1800].fill(255); }
+            mask[7] = 127;
+            let text = super::encode(&mask);
+            assert!(text.len() < 4096, "{}", text.len());
+            assert_eq!(super::decode(&text).unwrap(), mask);
+            assert_eq!(super::decode(&super::encode(&[])).unwrap(), Vec::<u8>::new());
+            let b: crate::SpatialBinding = serde_json::from_str(r#"{"dimensions":[2,1],"crop":null,"mask":[0,255],"revision":1}"#).unwrap();
+            assert_eq!(b.mask.as_deref().unwrap().as_slice(), [0, 255]);
+            let again: crate::SpatialBinding = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+            assert_eq!(again.mask.as_deref().unwrap().as_slice(), [0, 255]);
+            assert!(super::decode("rle1:AA").is_err());
+        }
     }
 }
