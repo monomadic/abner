@@ -236,41 +236,21 @@ pub struct App {
     source_status: String,
     masks: Vec<Option<Mask>>,
     mask_mode: bool,
-    brush_diameter: f32,
-    /// The in-place mask editor: the brush erases; 0 overlay / 1 mask only /
-    /// 2 hidden; the size slider is held; (mask id, revision, painted share).
-    mask_erase: bool,
-    mask_view: u8,
-    brush_slider_drag: bool,
-    mask_coverage: (u64, u64, f32),
+    /// The mask editor's own state (`mask_page.rs`).
+    mask_page: MaskState,
     /// `--processor-mask`: open the focused stage's mask once it has fields.
     pending_processor_mask: bool,
     /// `--processor-mask-ask`: paint one dab there and raise the question.
     pending_mask_ask: bool,
     /// `--processor-autodetect[-run]`: 1 opens the setup, 2 also runs it.
     pending_autodetect: u8,
-    /// The mask as the in-place editor opened it, to tell an edit from none.
-    editor_baseline: Option<std::sync::Arc<Vec<u8>>>,
-    /// Leaving the in-place editor with unapplied changes: the tool bar asks
-    /// first, and this is where the user was going.
-    leave_prompt: Option<Leave>,
     /// What the last in-place detection returned, held for review.
     detection_result: Option<Detection>,
-    painting: bool,
-    stroke_last: Option<(f32, f32)>,
     cursor_inside: bool,
-    mask_status: String,
     watermark_task: Option<crate::watermark::Task>,
     // One explicit undo restores the draft before the most recent detection.
-    /// Mask edits (strokes, detections) of the mask `mask_history_id`, oldest first.
-    mask_undo: Vec<std::sync::Arc<Vec<u8>>>,
-    mask_redo: Vec<std::sync::Arc<Vec<u8>>>,
-    mask_history_id: u64,
-    /// The mask (id, revision, pixels) as the stroke in progress found it.
-    stroke_before: Option<(u64, u64, std::sync::Arc<Vec<u8>>)>,
-    mask_save: Option<Job<Result<String, String>>>,
     /// The ProRes crop export (`E`), a Filmcraft render on a worker. Separate
-    /// from `mask_save` because it runs for as long as the clip takes to
+    /// from `mask_page.save` because it runs for as long as the clip takes to
     /// encode, and a PNG save shouldn't queue behind it.
     crop_export: Option<Job<Result<String, String>>>,
     /// Frame > Copy Frame as PNG: the encode runs on a worker; the runner
@@ -535,15 +515,10 @@ impl App {
             source_copy: None,
             masks: (0..videos.len()).map(|_| None).collect(),
             mask_mode: false,
-            brush_diameter: cfg.mask.brush_size,
-            mask_erase: false, mask_view: 0, brush_slider_drag: false, mask_coverage: (0, 0, 0.), pending_processor_mask: false, pending_mask_ask: false, pending_autodetect: 0, editor_baseline: None, leave_prompt: None, detection_result: None,
-            painting: false,
-            stroke_last: None,
+            mask_page: MaskState::new(cfg.mask.brush_size),
+            pending_processor_mask: false, pending_mask_ask: false, pending_autodetect: 0, detection_result: None,
             cursor_inside: false,
-            mask_status: String::new(),
             watermark_task: None,
-            mask_undo: Vec::new(), mask_redo: Vec::new(), mask_history_id: 0, stroke_before: None,
-            mask_save: None,
             crop_export: None,
             frame_copy: None,
             wake: std::sync::Arc::new(|| {}),
@@ -701,14 +676,14 @@ impl App {
         self.detection_range=(!crop).then(||crate::watermark::Range{start:0.,end:self.videos[self.active].info.duration});
         self.mask_mode=true;self.playing=false;self.show_ui=true;self.ensure_mask();
         self.crop=if crop {Some(saved_crop.unwrap_or_else(||self.full_crop()))}else{None};
-        self.mask_erase=false;self.mask_view=0;self.leave_prompt=None;
-        self.editor_baseline=if crop {None} else {self.masks[self.active].as_ref().map(|m|m.pixels.clone())};
+        self.mask_page.erase=false;self.mask_page.view=0;self.mask_page.leave_prompt=None;
+        self.mask_page.editor_baseline=if crop {None} else {self.masks[self.active].as_ref().map(|m|m.pixels.clone())};
         // A mask painted on the Process page keeps the view it was opened from.
         if return_mode != WorkspacePage::Process || crop {self.zoom=1.;self.center=(0.5,0.5);}
         self.seek_all(self.t,true);
     }
     fn finish_editor(&mut self, apply:bool) {
-        self.leave_prompt=None;self.editor_baseline=None;self.detection_result=None;
+        self.mask_page.leave_prompt=None;self.mask_page.editor_baseline=None;self.detection_result=None;
         self.watermark_task = None;
         self.clear_mask_history();
         self.detection_range=None;self.detection_drag=None;
@@ -804,14 +779,14 @@ impl App {
     }
 
     fn paint_at_cursor(&mut self) {
-        if !self.brush_cursor_visible() { self.stroke_last = None; return; }
+        if !self.brush_cursor_visible() { self.mask_page.stroke_last = None; return; }
         let r = self.content_rect(self.active);
         let mask = self.masks[self.active].as_mut().unwrap();
         let point = ((self.cursor.0 - r.x) / r.w * mask.width as f32,
                      (self.cursor.1 - r.y) / r.h * mask.height as f32);
-        mask.stroke(self.stroke_last.unwrap_or(point), point, self.brush_diameter * 0.5, if self.mask_erase { 0 } else { 255 });
-        self.stroke_last = Some(point);
-        self.mask_status.clear();
+        mask.stroke(self.mask_page.stroke_last.unwrap_or(point), point, self.mask_page.brush_diameter * 0.5, if self.mask_page.erase { 0 } else { 255 });
+        self.mask_page.stroke_last = Some(point);
+        self.mask_page.status.clear();
     }
 
     fn detection_panel_rect(&self)->RectPx {
@@ -836,7 +811,7 @@ impl App {
         // In place the result is held for review; elsewhere it lands at once.
         let review=self.inplace_mask();
         let mask=self.masks[self.active].as_ref().unwrap();
-        if proposal.pixels.len()!=mask.pixels.len() {self.mask_status="Detection returned the wrong mask size".into();return;}
+        if proposal.pixels.len()!=mask.pixels.len() {self.mask_page.status="Detection returned the wrong mask size".into();return;}
         let found = proposal.pixels.contains(&255);
         let size = [mask.width as usize, mask.height as usize];
         let weak = review && !found && proposal.evidence.as_ref().is_some_and(|evidence| {
@@ -849,12 +824,12 @@ impl App {
                 format!("Nothing static found in {} frames.", proposal.samples)
             };
             if review {
-                self.mask_status.clear();
+                self.mask_page.status.clear();
                 self.detection_result = Some(Detection::Nothing(message));
             } else if proposal.barely_changes {
-                self.mask_status = message;
+                self.mask_page.status = message;
             } else {
-                self.mask_status = "No confident watermark found; try another point in the clip".into();
+                self.mask_page.status = "No confident watermark found; try another point in the clip".into();
             }
             return;
         }
@@ -873,14 +848,14 @@ impl App {
                 barely_changes: proposal.barely_changes,
             };
             review.refresh(mask);
-            self.mask_status = if weak { "Weak candidates · raise sensitivity".into() } else { String::new() };
+            self.mask_page.status = if weak { "Weak candidates · raise sensitivity".into() } else { String::new() };
             self.detection_result = Some(Detection::Proposal(review));
             return;
         }
         let added = proposal.pixels.iter().zip(mask.pixels.iter())
             .filter(|(p, old)| **p != 0 && **old == 0).count();
         if added == 0 {
-            self.mask_status = "Detected watermark is already masked".into();
+            self.mask_page.status = "Detected watermark is already masked".into();
             return;
         }
         self.merge_detection(proposal.pixels,added,proposal.samples);
@@ -888,10 +863,10 @@ impl App {
     /// `previous` is the active mask before the edit that just landed.
     fn record_mask(&mut self,previous:std::sync::Arc<Vec<u8>>) {
         let Some(id)=self.masks.get(self.active).and_then(|m|m.as_ref()).map(|m|m.id) else{return;};
-        if self.mask_history_id!=id {self.mask_undo.clear();self.mask_history_id=id;}
-        self.mask_redo.clear();
-        self.mask_undo.push(previous);
-        if self.mask_undo.len()>MASK_HISTORY {self.mask_undo.remove(0);}
+        if self.mask_page.history_id!=id {self.mask_page.undo.clear();self.mask_page.history_id=id;}
+        self.mask_page.redo.clear();
+        self.mask_page.undo.push(previous);
+        if self.mask_page.undo.len()>MASK_HISTORY {self.mask_page.undo.remove(0);}
     }
     fn refresh_detection_review(&mut self) {
         if let Some(Detection::Proposal(review)) = &mut self.detection_result {
@@ -1102,9 +1077,9 @@ impl App {
         }
         self.masks.extend((0..videos.len()).map(|_| None));
         self.mask_mode = false;
-        self.painting = false;
-        self.stroke_last = None;
-        self.mask_status.clear();
+        self.mask_page.painting = false;
+        self.mask_page.stroke_last = None;
+        self.mask_page.status.clear();
         self.videos.append(&mut videos);
         self.fps = Self::fps_of(&self.videos);
         self.wrap = Self::wrap_of(&self.videos);
@@ -1178,10 +1153,10 @@ impl App {
         self.cut_mode = false;
         self.cmds.push(Cmd::VideosChanged);
         self.mouse_up();
-        self.stroke_last = None;
+        self.mask_page.stroke_last = None;
         if self.videos.is_empty() {
             self.mask_mode = false;
-            self.mask_status.clear();
+            self.mask_page.status.clear();
             self.active = 0;
             self.t = 0.0;
             self.zoom = 1.0;
@@ -1199,7 +1174,7 @@ impl App {
         self.seek_all(self.t.clamp(0.0, max), true);
         if self.mask_mode {
             self.ensure_mask();
-            self.mask_status.clear();
+            self.mask_page.status.clear();
         }
     }
 
@@ -1222,7 +1197,7 @@ impl App {
 
     pub fn edit_history(&self) -> crate::open::EditHistory {
         use crate::open::EditHistory;
-        if self.leave_prompt.is_some() || self.segment_dialog.is_some() || self.processors.modal_open() || self.export_page.open {
+        if self.mask_page.leave_prompt.is_some() || self.segment_dialog.is_some() || self.processors.modal_open() || self.export_page.open {
             return EditHistory::default();
         }
         if self.mask_mode {
@@ -1925,7 +1900,7 @@ impl App {
             // Another card was picked. With strokes pending the edited stage
             // keeps the focus until the bar's question is answered.
             let target = self.processors.focused_id().map(str::to_owned);
-            if let Some(target) = target.filter(|_| self.mask_dirty() || self.leave_prompt.is_some()) {
+            if let Some(target) = target.filter(|_| self.mask_dirty() || self.mask_page.leave_prompt.is_some()) {
                 self.processors.focus_id(&id);
                 self.guard_leave(Leave::Focus(target));
             } else {
@@ -2047,7 +2022,7 @@ impl App {
         if self.processors.modal_open() { self.processors.key(k); return; }
         if (self.export_page.dropdown_open() || self.export_page.editing_filename()) && self.export_page.key(k) { return; }
         if self.editor.is_some() {
-            if self.leave_prompt.is_some() {
+            if self.mask_page.leave_prompt.is_some() {
                 // The question is up: Enter applies and goes, Esc keeps editing.
                 match k { Key::Enter=>self.answer_leave(Some(true)), Key::Escape=>self.answer_leave(None), _=>{} }
                 return
@@ -2209,8 +2184,8 @@ impl App {
                 Key::Char('c' | 'C') => { self.toggle_crop(); return; }
                 Key::Char('s' | 'S') => { self.save_mask(); return; }
                 Key::Char('d' | 'D') if self.crop.is_none() => { self.toggle_detection_panel(); return; }
-                Key::Char('e' | 'E') if self.inplace_mask() => { self.mask_erase = true; return; }
-                Key::Char('b' | 'B') if self.inplace_mask() => { self.mask_erase = false; return; }
+                Key::Char('e' | 'E') if self.inplace_mask() => { self.mask_page.erase = true; return; }
+                Key::Char('b' | 'B') if self.inplace_mask() => { self.mask_page.erase = false; return; }
                 Key::Undo if self.crop.is_none() => { self.step_mask_history(false); return; }
                 Key::Redo if self.crop.is_none() => { self.step_mask_history(true); return; }
                 Key::Char('e' | 'E') if self.crop.is_some() => { self.export_crop(); return; }
@@ -2219,7 +2194,7 @@ impl App {
                 Key::Escape => { self.mask_mode = false; self.leave_mask_mode(); return; }
                 _ => {}
             }
-            self.stroke_last = None;
+            self.mask_page.stroke_last = None;
         }
         match k {
             Key::Space => self.playing = !self.playing,
@@ -2293,7 +2268,7 @@ impl App {
         self.mouse_up();
         if self.mask_mode {
             self.ensure_mask();
-            self.mask_status.clear();
+            self.mask_page.status.clear();
             // The new video has its own dimensions; a marquee carried over
             // from the old one would mean nothing.
             if self.crop.is_some() {
@@ -2315,7 +2290,7 @@ impl App {
         let viewport = self.page_viewport();
         if self.fullscreen_rail_available() {
             let captured = self.processors.card_pressed() || self.processors.inspector_interacting() || self.processors.modal_open() || self.dropdown_open();
-            let canvas_drag = self.drag.is_some() || self.painting || self.crop_drag.is_some();
+            let canvas_drag = self.drag.is_some() || self.mask_page.painting || self.crop_drag.is_some();
             if x <= FULLSCREEN_RAIL_EDGE && !captured && !canvas_drag {
                 self.fullscreen_rail_open = true;
             }
@@ -2350,7 +2325,7 @@ impl App {
             return;
         }
         if self.detection_samples_drag {self.set_detection_samples(x);self.cursor=(x,y);return;}
-        if self.brush_slider_drag {self.set_brush_from_slider(x);self.cursor=(x,y);return;}
+        if self.mask_page.brush_slider_drag {self.set_brush_from_slider(x);self.cursor=(x,y);return;}
         if let Some(end)=self.detection_drag {
             let track=self.detection_track();let info=&self.videos[self.active].info;let duration=info.duration;
             if let Some(range)=&mut self.detection_range {range.set_edge(end,((x-track.x)/track.w).clamp(0.,1.) as f64*duration,duration,info.fps);}
@@ -2369,7 +2344,7 @@ impl App {
             return;
         }
         if self.export_page.open { self.cursor=(x,y);self.cursor_inside=true;self.export_page.drag_text(x);return; }
-        if self.show_ui && !(self.mask_mode && (self.painting || self.crop_drag.is_some() || contains(self.canvas(), x, y))) && self.processors.pointer(x, y, self.page_viewport()) {
+        if self.show_ui && !(self.mask_mode && (self.mask_page.painting || self.crop_drag.is_some() || contains(self.canvas(), x, y))) && self.processors.pointer(x, y, self.page_viewport()) {
             self.cursor = (x, y);
             self.apply_processor_transport();
             return;
@@ -2400,7 +2375,7 @@ impl App {
             self.cursor = (x, y);
             if self.crop_drag.is_some() {
                 self.crop_drag_to(x, y);
-            } else if self.painting {
+            } else if self.mask_page.painting {
                 self.paint_at_cursor();
             }
             return;
@@ -2540,7 +2515,7 @@ impl App {
             if self.inplace_mask() && !self.detection_panel {
                 let track = self.brush_slider();
                 if contains(RectPx { x: track.x - 8., y: track.y - 10., w: track.w + 16., h: 24. }, x, y) {
-                    self.brush_slider_drag = true; self.set_brush_from_slider(x); return;
+                    self.mask_page.brush_slider_drag = true; self.set_brush_from_slider(x); return;
                 }
             }
             let controls = self.embedded_editor_controls();
@@ -2617,7 +2592,7 @@ impl App {
         }
         if !contains(self.canvas(), x, y) { return; }
         if self.mask_mode {
-            self.stroke_last = None;
+            self.mask_page.stroke_last = None;
             if self.active_marquee().is_some() {
                 // Double-click inside the marquee: back out to the whole frame.
                 let now = std::time::Instant::now();
@@ -2629,16 +2604,16 @@ impl App {
                     self.set_marquee(self.full_crop());
                     self.crop_drag = None;
                     self.last_click = None;
-                    self.mask_status.clear();
+                    self.mask_page.status.clear();
                     return;
                 }
                 self.crop_grab(x, y);
                 return;
             }
-            self.painting = self.brush_cursor_visible();
-            if self.painting {
+            self.mask_page.painting = self.brush_cursor_visible();
+            if self.mask_page.painting {
                 self.commit_stroke();
-                self.stroke_before = self.masks[self.active].as_ref().map(|m| (m.id, m.revision, m.pixels.clone()));
+                self.mask_page.stroke_before = self.masks[self.active].as_ref().map(|m| (m.id, m.revision, m.pixels.clone()));
                 self.paint_at_cursor();
             }
         } else {
@@ -2681,7 +2656,7 @@ impl App {
     pub fn mouse_up(&mut self) {
         if let Some(d) = &mut self.segment_dialog { d.panel.release(); return; }
         self.export_page.release_text();
-        self.detection_drag=None;self.detection_samples_drag=false;self.detection_sensitivity_drag=false;self.brush_slider_drag=false;
+        self.detection_drag=None;self.detection_samples_drag=false;self.detection_sensitivity_drag=false;self.mask_page.brush_slider_drag=false;
         // Dragged shut: the toggle reopens the rail at the width it had.
         if let Some((_, from)) = self.source_resize.take()
             && !self.sidebar_visible { self.source_width = Some(from); }
@@ -2709,8 +2684,8 @@ impl App {
         }
         self.scrub_resume = false;
         self.commit_stroke();
-        self.painting = false;
-        self.stroke_last = None;
+        self.mask_page.painting = false;
+        self.mask_page.stroke_last = None;
         self.drag = None;
         self.scrubbing = false;
         self.crop_drag = None;
@@ -2753,7 +2728,7 @@ impl App {
             if self.ready() { self.pan_canvas(dx,dy); } return; }
         if self.show_ui && self.processors.scroll(dy, self.cursor, self.page_viewport()) { return; }
         if !self.show_ui && self.processors.scroll_fullscreen(dy, self.cursor, self.vp) { return; }
-        self.stroke_last = None;
+        self.mask_page.stroke_last = None;
         if !self.ready() { return; }
         if self.processors.open { return self.pan_canvas(dx, dy); }
         if self.cut_mode && self.show_ui && self.cut_tab == 1 && contains(self.cut_side().body, self.cursor.0, self.cursor.1) {
@@ -2801,7 +2776,7 @@ impl App {
     /// center. Positive delta = fingers spreading = zoom in.
     pub fn pinch(&mut self, delta: f32) {
         if self.fullscreen_panel_hit(self.cursor.0) || self.segment_dialog.is_some() || self.processors.modal_open() || self.export_page.dropdown_open() { return; }
-        self.stroke_last = None;
+        self.mask_page.stroke_last = None;
         if self.ready() && !self.export_page.open && !self.processors.open && self.cut_mode && self.show_ui && self.cut_over_panel() {
             let lane = self.cut_lanes().video;
             let anchor = (self.cursor.0 - lane.x).clamp(0.0, lane.w);
@@ -2943,7 +2918,7 @@ impl App {
         self.scale = scale;
         if self.videos.is_empty(){self.processors.abandon();self.export_page.open=false;}
         if self.vp != vp {
-            self.stroke_last = None;
+            self.mask_page.stroke_last = None;
             self.vp = vp;
             self.reveal_source();
         }
@@ -2982,18 +2957,18 @@ impl App {
         self.update_split_preview();
         if !self.cut_boot.is_empty() { self.boot_cut(); }
         for (slot, what, done) in [
-            (&mut self.mask_save, "Save", "Saved"),
+            (&mut self.mask_page.save, "Save", "Saved"),
             (&mut self.crop_export, "Export", "Exported"),
         ] {
             match job::take(slot) {
                 Some(Some(result)) => {
-                    self.mask_status = match result {
+                    self.mask_page.status = match result {
                         Ok(saved) => format!("{done} {saved}"),
                         Err(error) => { log::error!("{what} failed: {error}"); format!("{what} failed: {error}") }
                     };
                 }
                 Some(None) => {
-                    self.mask_status = format!("{what} failed: worker stopped");
+                    self.mask_page.status = format!("{what} failed: worker stopped");
                 }
                 None => {}
             }
@@ -3274,10 +3249,10 @@ impl App {
             }
         }
         self.processors.editor_bar = self.mask_mode && !self.inplace_mask();
-        if self.inplace_mask() && !self.painting
-            && let Some(m) = self.masks[self.active].as_ref() && (m.id, m.revision) != (self.mask_coverage.0, self.mask_coverage.1) {
+        if self.inplace_mask() && !self.mask_page.painting
+            && let Some(m) = self.masks[self.active].as_ref() && (m.id, m.revision) != (self.mask_page.coverage.0, self.mask_page.coverage.1) {
             let painted = m.pixels.iter().filter(|&&p| p != 0).count();
-            self.mask_coverage = (m.id, m.revision, painted as f32 / m.pixels.len().max(1) as f32);
+            self.mask_page.coverage = (m.id, m.revision, painted as f32 / m.pixels.len().max(1) as f32);
         }
         if self.processors.open {
             self.processors.source_status = self.source_clip_status(self.active);
@@ -3344,7 +3319,7 @@ impl App {
                 ui_label(&mut items, (left + right) / 2., grow.r.y + grow.r.h / 2., 12.,
                     WORKSPACE_TEXT, label, Align::Center, right - left);
             }
-            if inplace && self.leave_prompt.is_some() {
+            if inplace && self.mask_page.leave_prompt.is_some() {
                 let c = bar.content();
                 let end = controls.first().map_or(c.x + c.w, |d| d.r.x);
                 items.push(Item::Rect(RectItem { radius: 4., ..RectItem::new(RectPx { x: c.x + 2., y: c.y + c.h / 2. - 4., w: 8., h: 8. }, WARNING) }));
@@ -3363,7 +3338,7 @@ impl App {
                     x: track.x + track.w * t - 4., y: track.y - 2., w: 8., h: 8.,
                 }, WORKSPACE_TEXT) }));
             }
-            if inplace && self.leave_prompt.is_none() && self.detection_panel {
+            if inplace && self.mask_page.leave_prompt.is_none() && self.detection_panel {
                 let c = bar.content();
                 let end = controls.iter().filter(|d| contains(bar.r, d.r.x, d.r.y)).map(|d| d.r.x).fold(c.x + c.w, f32::min);
                 let start = sensitivity.map_or(c.x + 2., |track| track.x + track.w + 16.);
@@ -3468,7 +3443,7 @@ impl App {
             || self.rail_sliding();
         FrameDesc {
             badge_pointer: (self.cursor_inside && !self.dropdown_open() && !self.processors.modal_open()
-                && self.segment_dialog.is_none() && self.leave_prompt.is_none()).then_some(self.cursor),
+                && self.segment_dialog.is_none() && self.mask_page.leave_prompt.is_none()).then_some(self.cursor),
             // Timeline's page is black, so the canvas's rounded corners cut into black.
             clear: if light { hex_color(crate::workspace_theme::PAPER) } else if self.cut_mode && self.show_ui { [0.0, 0.0, 0.0, 1.0] } else { FRAME_BG },
             uploads,
@@ -3616,7 +3591,7 @@ impl App {
             // Leading tools while they fit, the two decisions always: a
             // narrow bar drops a tool before it drops Cancel or Done.
             let bar = self.processors.tool_bar(self.page_viewport());
-            if let Some(to) = &self.leave_prompt {
+            if let Some(to) = &self.mask_page.leave_prompt {
                 // One question in the tools' place; nothing else is offered.
                 let apply = bar.trailing(if matches!(to, Leave::Close) { 76. } else { 124. });
                 let keep = RectPx { x: apply.x - ButtonBar::GAP - 104., w: 104., ..apply };
@@ -3634,8 +3609,8 @@ impl App {
             let mut out = Vec::new();
             let mut x = c.x;
             for (label, w, action, selected, gap) in [
-                ("Paint", 60., Action::Erase(false), !self.mask_erase, ButtonBar::GAP),
-                ("Erase", 60., Action::Erase(true), self.mask_erase, ButtonBar::GROUP_GAP),
+                ("Paint", 60., Action::Erase(false), !self.mask_page.erase, ButtonBar::GAP),
+                ("Erase", 60., Action::Erase(true), self.mask_page.erase, ButtonBar::GROUP_GAP),
                 ("Undo", 52., Action::UndoMask, false, ButtonBar::GAP),
                 ("Redo", 52., Action::RedoMask, false, ButtonBar::GROUP_GAP),
                 ("Autodetect", 96., Action::Autodetect, self.detection_panel, 0.),
@@ -3690,7 +3665,7 @@ impl App {
                 if render {self.processors.render_frame();}
                 return}
             Action::DetectRun=>{self.detect_watermark();return}
-            Action::DetectDiscard=>{self.detection_result=None;self.mask_status.clear();return}
+            Action::DetectDiscard=>{self.detection_result=None;self.mask_page.status.clear();return}
             Action::DetectOffset(delta) => {
                 if let Some(Detection::Proposal(review)) = &mut self.detection_result {
                     let offset = (review.offset + delta).clamp(DETECT_OFFSET_MIN, DETECT_OFFSET_MAX);
@@ -3713,13 +3688,13 @@ impl App {
                 return;
             }
             Action::DetectWhere(area)=>{
-                self.watermark_task=None;self.mask_status.clear();
+                self.watermark_task=None;self.mask_page.status.clear();
                 if !area {self.detection_area=None;self.detection_area_visible=false;self.crop_drag=None;}
                 else if !self.detection_area_visible {self.toggle_detection_area();}
                 return}
             Action::DetectRange(which)=>{
                 let (t,d)=(self.t,self.videos[self.active].info.duration);
-                self.watermark_task=None;self.mask_status.clear();
+                self.watermark_task=None;self.mask_page.status.clear();
                 self.detection_range=Some(if which==0 {crate::watermark::Range::near(t,d)} else {crate::watermark::Range{start:0.,end:d}});
                 return}
             Action::DetectRetry(what)=>{
@@ -3733,9 +3708,9 @@ impl App {
             Action::LeaveDiscard=>{self.answer_leave(Some(false));return}
             Action::LeaveKeep=>{self.answer_leave(None);return}
             Action::LeaveApply=>{self.answer_leave(Some(true));return}
-            Action::Erase(on)=>{self.mask_erase=on;return}
-            Action::MaskView(v)=>{self.mask_view=v;return}
-            Action::BrushPreset(px)=>{self.brush_diameter=px as f32;return}
+            Action::Erase(on)=>{self.mask_page.erase=on;return}
+            Action::MaskView(v)=>{self.mask_page.view=v;return}
+            Action::BrushPreset(px)=>{self.mask_page.brush_diameter=px as f32;return}
             Action::InvertMask=>{self.edit_mask("Mask inverted",|p|255-p);return}
             Action::ClearMask=>{self.edit_mask("Mask cleared",|_|0);return}
             Action::CancelEdit=>{self.finish_editor(false);return}
@@ -3937,8 +3912,8 @@ impl App {
             let label_y = (picture.y - 18.).max(canvas.y + 18.).min(canvas.y + canvas.h - 18.);
             ui_label(items,canvas.x+canvas.w/2.,label_y,13.,WORKSPACE_TEXT,mode_label,Align::Center,canvas.w-24.);
         }
-        if !self.mask_status.is_empty() {
-            ui_label(items,canvas.x+canvas.w/2.,canvas.y+canvas.h-if self.detection_range.is_some()||self.crop.is_some(){42.}else{16.},10.,WORKSPACE_TEXT,&self.mask_status,Align::Center,canvas.w-24.);
+        if !self.mask_page.status.is_empty() {
+            ui_label(items,canvas.x+canvas.w/2.,canvas.y+canvas.h-if self.detection_range.is_some()||self.crop.is_some(){42.}else{16.},10.,WORKSPACE_TEXT,&self.mask_page.status,Align::Center,canvas.w-24.);
         }
     }
 
@@ -4026,7 +4001,7 @@ impl App {
                 continue;
             }
             let disabled = self.control_dead(&control.action)
-                || matches!(control.action, Action::Save) && self.mask_save.is_some()
+                || matches!(control.action, Action::Save) && self.mask_page.save.is_some()
                 || matches!(control.action, Action::Export) && self.crop_export.is_some();
             if sources {
                 let r = control.r;
@@ -4066,7 +4041,7 @@ impl App {
                 let m = self.masks[self.active].as_ref().unwrap();
                 let (_, _, w, h) = c.pixels(m.width, m.height);
                 format!("{context} · {w} × {h}")
-            } else { format!("{context} · {:.0} px", self.brush_diameter) };
+            } else { format!("{context} · {:.0} px", self.mask_page.brush_diameter) };
             if self.crop.is_some() || self.vp.0-l.rail>740. {
                 ui_label(items, l.rail + 20.0, HEADER_H + ButtonBar::HEIGHT / 2.0, 11.0, WORKSPACE_TEXT, label, Align::Left, 126.0);
             }
@@ -5030,7 +5005,7 @@ fn fmt_size(b: u64) -> String {
 }
 
 mod mask_page;
-use mask_page::Leave;
+use mask_page::{Leave, MaskState};
 mod crop_page;
 use crop_page::CropGrab;
 mod detect;

@@ -51,7 +51,7 @@ impl App {
             self.detection_area=Some(c);
         }
         self.detection_area_visible= !self.detection_area_visible;
-        self.painting=false;self.stroke_last=None;self.crop_drag=None;
+        self.mask_page.painting=false;self.mask_page.stroke_last=None;self.crop_drag=None;
     }
 
     pub(super) fn detection_search_region(&self) -> Option<[usize;4]> {
@@ -93,7 +93,7 @@ impl App {
     pub(super) fn set_detection_samples(&mut self,x:f32) {
         let r=self.detection_samples_track();
         let index=(((x-r.x)/r.w).clamp(0.,1.)*7.).round() as usize;
-        if index!=self.detection_samples {self.watermark_task=None;self.mask_status.clear();self.detection_samples=index;}
+        if index!=self.detection_samples {self.watermark_task=None;self.mask_page.status.clear();self.detection_samples=index;}
     }
 
     pub(super) fn toggle_detection_panel(&mut self) {
@@ -107,7 +107,7 @@ impl App {
         if self.inplace_mask() {
             // Only the frame slider and the two handles: the rest of the
             // transport still scrubs, and a run or a review locks the setup.
-            if self.watermark_task.is_some()||self.detection_result.is_some()||self.leave_prompt.is_some() {return false;}
+            if self.watermark_task.is_some()||self.detection_result.is_some()||self.mask_page.leave_prompt.is_some() {return false;}
             let count=self.detection_samples_track();
             if contains(RectPx{x:count.x-6.,y:count.y-8.,w:count.w+12.,h:28.},x,y) {
                 self.detection_samples_drag=true;self.set_detection_samples(x);return true;
@@ -116,13 +116,13 @@ impl App {
             let start=t.x+t.w*(range.start/duration) as f32;let end=t.x+t.w*(range.end/duration) as f32;
             let (near_start,near_end)=((x-start).abs()<=8.,(x-end).abs()<=8.);
             if y>=t.y-10.&&y<=t.y+t.h+12.&&(near_start||near_end) {
-                self.mask_status.clear();self.detection_drag=Some(near_end&&(!near_start||(x-end).abs()<(x-start).abs()));self.playing=false;return true;
+                self.mask_page.status.clear();self.detection_drag=Some(near_end&&(!near_start||(x-end).abs()<(x-start).abs()));self.playing=false;return true;
             }
             return false;
         }
         let duration=self.videos[self.active].info.duration;
         if contains(self.detection_whole(),x,y) {
-            self.watermark_task=None;self.mask_status.clear();self.detection_range=Some(crate::watermark::Range{start:0.,end:duration});return true;
+            self.watermark_task=None;self.mask_page.status.clear();self.detection_range=Some(crate::watermark::Range{start:0.,end:duration});return true;
         }
         if contains(self.detection_run(),x,y) {self.detect_watermark();return true;}
         if contains(self.detection_area_button(),x,y) {self.activate(Action::DetectionArea);return true;}
@@ -133,7 +133,7 @@ impl App {
         let t=self.detection_track();
         let start=t.x+t.w*(range.start/duration) as f32;let end=t.x+t.w*(range.end/duration) as f32;
         if y>=t.y-8.&&y<=t.y+t.h+8. && x>=t.x-9.&&x<=t.x+t.w+9. {
-            self.watermark_task=None;self.mask_status.clear();self.detection_drag=Some((x-end).abs()<(x-start).abs());self.playing=false;return true;
+            self.watermark_task=None;self.mask_page.status.clear();self.detection_drag=Some((x-end).abs()<(x-start).abs());self.playing=false;return true;
         }
         contains(self.detection_panel_rect(),x,y)
     }
@@ -170,21 +170,21 @@ impl App {
     pub(super) fn detect_watermark(&mut self) {
         self.detection_result=None;
         if self.watermark_task.take().is_some() {
-            self.mask_status="Watermark detection stopped".into();return;
+            self.mask_page.status="Watermark detection stopped".into();return;
         }
         if !self.ready() || !self.mask_mode || self.crop.is_some() {return;}
         self.playing=false;self.mouse_up();self.ensure_mask();self.detection_area_visible=false;
         let v=&self.videos[self.active];let mask=self.masks[self.active].as_ref().unwrap();
         match crate::watermark::Task::spawn(v.info.clone(),v.spatial_id,mask.id,mask.revision,self.detection_search_region(),self.detection_range.unwrap_or(crate::watermark::Range{start:0.,end:v.info.duration}),self.detection_area.is_some(),self.detection_sample_count(),self.inplace_mask()) {
-            Ok(task)=>{self.mask_status=task.status();self.watermark_task=Some(task);}
-            Err(e)=>self.mask_status=e,
+            Ok(task)=>{self.mask_page.status=task.status();self.watermark_task=Some(task);}
+            Err(e)=>self.mask_page.status=e,
         }
     }
 
     pub(super) fn poll_watermark(&mut self) {
         let Some(task)=self.watermark_task.as_ref() else{return;};
         if !self.watermark_matches(task.source,task.mask_id,task.revision) {
-            self.watermark_task=None;self.mask_status="Detection discarded because the mask changed".into();return;
+            self.watermark_task=None;self.mask_page.status="Detection discarded because the mask changed".into();return;
         }
         match task.receiver.try_recv() {
             Ok(result)=>{
@@ -192,16 +192,16 @@ impl App {
                 self.watermark_task=None;
                 match result {
                     Ok(proposal)=>self.apply_watermark(proposal, region),
-                    Err(e)=>self.mask_status=format!("Detection failed: {e}"),
+                    Err(e)=>self.mask_page.status=format!("Detection failed: {e}"),
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) if task.expired() => {
                 self.watermark_task = None;
-                self.mask_status = "Autodetect stalled. Try a shorter range.".into();
+                self.mask_page.status = "Autodetect stalled. Try a shorter range.".into();
             }
-            Err(std::sync::mpsc::TryRecvError::Empty)=>self.mask_status=task.status(),
+            Err(std::sync::mpsc::TryRecvError::Empty)=>self.mask_page.status=task.status(),
             Err(std::sync::mpsc::TryRecvError::Disconnected)=>{
-                self.watermark_task=None;self.mask_status="Detection failed: worker stopped".into();
+                self.watermark_task=None;self.mask_page.status="Detection failed: worker stopped".into();
             }
         }
     }
@@ -244,7 +244,7 @@ impl App {
                 (text, hex_color(0xff9d3a), None)
             }
             Some(Detection::Nothing(why)) => (why.clone(), WARNING, None),
-            None if !self.mask_status.is_empty() => (self.mask_status.clone(), WORKSPACE_TEXT, None),
+            None if !self.mask_page.status.is_empty() => (self.mask_page.status.clone(), WORKSPACE_TEXT, None),
             None => (format!("Autodetect · {}", self.detection_summary()), WORKSPACE_TEXT, None),
         }
     }
@@ -279,7 +279,7 @@ impl App {
             review.sensitivity = level;
             review.original = evidence.select([mask.width as usize, mask.height as usize], level);
             review.refresh(mask);
-            self.mask_status = if review.weak && review.added == 0 && level < crate::watermark::MAX_SENSITIVITY {
+            self.mask_page.status = if review.weak && review.added == 0 && level < crate::watermark::MAX_SENSITIVITY {
                 "Weak candidates · raise sensitivity".into()
             } else {
                 String::new()
@@ -425,6 +425,6 @@ impl App {
         for (dst, src) in dst.iter_mut().zip(pixels) { if src != 0 { *dst = 255; } }
         mask.revision += 1;
         self.record_mask(previous);
-        self.mask_status = format!("Added {added} pixels from {samples} nearby frames · inspect mask, ⌘Z to undo");
+        self.mask_page.status = format!("Added {added} pixels from {samples} nearby frames · inspect mask, ⌘Z to undo");
     }
 }

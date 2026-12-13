@@ -13,7 +13,7 @@
             assert_eq!(app.detection_sample_count(),None);
             assert!(!app.detection_samples_drag);
         }
-        assert_eq!(app.t,before);assert!(!app.painting);
+        assert_eq!(app.t,before);assert!(!app.mask_page.painting);
         app.activate(Action::Autodetect);assert!(!app.detection_panel);
     }
 
@@ -63,7 +63,7 @@
         assert!(!app.brush_cursor_visible());
         let picture = app.content_rect(0);
         app.mouse_down(picture.x + picture.w/2., picture.y + picture.h/2.);
-        assert!(app.painting);
+        assert!(app.mask_page.painting);
         app.mouse_up();
         let apply = app.embedded_editor_controls().into_iter().find(|c| matches!(c.action,Action::ApplyEdit)).unwrap();
         app.mouse_down(apply.r.x + apply.r.w/2.,apply.r.y + apply.r.h/2.);
@@ -120,21 +120,21 @@
         app.activate(Action::MaskView(2));
         assert!(styles(&mut app).is_empty());
         app.activate(Action::BrushPreset(32));
-        assert_eq!(app.brush_diameter, 32.);
+        assert_eq!(app.mask_page.brush_diameter, 32.);
         // Leaving with strokes pending asks first, in the tools' place.
         assert!(app.mask_dirty());
         app.key(Key::Escape);
-        assert_eq!(app.leave_prompt, Some(Leave::Close));
+        assert_eq!(app.mask_page.leave_prompt, Some(Leave::Close));
         assert!(app.editor.is_some() && app.embedded_editor_controls().len() == 3);
         app.mouse_down(cx, cy); app.mouse_up();
         assert_eq!(count(&app), painted, "nothing paints while the question is up");
         app.key(Key::Escape);
-        assert!(app.leave_prompt.is_none() && app.editor.is_some(), "Esc keeps editing");
+        assert!(app.mask_page.leave_prompt.is_none() && app.editor.is_some(), "Esc keeps editing");
         app.activate(Action::Tool(WorkspacePage::Sources));
-        assert_eq!(app.leave_prompt, Some(Leave::Tool(WorkspacePage::Sources)));
+        assert_eq!(app.mask_page.leave_prompt, Some(Leave::Tool(WorkspacePage::Sources)));
         assert!(app.processors.open && app.editor.is_some(), "the tab waits for the answer");
         app.activate(Action::LeaveKeep);
-        assert!(app.leave_prompt.is_none() && app.editor.is_some());
+        assert!(app.mask_page.leave_prompt.is_none() && app.editor.is_some());
         app.activate(Action::UndoMask);
         assert!(!app.mask_dirty(), "back at the opened mask there is nothing to ask about");
         app.activate(Action::RedoMask);
@@ -160,7 +160,7 @@
             let canvas = app.canvas();
             app.mouse_down(canvas.x + canvas.w / 2., canvas.y + canvas.h / 2.); app.mouse_up();
             app.activate(Action::Tool(WorkspacePage::Sources));
-            assert_eq!(app.leave_prompt, Some(Leave::Tool(WorkspacePage::Sources)));
+            assert_eq!(app.mask_page.leave_prompt, Some(Leave::Tool(WorkspacePage::Sources)));
             app.activate(if apply { Action::LeaveApply } else { Action::LeaveDiscard });
             assert!(app.editor.is_none() && !app.processors.open, "the held tab switch goes through");
             assert_eq!(app.processors.binding("test.processor", "mask").is_some_and(|b| b.mask.is_some()), apply);
@@ -375,7 +375,7 @@
             pixels: vec![0; mask.pixels.len()], samples: 64, evidence: Some(evidence), barely_changes: false,
         })).unwrap();
         app.poll_watermark();
-        assert!(app.mask_status.contains("Weak candidates"));
+        assert!(app.mask_page.status.contains("Weak candidates"));
         assert!(app.control_dead(&Action::DetectAccept));
         // The review must remain usable with the source file unavailable.
         app.videos[0].info.path = PathBuf::from("unavailable-during-autodetect-review");
@@ -422,7 +422,7 @@
             p == if shown == DETECT_PREVIEW_PIXEL { 255 } else { 0 }
         }));
         assert!(app.watermark_task.is_none());
-        assert_eq!(app.mask_undo.len(), 1);
+        assert_eq!(app.mask_page.undo.len(), 1);
     }
 
     #[test]
@@ -505,7 +505,7 @@
         for (&actual, (&old, &shown)) in committed.iter().zip(before.iter().zip(shrunk.iter())) {
             assert_eq!(actual, if shown == DETECT_PREVIEW_PIXEL { 255 } else { old });
         }
-        assert_eq!(app.mask_undo.len(), 1);
+        assert_eq!(app.mask_page.undo.len(), 1);
         app.key(Key::Undo);
         assert_eq!(*app.masks[0].as_ref().unwrap().pixels, *before);
     }
@@ -641,7 +641,7 @@
         app.cursor_inside=true;app.cursor_moved(r.x+r.w*0.5,r.y+r.h*0.5);
         app.mouse_down(r.x+r.w*0.5,r.y+r.h*0.5);app.cursor_moved(r.x+r.w*0.6,r.y+r.h*0.5);app.mouse_up();
         let stroke=app.masks[0].as_ref().unwrap().pixels.clone();
-        assert_ne!(*stroke,*empty);assert_eq!(app.mask_undo.len(),1,"one step per stroke");
+        assert_ne!(*stroke,*empty);assert_eq!(app.mask_page.undo.len(),1,"one step per stroke");
         let mut proposal=vec![0;stroke.len()];proposal[0]=255;
         app.apply_watermark(crate::watermark::Proposal{pixels:proposal,samples:16, evidence: None, barely_changes: false}, None);
         let detected=app.masks[0].as_ref().unwrap().pixels.clone();
@@ -724,13 +724,13 @@
         let r=app.detection_run();app.mouse_down(r.x+r.w/2.,r.y+r.h/2.);app.mouse_up();
         assert!(app.watermark_task.is_some());
         assert!(tick_until(&mut app,Duration::from_secs(30),|a|a.watermark_task.is_none()),"detection did not finish");
-        assert!(app.can_undo_mask(),"{}",app.mask_status);
+        assert!(app.can_undo_mask(),"{}",app.mask_page.status);
         assert_eq!(app.t,before,"background sampling must not move the playhead");
         let mask=app.masks[0].as_ref().unwrap();
         assert_eq!(mask.pixels[70*160+120],255);
         app.detection_samples=7;app.detect_watermark();
         assert!(tick_until(&mut app,Duration::from_secs(30),|a|a.watermark_task.is_none()));
-        assert!(!app.mask_status.contains("failed"),"{}",app.mask_status);
+        assert!(!app.mask_page.status.contains("failed"),"{}",app.mask_page.status);
         app.finish_editor(true);assert_eq!(app.masks[0].as_ref().unwrap().pixels[70*160+120],255);
         assert!(!app.mask_mode);
     }
@@ -1142,9 +1142,9 @@
         app.cursor_moved(350.0, HEADER_H + 20.0);
         app.mouse_up();
         assert_eq!(app.masks[0].as_ref().unwrap().revision, 0);
-        let brush = app.brush_diameter;
+        let brush = app.mask_page.brush_diameter;
         click(&mut app, |a| matches!(a, Action::Brush(true)));
-        assert!(app.brush_diameter > brush);
+        assert!(app.mask_page.brush_diameter > brush);
         click(&mut app, |a| matches!(a, Action::Tool(WorkspacePage::Sources)));
         assert!(!app.mask_mode);
         assert!(app.videos.iter().all(|v| v.last_frame.is_none()));
@@ -1705,7 +1705,7 @@
         assert!(app.take_cmds().is_empty() && !app.mask_mode);
         app.key(Key::Char('m'));
         assert_eq!(app.mask_menu(), Some(crate::open::MaskMenu { autodetect: false, enabled: true }));
-        app.brush_diameter = 8.0;
+        app.mask_page.brush_diameter = 8.0;
         pointer_down(&mut app, 160.0, 90.0);
         app.mouse_up();
         let painted = app.masks[0].as_ref().unwrap().pixels.clone();
@@ -1715,9 +1715,9 @@
         assert!(matches!(app.take_cmds().as_slice(), [Cmd::ExportMask(p)] if p.extension().is_some_and(|e| e == "png")));
         let out = std::env::temp_dir().join(format!("abner-menu-mask-{}", std::process::id()));
         app.export_mask_to(out.clone());
-        assert!(tick_until(&mut app, Duration::from_secs(2), |a| a.mask_save.is_none()));
+        assert!(tick_until(&mut app, Duration::from_secs(2), |a| a.mask_page.save.is_none()));
         let out = out.with_extension("png");
-        assert!(out.exists(), "{}", app.mask_status);
+        assert!(out.exists(), "{}", app.mask_page.status);
         // Clear empties the mask as one undo step.
         app.menu(M::MaskClear);
         assert!(app.masks[0].as_ref().unwrap().pixels.iter().all(|p| *p == 0));
@@ -1725,7 +1725,7 @@
         app.menu(M::MaskImport);
         assert!(matches!(app.take_cmds().as_slice(), [Cmd::ImportMask(_)]));
         app.import_mask(&out);
-        assert!(app.mask_status.starts_with("Imported"), "{}", app.mask_status);
+        assert!(app.mask_page.status.starts_with("Imported"), "{}", app.mask_page.status);
         assert_eq!(app.masks[0].as_ref().unwrap().pixels, painted);
         app.activate(Action::UndoMask);
         assert!(app.masks[0].as_ref().unwrap().pixels.iter().all(|p| *p == 0));
@@ -1734,7 +1734,7 @@
         std::fs::remove_file(&out).unwrap();
         // A file that is not a mask for this picture changes nothing.
         app.import_mask(std::path::Path::new("/nonexistent/mask.png"));
-        assert!(app.mask_status.starts_with("Import failed"), "{}", app.mask_status);
+        assert!(app.mask_page.status.starts_with("Import failed"), "{}", app.mask_page.status);
         assert_eq!(app.masks[0].as_ref().unwrap().pixels, painted);
         // Autodetect is a tick that follows the panel, whoever toggled it.
         app.menu(M::MaskAutodetect);
@@ -1754,7 +1754,7 @@
         app.key(Key::Char('m'));
         assert!(!app.playing);
         assert!(app.mask_mode);
-        app.brush_diameter = 8.0;
+        app.mask_page.brush_diameter = 8.0;
         app.mouse_down(640.0, 790.0); // bottom letterbox
         app.mouse_up();
         assert_eq!(app.masks[0].as_ref().unwrap().revision, 0);
@@ -1780,22 +1780,22 @@
         app.mouse_up();
         assert_eq!(app.masks[0].as_ref().unwrap().revision, revision);
         app.key(Key::Char('+'));
-        assert!(app.brush_diameter > 8.0);
+        assert!(app.mask_page.brush_diameter > 8.0);
         app.key(Key::Char('-'));
-        assert!((app.brush_diameter - 8.0).abs() < 0.01);
+        assert!((app.mask_page.brush_diameter - 8.0).abs() < 0.01);
         app.key(Key::Enter);
         app.select(1);
         app.key(Key::Char('m'));
         assert!(app.masks[1].as_ref().unwrap().pixels.iter().all(|p| *p == 0));
         pointer_down(&mut app, 160.0, 90.0);
         app.cursor_left();
-        assert!(!app.painting);
+        assert!(!app.mask_page.painting);
         assert!(!app.brush_cursor_visible());
         let output_video = std::env::temp_dir().join(format!("abner-focused-{}.mp4", std::process::id()));
         app.videos[1].info.path = output_video.clone();
         app.key(Key::Char('s'));
-        assert!(tick_until(&mut app, Duration::from_secs(2), |a| a.mask_save.is_none()));
-        assert!(app.mask_status.starts_with("Saved"), "{}", app.mask_status);
+        assert!(tick_until(&mut app, Duration::from_secs(2), |a| a.mask_page.save.is_none()));
+        assert!(app.mask_page.status.starts_with("Saved"), "{}", app.mask_page.status);
         let output = mask::output_path(&output_video);
         assert!(output.exists());
         std::fs::remove_file(output).unwrap();
@@ -2206,8 +2206,8 @@
         let video = std::env::temp_dir().join(format!("abner-crop-{}.mp4", std::process::id()));
         app.videos[0].info.path = video.clone();
         app.key(Key::Char('s'));
-        assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.mask_save.is_none()));
-        assert!(app.mask_status.starts_with("Saved"), "{}", app.mask_status);
+        assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.mask_page.save.is_none()));
+        assert!(app.mask_page.status.starts_with("Saved"), "{}", app.mask_page.status);
         let (mask_png, crop_png) = (mask::output_path(&video), mask::crop_output_path(&video));
         let read = |path: &PathBuf| {
             let mut reader = png::Decoder::new(std::io::BufReader::new(
@@ -2233,11 +2233,11 @@
         app.mouse_up();
         assert!(app.masks[0].as_ref().unwrap().revision > 0);
         // [ and ] size the brush.
-        let brush = app.brush_diameter;
+        let brush = app.mask_page.brush_diameter;
         app.key(Key::Char(']'));
-        assert!(app.brush_diameter > brush);
+        assert!(app.mask_page.brush_diameter > brush);
         app.key(Key::Char('['));
-        assert!((app.brush_diameter - brush).abs() < 0.01);
+        assert!((app.mask_page.brush_diameter - brush).abs() < 0.01);
         // Leaving mask mode lets the retained frames go.
         app.key(Key::Char('m'));
         assert!(app.videos.iter().all(|v| v.last_frame.is_none()));
@@ -2329,7 +2329,7 @@
         app.key(Key::Char('e'));
         assert!(app.crop_export.is_some());
         assert!(tick_until(&mut app, Duration::from_secs(30), |a| a.crop_export.is_none()));
-        assert!(app.mask_status.starts_with("Exported"), "{}", app.mask_status);
+        assert!(app.mask_page.status.starts_with("Exported"), "{}", app.mask_page.status);
         let out = mask::crop_video_path(&source);
         assert_eq!(out, dir.join("clip.crop.mov"));
         let probe = Command::new("ffprobe")

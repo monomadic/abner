@@ -16,9 +16,9 @@ impl App {
     /// the rect: `S` goes back to exporting the whole mask.
     pub(super) fn toggle_crop(&mut self) {
         self.crop_drag = None;
-        self.painting = false;
-        self.stroke_last = None;
-        self.mask_status.clear();
+        self.mask_page.painting = false;
+        self.mask_page.stroke_last = None;
+        self.mask_page.status.clear();
         self.crop = match self.crop {
             Some(_) => None,
             None => Some(self.full_crop()),
@@ -60,7 +60,7 @@ impl App {
             self.crop = Some(c.with_aspect(r, mask.width, mask.height));
         }
         self.crop_drag = None;
-        self.mask_status.clear();
+        self.mask_page.status.clear();
     }
 
     /// The ratio presets as buttons floating on the canvas's bottom edge
@@ -91,7 +91,7 @@ impl App {
             self.detection_area=Some(c);
             self.watermark_task=None;
         }
-        self.mask_status.clear();
+        self.mask_page.status.clear();
     }
 
     /// The marquee on screen, through the same transform the video uses.
@@ -150,7 +150,7 @@ impl App {
             return (self.export_page.open && self.export_page.text_field_at(self.page_viewport(), x, y)
                 || self.processors.open && self.processors.text_field_at(self.vp, x, y)).then_some(CropCursor::Text);
         }
-        if self.show_ui && self.cursor_inside && self.leave_prompt.is_none() {
+        if self.show_ui && self.cursor_inside && self.mask_page.leave_prompt.is_none() {
             if let Some(d) = &self.segment_dialog { return d.panel.text_field_at(self.vp,x,y).then_some(CropCursor::Text); }
             if self.processors.modal_open() {
                 return self.processors.text_field_at(self.vp, x, y).then_some(CropCursor::Text);
@@ -220,7 +220,7 @@ impl App {
             },
         };
         self.set_marquee(next);
-        self.mask_status.clear();
+        self.mask_page.status.clear();
     }
 
     /// Re-encode the active clip, whole, cut to the marquee, as ProRes 422
@@ -236,10 +236,10 @@ impl App {
         let dest = mask::crop_video_path(&source);
         let job = match Recipe::new(&source, &dest, Operation::Crop { rect }).and_then(Recipe::prepare) {
             Ok(job) => job,
-            Err(error) => { self.mask_status = format!("Could not save encode: {error:#}"); return; }
+            Err(error) => { self.mask_page.status = format!("Could not save encode: {error:#}"); return; }
         };
         let warnings = self.movie_warnings.0.clone();
-        self.mask_status = format!("Exporting {} ({w}×{h})…", name_of(&dest));
+        self.mask_page.status = format!("Exporting {} ({w}×{h})…", name_of(&dest));
         self.crop_export = Some(Job::spawn(&self.wake, move |_cancel| {
             job.run(&Default::default(), &warnings)
                 .map(|_| format!("{} ({w}×{h} ProRes Proxy)", name_of(&dest)))
