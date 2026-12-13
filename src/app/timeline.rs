@@ -1495,7 +1495,7 @@ impl App {
         let can_hover = self.cursor_inside && !self.dropdown_open();
         self.mode_selector().draw(items, self.cursor, can_hover, self.processors.preview_progress(), style);
         for (r, image) in [(self.sidebar_toggle(), &style.sidebar), (self.theme_toggle(), &style.theme), (self.inspector_toggle(), &style.inspector)] {
-            let button = Shape::rect(Rect::new(r.x, r.y, r.w, r.h));
+            let button = Shape::rect(header_key_art(r));
             items.push(Item::Shape(button.paint(figleaf::Paint::Image(figleaf::ImagePaint::new(image.clone())))));
         }
     }

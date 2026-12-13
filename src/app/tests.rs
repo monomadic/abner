@@ -1254,7 +1254,7 @@
         let mut app = mk_app(&clip, 2);
         app.vp = (1440., 800.);
         let key = app.theme_toggle();
-        assert_eq!(key.x + key.w + TAB_GAP, app.inspector_toggle().x);
+        assert_eq!(key.x + key.w + HEADER_GAP, app.inspector_toggle().x);
         let (x, y) = (key.x + key.w / 2., key.y + key.h / 2.);
         assert!(!app.titlebar_background(x, y));
         assert_eq!(app.header_theme, HeaderTheme::Dark);
@@ -1268,6 +1268,28 @@
         }
     }
 
+    /// The header row lands where Figma 77:778's auto layout puts it at its
+    /// 1440-point width: every key 28², tabs 113 wide and 6 apart.
+    #[test]
+    fn header_matches_figma_77_778() {
+        let Some(clip) = test_clip() else { return };
+        let mut app = mk_app(&clip, 2);
+        app.vp = (1440., 800.);
+        let rect = |r: RectPx| (r.x, r.y, r.w, r.h);
+        assert_eq!(rect(app.sidebar_toggle()), (74., 5.5, 28., 28.));
+        assert_eq!(rect(app.theme_toggle()), (1372., 5.5, 28., 28.));
+        assert_eq!(rect(app.inspector_toggle()), (1404., 5.5, 28., 28.));
+        assert_eq!(rect(app.header_tabs()), (479., 4.5, 470., 30.));
+        let xs: Vec<_> = app.mode_selector().controls().iter().map(|c| (c.r.x, c.r.w)).collect();
+        assert_eq!(xs, [(479., 113.), (598., 113.), (717., 113.), (836., 113.)]);
+        // Fullscreen drops the lights and the blank slot that mirrors them.
+        app.fullscreen = true;
+        assert_eq!(app.sidebar_toggle().x, 8.);
+        let tabs = app.header_tabs();
+        // First space (tabs.x - 4 - 40) is the second plus its 20 of padding.
+        assert_eq!(tabs.x - 4. - 40. - 20., 1368. - (tabs.x + tabs.w + 4.));
+    }
+
     #[test]
     fn native_titlebar_excludes_controls_content_and_fullscreen() {
         let Some(clip) = test_clip() else { return };
@@ -1275,7 +1297,8 @@
         app.vp = (1280.0, 800.0);
         // Four permanent tabs; temporary editor tabs share the same header area.
         let tabs = app.header_tabs();
-        assert_eq!((tabs.x, tabs.w, tabs.h), (378., 464., TAB_H));
+        // Figma 77:778 at 1280: spaces of 289 and 269 either side.
+        assert_eq!((tabs.x, tabs.w, tabs.h), (399., 470., TAB_H));
         assert!(app.titlebar_background(950.0, 20.0));
         assert!(!app.titlebar_background(50.0, 20.0));
         assert!(!app.titlebar_background(100.0, 20.0));
@@ -1288,7 +1311,8 @@
             assert_eq!(controls.len(), if matches!(mode, WorkspacePage::Crop | WorkspacePage::Mask){5}else{4});
             assert_eq!(controls.iter().filter(|c| c.selected).count(), 1);
             let during = app.header_tabs();
-            assert_eq!((during.x + during.w / 2., during.y, during.h), (app.vp.0 / 2. - 30., tabs.y, tabs.h));
+            // The two flexible spaces split what the extra tab leaves.
+            assert_eq!((during.x + during.w / 2., during.y, during.h), (tabs.x + tabs.w / 2., tabs.y, tabs.h));
             assert_eq!(during.w, controls.len() as f32 * TAB_W + (controls.len() - 1) as f32 * TAB_GAP);
             for control in &controls {
                 assert!(!app.titlebar_background(control.r.x + control.r.w/2.,control.r.y + control.r.h/2.));
@@ -1406,7 +1430,7 @@
         assert!(app.controls().iter().any(|c| matches!(c.action, Action::ToggleSources) && c.selected));
         let r = app.sidebar_toggle();
         assert_eq!((r.x, r.y, r.w, r.h), (74., 5.5, 28., 28.));
-        assert!(tabs.x >= r.x + r.w + TAB_GAP);
+        assert!(tabs.x >= r.x + r.w + HEADER_GAP);
         app.mouse_down(r.x + 16.0, r.y + 14.0);
         app.mouse_up();
         assert!(!app.rail.visible);

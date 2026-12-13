@@ -4641,7 +4641,18 @@ const CUT_LAMP: u32 = 0x20c45f;
 /// Mode and session header (Figma 77:778).
 const TAB_W: f32 = 113.;
 const TAB_H: f32 = 30.;
-const TAB_GAP: f32 = 4.;
+/// Between the four tabs (the tab group's own auto layout).
+const TAB_GAP: f32 = 6.;
+/// Between the header row's items, and its side padding.
+const HEADER_GAP: f32 = 4.;
+const HEADER_PAD: f32 = 8.;
+/// The native traffic lights' slot, mirrored by a blank one right of the tabs.
+const TRAFFIC_LIGHTS_W: f32 = 62.;
+/// The sidebar, theme and inspector keys.
+const HEADER_KEY: f32 = 28.;
+const HEADER_KEY_Y: f32 = 5.5;
+/// The first flexible space's side padding.
+const FLEX_PAD: f32 = 10.;
 
 
 const DETECT_OFFSET_MIN: i8 = -2;
@@ -5245,7 +5256,7 @@ pub(crate) use rail::draw_rail_grip;
 use rail::{sliding_rail_width, RailState};
 mod shell;
 pub(crate) use shell::footer_bar;
-use shell::{draw_cut_footer_button, draw_sidebar_toggle, footer_button, Control, HeaderStyle, Workspace};
+use shell::{draw_cut_footer_button, draw_sidebar_toggle, footer_button, header_key_art, Control, HeaderStyle, Workspace};
 mod timeline;
 use timeline::{CutDrag, CutThumbs, SplitPreview, TimelineState};
 

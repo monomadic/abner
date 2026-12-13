@@ -212,6 +212,8 @@ fn rasterize_icon(tree: &resvg::usvg::Tree, width: u32, height: u32) -> Vec<u8> 
 const FIGLEAF: usize = usize::MAX;
 
 pub(crate) const SOURCE_NAME_FONT: usize = 4;
+/// SF Pro Rounded Medium (wght 510): the header tabs' labels.
+pub(crate) const HEADER_TAB_FONT: usize = 8;
 const SOURCE_TAG_FONT: usize = 5;
 
 fn paint_order(items:&[Item])->impl Iterator<Item=&Item> {
@@ -474,6 +476,10 @@ pub enum Item {
     /// effect the glyph atlas cannot draw (an inner shadow). Font 0 is the
     /// bundled header face. Everything else stays `Item::Text`.
     Label(figleaf::Text),
+    /// A Figma auto-layout row of a `size`² icon, `gap` and a one-line label,
+    /// centred as one group in the label's `rect`. The renderer measures the
+    /// label, so the group sits where Figma's hugging row puts it.
+    IconLabel { icon: figleaf::Image, size: f32, gap: f32, text: figleaf::Text },
     FooterSplit(RectPx),
     /// Filled role and transfer badges followed by outlined format badges.
     SourceFormatTags { bounds: figleaf::Rect, card_title: Option<String>, lead: (String, u32), encode_reason: Option<&'static str>, labels: [String; 5] },
@@ -984,7 +990,9 @@ impl Gpu {
             Some(figleaf::text::FontSource { bytes: rounded.as_deref().unwrap_or(&interface_bytes), axes: &semibold }),
             Some(figleaf::text::FontSource { bytes: pro_rounded.as_deref().unwrap_or(&interface_bytes), axes: &semibold }),
             Some(figleaf::text::FontSource { bytes: include_bytes!("../assets/fonts/JetBrainsMono-wght-2.211.ttf"),
-                axes: &[figleaf::text::Axis { tag: *b"wght", value: 700. }] })])
+                axes: &[figleaf::text::Axis { tag: *b"wght", value: 700. }] }),
+            // HEADER_TAB_FONT: the header tabs' SF Pro Rounded Medium (Figma 77:778).
+            Some(figleaf::text::FontSource { bytes: pro_rounded.as_deref().unwrap_or(&interface_bytes), axes: &interface_axes })])
         .expect("figleaf header and interface fonts must load");
 
         let mut gpu = Self {
@@ -1497,6 +1505,26 @@ impl Gpu {
                         value.clips.push(figleaf::Clip::rounded_rect(figleaf::Rect::new(r.x, r.y, r.w, r.h), radii));
                     }
                     shapes.text(value);
+                }
+                Item::IconLabel { icon, size, gap, text } => {
+                    use figleaf::text::{Backend, Style};
+                    let style = Style { font: text.font, size: text.size, line_height: text.line_height, letter_spacing: text.letter_spacing };
+                    let advance = self.labels.measure(&text.string, style).map_or(0., |m| m.advance as f32);
+                    let r = text.rect;
+                    let x = r.x + ((r.w - size - gap - advance) / 2.).max(0.);
+                    let mut glyph = figleaf::Shape::rect(figleaf::Rect::new(x, r.y + (r.h - size) / 2., *size, *size))
+                        .paint(figleaf::Paint::Image(figleaf::ImagePaint::new(icon.clone())));
+                    let left = x + size + gap;
+                    let mut label = text.clone();
+                    label.rect = figleaf::Rect::new(left, r.y, (r.x + r.w - left).max(0.), r.h);
+                    if let Some((c, radii)) = rounded_clip {
+                        let c = figleaf::Rect::new(c.x, c.y, c.w, c.h);
+                        glyph.clips.push(figleaf::Clip::rounded_rect(c, radii));
+                        label.clips.push(figleaf::Clip::rounded_rect(c, radii));
+                    }
+                    push_figleaf_batch(&mut batches, clip, shapes.items().len());
+                    shapes.shape(glyph);
+                    shapes.text(label);
                 }
                 Item::Shadow { r, inner, blur, alpha } => {
                     let spread = if *inner { 0.0 } else { blur * 1.5 };
