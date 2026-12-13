@@ -95,8 +95,8 @@ Effort estimates come from the 2026-09-04 comparison against switchblade.
 12. **Loupe** — a magnifier following the pointer showing A|B split at 4–8× inside the ring.
 13. **Flicker** — auto-alternate A/B every N frames (temporal delta your eyes compute).
 14. **Horizontal wipe** to pair with the vertical split.
-15. **Heatmap delta** — false-colour per-pixel error with a scale.
-16. **Signed delta** — grey = equal, warm = A brighter, cool = B brighter.
+15. *(done 2026-12-13 — heatmap delta with a legend; see HISTORY.md)*
+16. *(done 2026-12-13 — signed delta; see HISTORY.md)*
 17. **Gamma-space delta?** The surface is sRGB and delta/blend/checker run in linear
     light. Switchblade moved to a non-sRGB surface (2026-08); porting that would make
     `|A−B|` a gamma-space difference, arguably more perceptually uniform for an A/B tool.

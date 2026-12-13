@@ -59,6 +59,32 @@ pub struct Compare {
     pub delta_gain: f32,
     pub blend: f32,
     pub checker_size: f32,
+    pub delta_style: DeltaStyle,
+}
+
+/// How the delta view draws A − B (`H` cycles it live).
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DeltaStyle {
+    /// Grey: |A − B| × gain per channel.
+    Abs,
+    /// False colour of the largest channel difference × gain, with a scale.
+    Heat,
+    /// Luma A − B × gain: grey equal, warm A brighter, cool B brighter.
+    Signed,
+}
+
+impl DeltaStyle {
+    pub fn next(self) -> Self {
+        match self { Self::Abs => Self::Heat, Self::Heat => Self::Signed, Self::Signed => Self::Abs }
+    }
+    /// The shader's selector (mode 2's p0).
+    pub fn code(self) -> f32 {
+        match self { Self::Abs => 0., Self::Heat => 1., Self::Signed => 2. }
+    }
+    pub fn label(self) -> &'static str {
+        match self { Self::Abs => "abs", Self::Heat => "heat", Self::Signed => "signed" }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -47,6 +47,9 @@ delta_gain = 4.0
 blend = 0.5
 # Checker square size in pixels (4–512).
 checker_size = 48.0
+# Delta view: "abs" (grey |A−B|), "heat" (false colour with a scale) or
+# "signed" (grey = equal, warm = A brighter, cool = B brighter). H cycles it.
+delta_style = "abs"
 
 [mask]
 # Brush diameter in image pixels (1–4096; + / - adjust it live).

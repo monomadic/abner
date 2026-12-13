@@ -152,7 +152,7 @@ from one to the other, keeping its number.
   content, Z resets. ⌘0 (`Key::ActualSize`, `actual_size`) sets the zoom that shows the
   focused clip one video pixel per PHYSICAL pixel (`App::scale` is the last tick's
   backing scale) — below 1 for a clip smaller than its fit; a pinch never goes lower
-  than where it starts, and the footer reads `1:1`. **Speed** (`[`/`]`, Backspace) just scales the master clock's dt —
+  than where it starts, and the footer reads `1:1`. **Speed** (`[`/`]`, `\` resets) just scales the master clock's dt —
   decoders need no notion of rate (backpressure absorbs slow, frame-dropping in
   `take_upto` absorbs fast). Framestep = exact seek to
   `t + 0.5/fps` (forward) / `t − 1.5/fps` (back) — half-period offsets so pts rounding
@@ -175,6 +175,21 @@ from one to the other, keeping its number.
   the timeline's cut ranges each tick, and timeline thumbnail jobs don't start while a
   seek is landing (switchblade's "attention owns the decoder").
   **Keys**: `1`–`9` pick a clip directly (`select`), `V`/Shift-V cycle the view.
+  **The pair** (2026-12-13): A is the focused clip; B is `pair_b` (a spatial id) when
+  ⇧1–9 pinned one (`Key::SetB`, mapped in lib.rs; again on the same clip unpins), else
+  the clip after A (`b_index`). Compare modes label the pair on a ribbon over the
+  canvas, "(next)" when B is not pinned. **Delta style** (`compare.delta_style`, `H`
+  cycles): abs (the old |A−B|), heat (max channel error × gain through a turbo ramp)
+  and signed (luma A−B: grey = equal, warm = A brighter); the shader's mode 2 takes it
+  in p0 and `draw_delta_legend` draws the scale from CPU twins of the same ramps
+  (`turbo`, `signed_map`), so change both together. **Refusals and errors toast**
+  (`App::alert`, `draw_alert`, `ALERT_S`): a status line that starts like a refusal
+  (`is_refusal`) or an `alert()` call also shows centred over the canvas foot.
+  **Save vs Save In Place**: ⌘S / Save never touches the source; it writes
+  `<stem>.save.N.<ext>` beside it (`media_io::save_metadata_copy`, temp file then
+  rename) and opens it. File > Save In Place… (no shortcut, `MenuAction::SaveInPlace`)
+  is enabled only for a metadata/container-only edit and asks first
+  (`ab_confirm_save_in_place`).
   **Shared keys mean the same on every page** (2026-12-13): Space plays / pauses (the
   Process panel sets `toggle_play`; B bypasses its focused stage, and Space toggles a
   checkmark only inside the Add Processor list), ←/→ step a frame, ↑/↓ jump
@@ -323,7 +338,7 @@ from one to the other, keeping its number.
   trimmed end sits against it. Never write `(t - t0) * pps` for a source time. An edge is
   dragged by distance from the grab (`cut_edge_grab`), since the time under the pointer
   moves as the lanes close; at a seam the pointer's side picks the edge (`cut_edge_at`).
-  Removed material comes back by dragging that edge out, or undo: there is no ghost to click. Keyframe snap is the default and the whole point: in
+  Removed material comes back by dragging that edge out, by undo, or by clicking the cut's seam marker on the ruler (`cut_seams`, `Cut::restore_cut`, one undo step; its hover names the removed span). Keyframe snap is the default and the whole point: in
   snaps back, out snaps forward, every kept range starts on a keyframe, and the export
   is a native Filmcraft packet copy; frame snap (`K`) re-encodes and the
   header says so. Keyframes/chapters (Filmcraft packet readers and native chapter tables), the waveform (streamed

@@ -62,6 +62,8 @@ pub enum Key {
     DuplicateSources,
     OpenPipeline,
     OpenFiles,
+    /// ⇧ plus a digit: pin that clip as the compare views' B.
+    SetB(char),
     /// ⌘ plus a digit: on the launch window, open that recent file; with
     /// clips up it is the bare digit (pick that clip), as it always was.
     CmdDigit(char),
@@ -124,6 +126,8 @@ pub enum Cmd {
     /// Mask > Import…: ask for a PNG (starting in this directory), then
     /// `App::import_mask`.
     ImportMask(Option<std::path::PathBuf>),
+    /// File > Save In Place…: ask before overwriting this source.
+    ConfirmSaveInPlace(std::path::PathBuf),
     /// Mask > Export…: ask where (this path is the suggestion), then
     /// `App::export_mask_to`.
     ExportMask(std::path::PathBuf),
@@ -319,6 +323,9 @@ pub struct App {
     frame_copy: Option<std::sync::mpsc::Receiver<FramePngResult>>,
     /// A transient line for the status bar (`notify`), shown for `NOTICE_S`.
     notice: Option<(String, Instant)>,
+    /// An error or a refused action (`alert`): a toast over the bottom of
+    /// the canvas on every page, as well as the usual status line.
+    alert: Option<(String, Instant)>,
     /// The crop marquee (`C`), in the ACTIVE video's image pixels. While
     /// it is up the pointer moves/resizes it instead of painting, and `S`
     /// exports what it holds instead of the whole frame.
@@ -348,6 +355,9 @@ pub struct App {
     /// `?`: the keyboard shortcuts for the page on top of everything
     /// (`draw_shortcut_sheet`). Any key or click closes it.
     shortcut_sheet: bool,
+    /// The compare views' B, by `Video::spatial_id` so it survives clips
+    /// moving slots; `None` (or B gone, or B = A) is the clip after A.
+    pair_b: Option<usize>,
     /// A lone clip opens on the timeline (main.rs turns this on; tests leave
     /// it off so Sources stays the layout they exercise).
     cut_default: bool,
@@ -857,6 +867,7 @@ impl App {
             crop_export: None,
             frame_copy: None,
             notice: None,
+            alert: None,
             crop: None,
             crop_drag: None,
             last_click: None,
@@ -868,6 +879,7 @@ impl App {
             key_index: None,
             cut_mode: false,
             shortcut_sheet: false,
+            pair_b: None,
             cut_default: false,
             cut_drag: None,
             cut_tab: 1,
@@ -2177,7 +2189,7 @@ impl App {
         let Some(c) = self.closed.pop() else { return false };
         let Some(player) = Player::spawn(&c.info.path, c.info.width, c.info.height,
             crate::probe::vt_accel(&c.info.codec), c.info.rotation, self.cache_bytes) else {
-            self.notify(format!("Could not reopen {}: decoder unavailable", name_of(&c.info.path)));
+            self.alert(format!("Could not reopen {}: decoder unavailable", name_of(&c.info.path)));
             return true;
         };
         let video = Video { spatial_id: c.spatial_id, input_crop: c.input_crop, linked_copy: c.linked_copy,
@@ -2249,6 +2261,9 @@ impl App {
         match action {
             M::Open => self.cmds.push(Cmd::OpenFiles),
             M::Close => self.key(Key::Close),
+            M::SaveInPlace => if self.can_save_in_place() {
+                self.cmds.push(Cmd::ConfirmSaveInPlace(self.videos[self.active].info.path.clone()));
+            },
             M::Reveal => if self.ready() {
                 self.cmds.push(Cmd::Reveal(self.videos[self.active].info.path.clone()));
             },
@@ -2449,7 +2464,7 @@ impl App {
                 .and_then(|dest| Recipe::new(&path, &dest, Operation::Crop { rect }).and_then(Recipe::prepare));
             let job = match recipe {
                 Ok(job) => job,
-                Err(error) => { self.notify(format!("Could not save crop render: {error:#}")); return; }
+                Err(error) => { self.alert(format!("Could not save crop render: {error:#}")); return; }
             };
             let (tx, rx) = std::sync::mpsc::channel();
             self.source_copy = Some(rx);
@@ -2470,7 +2485,7 @@ impl App {
                 .and_then(|dest| Recipe::new(&path, &dest, op)).and_then(Recipe::prepare);
             match job {
                 Ok(job) => Some(job),
-                Err(error) => { self.notify(format!("Could not save encode: {error:#}")); return; }
+                Err(error) => { self.alert(format!("Could not save encode: {error:#}")); return; }
             }
         } else { None };
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2522,7 +2537,7 @@ impl App {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("file");
         let matroska = ext.eq_ignore_ascii_case("mkv");
         if !matroska && !["mp4", "mov", "m4v"].iter().any(|e| ext.eq_ignore_ascii_case(e)) {
-            return Some(format!("In-place metadata Save Changes does not support .{ext} yet. Use Export to write this edit to a new file."));
+            return Some(format!("Metadata Save does not support .{ext} yet. Use Export to write this edit to a new file."));
         }
         if !matches!(video.info.codec.as_str(), "h264" | "hevc" | "vp9" | "av1" | "prores" | "dnxhd" | "mpeg-2" | "mjpeg") {
             return Some("This video codec cannot be copied losslessly into the metadata-edited file. Use Export.".into());
@@ -2546,7 +2561,7 @@ impl App {
             if !self.cut_mode && video.input_crop.is_some() {
                 return Some("Matroska trim metadata is supported, but Matroska crop metadata is not available yet. Use Export for this crop.".into());
             }
-            return Some("Matroska metadata Save Changes currently supports a single trim without a crop. Use Export for this edit.".into());
+            return Some("Matroska metadata Save currently supports a single trim without a crop. Use Export for this edit.".into());
         }
         if self.cut_mode && self.cut_video == self.active {
             if let Some(cut) = &self.cut {
@@ -2591,10 +2606,28 @@ impl App {
         }));
     }
 
+    /// File > Save In Place… is offered: the focused clip's edit is a
+    /// metadata / container change only, and nothing is being written.
+    pub(crate) fn can_save_in_place(&self) -> bool {
+        self.ready() && self.source_copy.is_none() && self.metadata_edit_for_active().is_some()
+    }
+
+    /// Save In Place, after the runner's confirmation (`Cmd::ConfirmSaveInPlace`).
+    pub(crate) fn save_in_place_confirmed(&mut self) {
+        if self.can_save_in_place() { self.write_metadata_edit(true); }
+    }
+
+    /// ⌘S / Save Changes: the metadata edit, written to a NEW numbered file
+    /// beside the source (`name.save.ext`), which opens as a source. The
+    /// original is only ever replaced by File > Save In Place….
     fn save_metadata_changes(&mut self) {
+        self.write_metadata_edit(false);
+    }
+
+    fn write_metadata_edit(&mut self, in_place: bool) {
         if self.source_copy.is_some() { return; }
         let Some((edit, timeline)) = self.metadata_edit_for_active() else {
-            self.notify("Save Changes is unavailable for this file or edit. Use Export instead.".into());
+            self.alert("Save is unavailable for this file or edit. Use Export instead.".into());
             return;
         };
         let slot = self.active;
@@ -2610,12 +2643,15 @@ impl App {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         self.source_copy = Some(rx);
-        self.notify("Writing lossless container metadata…".into());
+        self.notify(if in_place { "Writing container metadata into the source…" } else { "Saving a copy with the new metadata…" }.into());
         std::thread::spawn(move || {
-            let result = crate::media_io::save_metadata_edit_in_place(&path, edit)
-                .map(|()| Cmd::RefreshSource { slot, path: path.clone(), timeline, start: edit.range.0 })
-                .map_err(|error| format!("{error:#}"));
-            let _ = tx.send(result);
+            let result = if in_place {
+                crate::media_io::save_metadata_edit_in_place(&path, edit)
+                    .map(|()| Cmd::RefreshSource { slot, path: path.clone(), timeline, start: edit.range.0 })
+            } else {
+                crate::media_io::save_metadata_copy(&path, edit).map(Cmd::OpenExportAsSource)
+            };
+            let _ = tx.send(result.map_err(|error| format!("{error:#}")));
         });
     }
 
@@ -2669,7 +2705,7 @@ impl App {
         self.source_copy = None;
         match result {
             Ok(command) => self.cmds.push(command),
-            Err(error) => self.notify(format!("Could not save source: {error}")),
+            Err(error) => self.alert(format!("Could not save: {error}")),
         }
     }
 
@@ -2758,6 +2794,29 @@ impl App {
     pub fn notify(&mut self, message: String) {
         if self.cut_mode && let Some(cut) = &mut self.cut { cut.status = message.clone(); }
         self.notice = Some((message, Instant::now()));
+    }
+
+    /// An error or a refusal: the status line, and a toast near the canvas
+    /// for `ALERT_S` that the eye cannot miss (`draw_alert`).
+    pub fn alert(&mut self, message: String) {
+        self.notify(message.clone());
+        self.alert = Some((message, Instant::now()));
+    }
+
+    /// The toast: centred over the bottom of the canvas (or the window when
+    /// the page has none), red-ringed, fading in its last half second.
+    fn draw_alert(&self, items: &mut Vec<Item>, vp: (f32, f32)) {
+        let Some((text, at)) = &self.alert else { return };
+        let age = at.elapsed().as_secs_f32();
+        if age >= ALERT_S { return; }
+        let fade = ((ALERT_S - age) / 0.5).min(1.);
+        let canvas = if self.ready() && !self.processors.open && !self.export_page.open { self.canvas() }
+            else { RectPx { x: 0., y: HEADER_H, w: vp.0, h: vp.1 - HEADER_H - STATUS_H } };
+        items.push(Item::Clip(None));
+        items.push(Item::Text(TextItem { interface: true, align: Align::Center, valign: VAlign::Middle,
+            max_width: Some((canvas.w - 64.).max(120.)),
+            bg: Some(TextBg { radius: 8., pad_x: 14., pad_y: 9., ..TextBg::new([0.16, 0.06, 0.07, 0.96 * fade]) }),
+            ..TextItem::new(canvas.x + canvas.w / 2., canvas.y + canvas.h - 40., 12., [1., 0.82, 0.82, fade], text.clone()) }));
     }
 
     fn fresh_notice(&self) -> Option<&str> {
@@ -3354,13 +3413,18 @@ impl App {
             // ⌫ deletes the picked item where there is one (Timeline, the
             // Process chain) and does nothing here: it never closes a clip.
             Key::Backspace => {}
-            Key::OpenPipeline | Key::Close | Key::ActualSize | Key::CmdDigit(_) | Key::Undo | Key::Redo | Key::Render | Key::SaveProject | Key::PreviousKeyframe | Key::NextKeyframe | Key::KeyframeBack | Key::KeyframeForward | Key::ClipStart | Key::ClipEnd | Key::NextClip | Key::SelectAll | Key::DuplicateSources | Key::OpenFiles | Key::PrevMode | Key::NextMode | Key::Cmd(_) => {} // handled above
+            Key::OpenPipeline | Key::Close | Key::ActualSize | Key::CmdDigit(_) | Key::Undo | Key::Redo | Key::Render | Key::PreviousKeyframe | Key::NextKeyframe | Key::KeyframeBack | Key::KeyframeForward | Key::ClipStart | Key::ClipEnd | Key::NextClip | Key::SelectAll | Key::DuplicateSources | Key::OpenFiles | Key::PrevMode | Key::NextMode | Key::Cmd(_) => {} // handled above
+            // ⌘S on Sources: the crop as metadata, in a new file (as Timeline's ⌘S).
+            Key::SaveProject => if self.metadata_edit_for_active().is_some() { self.save_metadata_changes(); },
             Key::Char('V') => self.mode = self.mode.cycle(-1),
             Key::Char(c @ '1'..='9') => {
                 let idx = c as usize - '1' as usize;
                 if idx < self.videos.len() {
                     self.select(idx);
                 }
+            }
+            Key::SetB(c) => {
+                if let Some(idx) = c.to_digit(10).filter(|d| *d >= 1) { self.set_b(idx as usize - 1); }
             }
             Key::Char(c) => match c.to_ascii_lowercase() {
                 'f' => {
@@ -3379,6 +3443,12 @@ impl App {
                 '-' => self.adjust_param(false),
                 '=' | '+' => self.adjust_param(true),
                 'v' => self.mode = self.mode.cycle(1),
+                // The delta view's style: abs → heat → signed.
+                'h' => {
+                    if self.mode == Mode::Delta { self.compare.delta_style = self.compare.delta_style.next(); }
+                    self.mode = Mode::Delta;
+                    self.notify(format!("Delta: {}", self.compare.delta_style.label()));
+                }
                 _ => {}
             },
         }
@@ -4599,6 +4669,7 @@ impl App {
                 crate::workspace_theme::light(&mut items[overlay_start..]);
             }
         }
+        if self.show_ui { self.draw_alert(&mut items, vp); }
         if self.shortcut_sheet { self.draw_shortcut_sheet(&mut items, vp); }
         let animating = self.source_copy.is_some() || self.export_page.has_jobs() || self.export_page.playing() || self.processors.animating()
             || (self.export_page.open && self.export_page.queue_fold.animating())
@@ -4606,6 +4677,7 @@ impl App {
             || !self.started
             || self.cut_thumb.play.is_some()
             || self.cut_hot_animating()
+            || self.alert.as_ref().is_some_and(|(_, at)| at.elapsed().as_secs_f32() < ALERT_S)
             || self.rail_sliding();
         FrameDesc {
             badge_pointer: (self.cursor_inside && !self.dropdown_open() && !self.processors.modal_open()
@@ -5219,7 +5291,7 @@ impl App {
             for (label, width, compact_width, action) in [
                 ("Mask", 92., 42., Action::LaunchEditor(false)),
                 ("Crop", 92., 42., Action::LaunchEditor(true)),
-                ("Save Changes", 104., 88., Action::SaveChanges),
+                ("Save", 104., 88., Action::SaveChanges),
                 ("Pipeline", 120., 58., Action::OpenPipeline),
             ] {
                 let w = if compact { compact_width } else { width };
@@ -5638,10 +5710,31 @@ impl App {
         0..0
     }
 
+    /// The compare views' B slot: the pinned clip (⇧1–9) when it is still
+    /// open and isn't A, else the clip after A.
+    fn b_index(&self) -> usize {
+        let n = self.videos.len().max(1);
+        self.pair_b.and_then(|id| self.videos.iter().position(|v| v.spatial_id == id))
+            .filter(|&b| b != self.active).unwrap_or((self.active + 1) % n)
+    }
+
+    /// ⇧ + digit: pin clip `idx` as B; pinning A (or B again) lets B follow A.
+    fn set_b(&mut self, idx: usize) {
+        let Some(v) = self.videos.get(idx) else { return };
+        let id = v.spatial_id;
+        if idx == self.active || self.pair_b == Some(id) {
+            self.pair_b = None;
+            self.notify(format!("B follows A (clip {})", (self.active + 1) % self.videos.len() + 1));
+        } else {
+            self.pair_b = Some(id);
+            self.notify(format!("B is clip {}", idx + 1));
+        }
+    }
+
     fn draw_workspace_video(&self, items: &mut Vec<Item>, board: Canvas) {
         let n = self.videos.len();
         let a = self.active;
-        let b = (a + 1) % n;
+        let b = self.b_index();
         let mode = if self.single() || n == 1 { Mode::Overlay } else { self.shown_mode() };
         match mode {
             Mode::Overlay => CanvasVideo { uv: self.image_uv(a), ..CanvasVideo::source(a, self.content_rect(a)) }
@@ -5667,6 +5760,15 @@ impl App {
             Mode::Delta | Mode::Split | Mode::Checker | Mode::Blend => {
                 let r = self.content_rect(a);
                 CanvasVideo::comparison(a, b, r, mode, self.cursor.0, &self.compare).draw(items, self.show_ui);
+                if mode == Mode::Delta && self.compare.delta_style != crate::config::DeltaStyle::Abs {
+                    self.draw_delta_legend(items, intersect(r, board.r));
+                }
+                if self.show_ui {
+                    // Which two clips are compared: the rail's numbers, A then B.
+                    let pinned = if self.pair_b.is_some_and(|id| self.videos[b].spatial_id == id) { "" } else { " (next)" };
+                    board.ribbon(items, r, 0, format!("A {} · {}    B {}{} · {}", a + 1, name_of(&self.videos[a].info.path),
+                        b + 1, pinned, name_of(&self.videos[b].info.path)), hex_color(0x1c1c1e), WORKSPACE_TEXT);
+                }
             }
         }
 
@@ -5694,6 +5796,31 @@ impl App {
         } else if self.show_ui && !self.mask_mode {
             board.draw_selector(items, self.mode, self.videos.len() > 1, self.cursor_inside.then_some(self.cursor));
         }
+    }
+
+    /// The delta view's scale, in the picture's bottom-right corner: what a
+    /// colour means, and the difference at which it saturates.
+    fn draw_delta_legend(&self, items: &mut Vec<Item>, picture: RectPx) {
+        use crate::config::DeltaStyle;
+        const W: f32 = 180.;
+        if picture.w < W + 48. || picture.h < 80. { return; }
+        let x = picture.x + picture.w - W - 16.;
+        let y = picture.y + picture.h - 44.;
+        items.push(Item::Rect(RectItem { radius: 6., ..RectItem::new(RectPx { x: x - 10., y: y - 8., w: W + 20., h: 36. }, hex_color(0x111111)) }));
+        const STEPS: usize = 36;
+        let signed = self.compare.delta_style == DeltaStyle::Signed;
+        for i in 0..STEPS {
+            let t = (i as f32 + 0.5) / STEPS as f32;
+            let c = if signed { signed_map(t * 2. - 1.) } else { turbo(t) };
+            items.push(Item::Rect(RectItem::new(RectPx { x: x + i as f32 * W / STEPS as f32, y, w: W / STEPS as f32 + 0.5, h: 8. },
+                [c[0], c[1], c[2], 1.])));
+        }
+        // The full-scale difference at this gain, in percent of linear range.
+        let span = format!("{:.1}%", 100. / self.compare.delta_gain);
+        let (left, right) = if signed { (format!("B +{span}"), format!("A +{span}")) } else { ("0".into(), format!("≥ {span}")) };
+        ui_label(items, x, y + 19., 9.5, WORKSPACE_DIM, left, Align::Left, W / 2.);
+        ui_label(items, x + W, y + 19., 9.5, WORKSPACE_DIM, right, Align::Right, W / 2.);
+        if signed { ui_label(items, x + W / 2., y + 19., 9.5, WORKSPACE_DIM, "=", Align::Center, 20.); }
     }
 
     /// The hovered header tab names the key that opens its page.
@@ -5804,7 +5931,7 @@ impl App {
             }
         } else if vp.0 - l.rail > 760.0 {
             let parameter = match self.mode {
-                Mode::Delta => format!("gain {:.1}×", self.compare.delta_gain),
+                Mode::Delta => format!("{} · gain {:.1}×", self.compare.delta_style.label(), self.compare.delta_gain),
                 Mode::Blend => format!("{:.0}%", self.compare.blend * 100.0),
                 Mode::Checker => format!("{:.0} px", self.compare.checker_size),
                 _ => String::new(),
@@ -6992,6 +7119,10 @@ impl App {
             CutAction::Encode(t) => cut.start_encode(Some(t), self.movie_warnings.0.clone()),
             CutAction::Snap(snap) => cut.snap = snap,
         }
+        // A refused edit also pops up where the eye is, not only in the footer.
+        if let Some(cut) = &self.cut && is_refusal(&cut.status) {
+            self.alert = Some((cut.status.clone(), Instant::now()));
+        }
     }
 
     fn cut_lanes(&self) -> CutLanes {
@@ -7053,7 +7184,7 @@ impl App {
             CutAction::Snap(if keyframe { Snap::Frame } else { Snap::Keyframe }), "K");
         push(self.cut_footer_split(), "Split", false, CutAction::Split, "S");
         push(self.cut_footer_join(), "Join", false, CutAction::Join, "J");
-        push(self.cut_footer_save(), "Save Changes", false, CutAction::SaveProject, "⌘S");
+        push(self.cut_footer_save(), "Save", false, CutAction::SaveProject, "⌘S");
         push(self.cut_footer_delete(), "Delete", false, CutAction::DeletePicked, "");
         push(self.cut_footer_render(), "Repair GOPs", false, CutAction::EncodeAll, "");
         if bar.w >= 900.0 {
@@ -7244,8 +7375,30 @@ impl App {
 
     /// A press below the header in cut mode. True = it was the scrub
     /// panel's or the inspector's, whatever it hit there.
+    /// Where each removed range closed up: a marker on the ruler per cut, by
+    /// index into `Cut::cuts`. The lanes take no width for a cut, so these
+    /// are the only place it shows; a click restores it (`Cut::restore_cut`).
+    fn cut_seams(&self) -> Vec<(usize, RectPx)> {
+        let Some(cut) = self.cut.as_ref() else { return Vec::new() };
+        let lanes = self.cut_lanes();
+        let (v, r) = (lanes.video, lanes.ruler);
+        cut.cuts().iter().enumerate().filter_map(|(i, c)| {
+            let x = v.x + ((cut.pos(c.0) - cut.t0) * cut.pps) as f32;
+            (x >= v.x - 1. && x <= v.x + v.w + 1.).then_some((i, RectPx { x: x - 6., y: r.y, w: 12., h: r.h + 4. }))
+        }).collect()
+    }
+
     fn cut_press(&mut self, x: f32, y: f32) -> bool {
         let l = self.workspace();
+        if let Some(i) = self.cut_seams().into_iter().find(|(_, r)| contains(*r, x, y)).map(|(i, _)| i) {
+            self.cut_picks.clear();
+            if let Some((a, _)) = self.cut.as_mut().and_then(|c| c.restore_cut(i)) {
+                self.playing = false;
+                self.seek_all(a, true);
+                self.adopt_seek = false;
+            }
+            return true;
+        }
         if contains(l.transport, x, y) {
             let zoom = self.cut_zoom_bar();
             if l.transport.w >= 900.0 && contains(RectPx { x: zoom.x - 4.0, y: zoom.y - 10.0, w: zoom.w + 8.0, h: zoom.h + 20.0 }, x, y) {
@@ -8762,6 +8915,23 @@ impl App {
                 if cut.scanning() { "scanning keyframes…" } else { "no keyframes found" }, Align::Left, k.w);
         }
 
+        // ---- removed ranges: a marker where each closed up ----
+        for (i, r) in self.cut_seams() {
+            let x = r.x + r.w / 2.;
+            let hover = self.cursor_inside && contains(r, self.cursor.0, self.cursor.1);
+            let ink = hex_color(if hover { 0xffffff } else { CUT_OUT });
+            items.push(Item::TriangleDown { r: RectPx { x: x - 5., y: r.y + r.h - 7., w: 10., h: 6. }, color: ink, radius: 0.3 });
+            line(items, x - 0.5, v.y, v.h, 1., ink);
+            if hover {
+                let (a, b) = cut.cuts()[i];
+                let right = x > tl.x + tl.w - 200.;
+                items.push(Item::Text(TextItem { tooltip: true, align: if right { Align::Right } else { Align::Left }, valign: VAlign::Middle,
+                    bg: Some(TextBg { radius: 5., pad_x: 8., pad_y: 5., ..TextBg::new(hex_color(0x26282b)) }),
+                    ..TextItem::new(if right { x - 8. } else { x + 8. }, r.y + r.h + 14., 10.5, hex_color(CUT_INK),
+                        format!("{:.2} s removed ({} – {}) · click to restore", b - a, fmt_hms(a), fmt_hms(b))) }));
+            }
+        }
+
         // ---- over the rows: in / out, the razor, then the playhead ----
         let (top, bottom) = (v.y - 6.0, s.y);
         let dashed = |items: &mut Vec<Item>, x: f32, y0: f32, y1: f32, w: f32, color: [f32; 4]| {
@@ -10074,6 +10244,29 @@ fn encode_png_rgb(rgba: &[u8], w: u32, h: u32) -> anyhow::Result<Vec<u8>> {
     writer.write_image_data(&rgb)?;
     writer.finish()?;
     Ok(out)
+}
+
+/// How long an `alert` toast stays up, seconds.
+const ALERT_S: f32 = 6.;
+
+/// A cut-mode status line that says an edit was refused, for the toast.
+fn is_refusal(status: &str) -> bool {
+    ["Nothing ", "No split", "Join needs", "Could not", "Cannot "].iter().any(|p| status.starts_with(p))
+}
+
+/// The shader's `turbo` (Google's Turbo colormap, polynomial fit), sRGB.
+#[allow(clippy::excessive_precision)] // the published coefficients, as in shader.wgsl
+fn turbo(x: f32) -> [f32; 3] {
+    let p = |c: [f32; 6]| (c[0] + x * (c[1] + x * (c[2] + x * (c[3] + x * (c[4] + x * c[5]))))).clamp(0., 1.);
+    [p([0.13572138, 4.61539260, -42.66032258, 132.13108234, -152.94239396, 59.28637943]),
+     p([0.09140261, 2.19418839, 4.84296658, -14.18503333, 4.27729857, 2.82956604]),
+     p([0.10667330, 12.64194608, -60.58204836, 110.36276771, -89.90310912, 27.34824973])]
+}
+
+/// The shader's `signed_map`: mid grey at 0, warm for A brighter, cool for B.
+fn signed_map(s: f32) -> [f32; 3] {
+    let end = if s > 0. { [1.0, 0.55, 0.1] } else { [0.15, 0.55, 1.0] };
+    std::array::from_fn(|i| 0.5 + (end[i] - 0.5) * s.abs().min(1.))
 }
 
 fn name_of(path: &std::path::Path) -> String {
@@ -12866,7 +13059,7 @@ mod tests {
             Item::Text(t) if t.y >= footer_y => Some(t.text.as_str()),
             Item::Label(t) if t.rect.y >= footer_y && !matches!(t.string.as_str(), "􀤂" | "􀆿") => Some(t.string.as_str()), _ => None,
         }).collect();
-        assert_eq!(footer_text[..6], ["Join", "J", "Save Changes", "⌘S", "Delete", "Repair GOPs"]);
+        assert_eq!(footer_text[..6], ["Join", "J", "Save", "⌘S", "Delete", "Repair GOPs"]);
         assert!(!footer_text.contains(&"Export"));
         assert!(footer_text.contains(&"Fullscreen"));
         app.mouse_down(join.x + join.w / 2.0, join.y + join.h / 2.0);
@@ -14569,6 +14762,22 @@ mod tests {
         let t = app.t;
         app.key(Key::Right);
         assert!(app.t > t && app.t - t < 1.5 / app.fps, "→ steps one frame: {t} → {}", app.t);
+    }
+
+    #[test]
+    fn b_follows_a_until_pinned_and_the_pin_survives_a_focus_change() {
+        let Some(clip) = test_clip() else { return };
+        let mut app = mk_app(&clip, 3);
+        app.key(Key::Char('1'));
+        assert_eq!(app.b_index(), 1, "B is the clip after A by default");
+        app.key(Key::SetB('3'));
+        assert_eq!(app.b_index(), 2);
+        app.key(Key::Char('2'));
+        assert_eq!(app.b_index(), 2, "the pin holds while A moves");
+        app.key(Key::SetB('3'));
+        assert_eq!(app.b_index(), 2, "unpinned: B follows A again (2 → 3)");
+        app.key(Key::Char('3'));
+        assert_eq!(app.b_index(), 0, "and wraps");
     }
 
     #[test]

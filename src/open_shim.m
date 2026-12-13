@@ -55,7 +55,7 @@ void ab_register_document(void *raw_view, uint64_t owner) {
 // Menu action tags — mirrored by open.rs's MenuAction.
 enum { AB_MENU_OPEN = 1, AB_MENU_REVEAL = 2, AB_MENU_EXPORT = 3, AB_MENU_CLOSE = 4, AB_MENU_COPY_FRAME = 5, AB_MENU_COPY_PATHNAME = 6,
        AB_MENU_MASK_IMPORT = 7, AB_MENU_MASK_EXPORT = 8, AB_MENU_MASK_CLEAR = 9, AB_MENU_MASK_AUTODETECT = 10,
-       AB_MENU_COPY_FILE = 11, AB_MENU_UNDO = 12, AB_MENU_REDO = 13 };
+       AB_MENU_COPY_FILE = 11, AB_MENU_UNDO = 12, AB_MENU_REDO = 13, AB_MENU_SAVE_IN_PLACE = 14 };
 
 static NSMenuItem *ab_item(NSMenu *menu, NSString *title, SEL action, NSString *key,
                            NSEventModifierFlags mods, NSInteger tag, id target) {
@@ -77,7 +77,7 @@ static void ab_add_menu(NSMenu *bar, NSMenu *menu, NSInteger at) {
 // call re-derives the enabled/checked state from the app, never from clicks.
 // `mask`: -1 hides the Mask menu (not painting a mask), otherwise bit 0 ticks
 // Autodetect and bit 1 says the items can act now.
-void ab_sync_menus(int mode, bool has_clips, bool can_export, bool can_undo, bool can_redo, int mask, AbViewCallback view_cb, AbMenuCallback menu_cb) {
+void ab_sync_menus(int mode, bool has_clips, bool can_export, bool can_save_in_place, bool can_undo, bool can_redo, int mask, AbViewCallback view_cb, AbMenuCallback menu_cb) {
     static NSMenu *file = nil, *edit = nil, *view = nil, *frame = nil, *mask_menu = nil;
     static NSMenuItem *mask_heading = nil;
     static AbMenuTarget *target = nil;
@@ -95,6 +95,8 @@ void ab_sync_menus(int mode, bool has_clips, bool can_export, bool can_undo, boo
         [file addItem:[NSMenuItem separatorItem]];
         ab_item(file, @"Reveal in Finder", @selector(menuAction:), @"r", cmd | NSEventModifierFlagShift, AB_MENU_REVEAL, target);
         ab_item(file, @"Export", @selector(menuAction:), @"e", cmd, AB_MENU_EXPORT, target);
+        // No shortcut on purpose: overwriting the source is only ever chosen.
+        ab_item(file, @"Save In Place…", @selector(menuAction:), @"", 0, AB_MENU_SAVE_IN_PLACE, target);
         [file addItem:[NSMenuItem separatorItem]];
         ab_item(file, @"Close", @selector(menuAction:), @"w", cmd, AB_MENU_CLOSE, target);
 
@@ -146,6 +148,7 @@ void ab_sync_menus(int mode, bool has_clips, bool can_export, bool can_undo, boo
         switch (item.tag) {
             case AB_MENU_OPEN: item.enabled = YES; break;
             case AB_MENU_EXPORT: item.enabled = can_export; break;
+            case AB_MENU_SAVE_IN_PLACE: item.enabled = can_save_in_place; break;
             case AB_MENU_CLOSE: item.enabled = YES; break; // on the empty window it quits, like ⌘W
             default: item.enabled = has_clips; break;
         }
@@ -395,6 +398,16 @@ char *ab_export_directory(const char *directory) {
     }
     if ([panel runModal] != NSModalResponseOK) return NULL;
     return strdup(panel.URL.path.UTF8String);
+}
+
+bool ab_confirm_save_in_place(const char *name) {
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.alertStyle = NSAlertStyleWarning;
+    alert.messageText = [NSString stringWithFormat:@"Overwrite “%@”?", [NSString stringWithUTF8String:name]];
+    alert.informativeText = @"Save In Place rewrites the source file's container and metadata. The video and audio streams are copied untouched. The original is replaced only once the new file is complete.";
+    [alert addButtonWithTitle:@"Save In Place"];
+    [alert addButtonWithTitle:@"Cancel"];
+    return [alert runModal] == NSAlertFirstButtonReturn;
 }
 
 int ab_recover_encode(const char *detail, bool resume) {
