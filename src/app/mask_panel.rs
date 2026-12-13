@@ -168,7 +168,7 @@ impl App {
         let range_head = RectPx { x, y, w, h: 29. };
         let radio = |i: usize| RectPx { x, y: y + 37. + i as f32 * 29., w, h: 26. };
         let radios = [radio(0), radio(1)];
-        let range_note = RectPx { x: x + 23., y: y + 37. + 58., w: (w - 23.).max(1.), h: 13. };
+        let range_note = RectPx { x: x + 23., y: y + 37. + 58., w: (w - 23.).max(1.), h: 26. };
         y = range_note.y + range_note.h + GAP;
         let frames_row = RectPx { x, y, w, h: 20. };
         let frames_value = RectPx { x: x + w - 40., y, w: 40., h: 20. };
@@ -333,8 +333,8 @@ impl App {
         }
         let d = self.videos[self.active].info.duration;
         let range = self.detect.range.unwrap_or(crate::watermark::Range { start: 0., end: d });
-        text(items, l.range_note, &format!("{} – {} · drag the orange handles", fmt_time(range.start), fmt_time(range.end)),
-            REGULAR, 10., 13., note, Place::Start);
+        caption(items, l.range_note, &format!("{} – {}. Drag the orange handles on the transport to adjust.",
+            fmt_time(range.start), fmt_time(range.end)), note);
         // Frames: a stepped slider with its stops named underneath.
         text(items, l.frames_row, "Frames", MEDIUM, 12., 16., title, Place::Start);
         value_box(items, l.frames_value, &self.detection_sample_count().map_or("All".into(), |n| n.to_string()), idle);
