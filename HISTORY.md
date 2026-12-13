@@ -1,5 +1,33 @@
 # abner — history
 
+## 2026-12-13 — The four failing app tests
+
+Four `app::tests` had failed since the Render page commits `f931ade` and
+`44c08f0`. The page's behaviour is unchanged; the tests followed the redesign:
+- `canvas_bar_metrics_match_across_all_pages`: the Render tool bar now wraps to
+  two rows under 316px, not 440px (`44c08f0` changed it on purpose).
+- `processor_scrub_release_supersedes_old_decode_and_skips_hidden_sources` and
+  `processor_drag_shows_landings_and_settles_without_release` find the seek
+  track in the drawn frame; it is 8px tall now, not 4px.
+- `fullscreen_process_inspector_slides_over_the_picture_and_accepts_input`
+  clicked the inspector's on/off switch, which `f931ade` removed. It now opens
+  the preset menu from the fullscreen inspector and closes it with Escape,
+  checking that Escape reaches the menu before it leaves fullscreen.
+
+`processor_drag_shows_landings_and_settles_without_release` had also failed
+about one run in three on its own (noted as pre-existing in earlier entries).
+Its last step returns to a cached frame and expects no queued seek, but the
+scrub asks `seek_cached` for half a frame before the frame (`source_seek`),
+which is resident only once the landing's rewind window has converted, after
+the landing itself; and the obsolete seek it parked was a real one, which sets
+the reader decoding away and can evict that frame. The step now waits (with a
+deadline and an assertion) for the span to be resident and only marks the
+obsolete seek in flight. 50 runs alone and five full suites passed.
+
+The app still treats a Process-page scrub back to a frame whose predecessor is
+not resident as cold (queued behind an in-flight seek), though the exact seek
+would land on the cached frame. That is unchanged here.
+
 ## 2026-12-13 — R23. Launch, rail and CLI-flag fields in state structs
 
 Three commits, each a field grouping and a rename of every use, nothing else

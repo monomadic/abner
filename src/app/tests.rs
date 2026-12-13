@@ -1638,7 +1638,7 @@
             let picture = process.viewer(viewport);
             let bar = process.tool_bar(viewport);
             assert_eq!(bar.r.y, picture.y + picture.h);
-            assert_eq!(bar.r.h, if picture.w < 440. { 70. } else { 40. });
+            assert_eq!(bar.r.h, if picture.w < 316. { 70. } else { 40. });
         }
     }
 
@@ -1878,13 +1878,20 @@
         app.cursor_moved(vp.0 - pane.w - 16., 400.);
         let frame = app.tick(RAIL_SLIDE_S, vp, 1.);
         assert_eq!(app.processors.side_rect(vp).x, vp.0 - pane.w);
-        assert!(frame.items.iter().any(|i| matches!(i, Item::Text(t) if t.text == "PROCESSOR SETTINGS")));
+        assert!(frame.items.iter().any(|i| matches!(i, Item::Text(t) if t.text == "SETTINGS")));
         let after = app.gesture_base(640., 400.);
         assert_eq!((picture.x, picture.y, picture.w, picture.h), (after.x, after.y, after.w, after.h));
-        // Use the inspector's on/off switch while the video stays fullscreen.
-        app.mouse_down(vp.0 - 50., HEADER_H + 15.);
-        assert!(app.processors.export_setup().1.is_empty());
+        // Use the inspector's preset field while the video stays fullscreen
+        // (the on/off switch this used left the inspector in f931ade). The
+        // field sits 14px under the PRESETS heading's top.
+        let heading = frame.items.iter().find_map(|i| match i {
+            Item::Text(t) if t.text == "PRESETS" => Some((t.x, t.y)), _ => None }).unwrap();
+        app.mouse_down(heading.0 + 10., heading.1 + 25.);
+        app.mouse_up();
+        assert!(app.processors.dropdown_open());
         assert!(app.fullscreen);
+        app.key(Key::Escape);
+        assert!(!app.processors.dropdown_open() && app.fullscreen, "Escape closes the menu first");
         app.cursor_moved(vp.0 - pane.w - 40., 400.);
         app.tick(RAIL_SLIDE_S / 2., vp, 1.);
         assert_eq!(app.processors.side_rect(vp).x, pane.x);
@@ -2907,7 +2914,7 @@
         // Use the seekbar's drawn track so the gesture exercises real hit testing.
         let frame = app.tick(0.0, vp, 1.0);
         let track = frame.items.iter().rev().find_map(|item| match item {
-            Item::Rect(r) if r.r.h == 4.0 && r.r.w > 100.0
+            Item::Rect(r) if r.r.h == 8.0 && r.r.w > 100.0
                 && r.r.x > crate::processor_gui::Panel::default().viewer(viewport).x
                 && r.r.y > crate::processor_gui::Panel::default().viewer(viewport).y
                     + crate::processor_gui::Panel::default().viewer(viewport).h => Some(r.r),
@@ -2949,7 +2956,7 @@
         let frame = app.tick(0.0, vp, 1.0);
         let canvas = crate::processor_gui::Panel::default().viewer(PageViewport::new(vp, true));
         let track = frame.items.iter().rev().find_map(|item| match item {
-            Item::Rect(r) if r.r.h == 4.0 && r.r.w > 100.0
+            Item::Rect(r) if r.r.h == 8.0 && r.r.w > 100.0
                 && r.r.x > canvas.x && r.r.y > canvas.y + canvas.h => Some(r.r),
             _ => None,
         }).unwrap();
@@ -2985,8 +2992,22 @@
         assert!((app.videos[0].shown_pts - target).abs() < 1.0 / app.fps);
         assert_eq!(app.t, target);
         // Return to the same cached source frame from a different playhead:
-        // a warm target must bypass the cold seek's coalescing delay.
-        app.dispatch_seek(10.0, true);
+        // a warm target must bypass the cold seek's coalescing delay. The
+        // scrub asks the cache for half a frame before the frame
+        // (`source_seek`), which is resident once the landing's rewind window
+        // has converted, after the landing itself: wait for it. The obsolete
+        // seek is only marked in flight, not sent: a real one sets the reader
+        // decoding toward it, and with six frames resident it can evict the
+        // frame this returns to first. Both made this step racy.
+        let source = app.processors.source_seek(target);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !app.videos[0].player.seek_cached(source) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(app.videos[0].player.seek_cached(source), "the frame and the one before it are resident");
+        app.videos[0].seeking = true;
+        app.videos[0].seek_sent = Instant::now();
+        assert!(app.seek_in_flight());
         app.t = 0.0;
         app.cursor_moved(track.x + track.w * 0.6, track.y);
         assert!(app.queued_seek.is_none(), "resident target bypasses the obsolete seek immediately");
