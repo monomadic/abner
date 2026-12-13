@@ -37,7 +37,7 @@ pub(crate) struct Track {
 /// samples are copied in full so a non-keyframe boundary stays decodable;
 /// `elst` or an Ordered Edition hides the parts outside this range, and `clap`
 /// describes an optional fixed crop for MP4/MOV.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct MetadataEdit {
     pub range: (f64, f64),
     pub crop: Option<crate::mask::Crop>,

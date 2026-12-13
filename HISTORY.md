@@ -40,6 +40,17 @@ its queue entry.
   copy (`LiveTee`, no second encode) beside the working file is the live view,
   deleted with the job.
 
+## 2026-12-14 — Timeline saves only in place; a saved clip is clean again
+
+- Timeline's footer Save and ⌘S are gone: the source changes only through File >
+  Save In Place…, on purpose. ⌘R / ⌘E still write new files; Sources keeps ⌘S
+  (a numbered copy with the crop as metadata).
+- After an in-place write, `App::on_disk` holds the edit written. While the clip's
+  edit still equals it (an ordered Matroska trim keeps its cuts on the timeline),
+  nothing is unsaved: Save In Place and Save are disabled and the source card is
+  back to Unmodified (grey, no COPY tag), as in Figma Abner v2 1095:9038. Before,
+  a Matroska clip stayed COPY with Save In Place enabled after saving.
+
 ## 2026-12-13 — Pick B, read the delta, see the cuts, save without overwriting
 
 From the same UI review (items 5–10).

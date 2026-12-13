@@ -58,7 +58,6 @@ const TIMELINE: &[Row] = &[
     ("{ }", "Previous / next chapter"),
     ("`", "Timecode / frame numbers"),
     ("⌘Z", "Undo"),
-    ("⌘S", "Save a copy with the edit as metadata"),
     ("⌘R", "Save Cut beside the source"),
     ("⌘E", "Export"),
     ("Esc", "Clear the picks, then leave"),

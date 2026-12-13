@@ -214,9 +214,14 @@ from one to the other, keeping its number.
   (`is_refusal`) or an `alert()` call also shows centred over the canvas foot.
   **Save vs Save In Place**: ⌘S / Save never touches the source; it writes
   `<stem>.save.N.<ext>` beside it (`media_io::save_metadata_copy`, temp file then
-  rename) and opens it. File > Save In Place… (no shortcut, `MenuAction::SaveInPlace`)
-  is enabled only for a metadata/container-only edit and asks first
-  (`ab_confirm_save_in_place`).
+  rename) and opens it; it is a Sources key only, and Timeline has no Save button
+  or ⌘S (2026-12-14: Rob wanted the source changed only on purpose). File > Save In
+  Place… (no shortcut, `MenuAction::SaveInPlace`) is enabled only for a
+  metadata/container-only edit and asks first (`ab_confirm_save_in_place`). After an
+  in-place write `on_disk` records the edit written; while the clip's edit equals it
+  (`in_sync`, an ordered Matroska trim keeps its cuts on the timeline) the edit is not
+  "unsaved": `metadata_edit_for_active` is None, every Save is disabled and the card
+  is `ClipStatus::Unmodified` (grey, no COPY tag; Figma Abner v2 1095:9038).
   **Shared keys mean the same on every page** (2026-12-13): Space plays / pauses (the
   Process panel sets `toggle_play`; B bypasses its focused stage, and Space toggles a
   checkmark only inside the Add Processor list), ←/→ step a frame, ↑/↓ jump
@@ -261,8 +266,7 @@ from one to the other, keeping its number.
   drawing and pointer hit testing: a numbered source rail, focused inspector,
   Sources/Timeline/Crop/Mask toolbar, contextual controls, canvas, persistent transport and
   status line. The status line is 38px (`STATUS_H = CUT_STATUS_H`) on every page and
-  holds the **Fullscreen** button (`footer_fullscreen`); cut mode adds its Join / Save
-  Changes / Delete / Repair GOPs buttons there (`draw_cut_footer_button`). **Export**
+  holds the **Fullscreen** button (`footer_fullscreen`); cut mode adds its Join / Delete / Repair GOPs buttons there (`draw_cut_footer_button`). **Export**
   (`Action::Export` → `App::export`, the path File > Export takes, which `can_export()`
   enables) is the canvas toolbar's trailing button, beside Render (`controls`). The rail opens at 180px (`SOURCES_DEFAULT_W`, the narrowest Overlay-stage width), the minimum window is 720×480, and
   the rail's focused inspector exists only when the rail has room for one source

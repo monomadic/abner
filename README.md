@@ -238,7 +238,6 @@ own clip (one undo step).
 | `J` | join the picked clips into one |
 | `⌫` | delete the picked clips (or the clip under the playhead) |
 | `⌘R` | **Save Cut**: the kept clips as a new file beside the source |
-| `⌘S` | **Save**: the edit written as container metadata into a new `name.save.ext` |
 | `⌘E` | open Export |
 | `Esc` | clear the selection, then leave |
 
@@ -273,13 +272,14 @@ get numbered filenames. An unchanged timeline produces an exact file copy.
 Cuts on keyframes copy compressed packets. Splits inside a GOP repair that GOP
 for supported 8-bit SDR H.264 footage. Use Export for crop edits.
 
-**Save** (⌘S, Timeline's footer and the Sources toolbar when a crop is set) writes an
-edit that needs no re-encode (a trim, a crop) as container metadata. It always writes a
-new numbered file, `name.save.ext`, under a partial name that is renamed when
-complete, opens it, and shows its path. To change the source itself, use
-**File › Save In Place…**: it has no shortcut, asks first, is offered only when the
-streams would be copied untouched, and replaces the original only once the new file
-is complete.
+A Timeline edit that needs no re-encode (a trim, a crop) is written into the source
+as container metadata with **File › Save In Place…**: it has no shortcut, asks first,
+is offered only when the streams would be copied untouched, and replaces the original
+only once the new file is complete. Timeline has no other Save; ⌘R and ⌘E write new
+files. On Sources, **Save** (⌘S, and the toolbar when a crop is set) writes the crop as
+metadata into a new numbered `name.save.ext` and opens it. Once the file on disk holds
+the edit, the clip is back to its plain grey state: no COPY tag, and every Save is
+disabled until something changes.
 
 The rail narrows below 900px and the inspector hides below 600px high; the minimum
 window is 720×480. These changes keep tools and source selection reachable without

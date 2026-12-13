@@ -2813,7 +2813,8 @@
             Item::Text(t) if t.y >= footer_y => Some(t.text.as_str()),
             Item::Label(t) if t.rect.y >= footer_y && !matches!(t.string.as_str(), "􀤂" | "􀆿") => Some(t.string.as_str()), _ => None,
         }).collect();
-        assert_eq!(footer_text[..6], ["Join", "J", "Save", "⌘S", "Delete", "Repair GOPs"]);
+        assert_eq!(footer_text[..4], ["Join", "J", "Delete", "Repair GOPs"]);
+        assert!(!footer_text.contains(&"Save"), "Timeline changes the source only through File > Save In Place");
         assert!(!footer_text.contains(&"Export"));
         assert!(footer_text.contains(&"Fullscreen"));
         app.mouse_down(join.x + join.w / 2.0, join.y + join.h / 2.0);
@@ -4537,6 +4538,26 @@
         let t = app.t;
         app.key(Key::Right);
         assert!(app.t > t && app.t - t < 1.5 / app.fps, "→ steps one frame: {t} → {}", app.t);
+    }
+
+    #[test]
+    fn an_edit_the_file_already_holds_is_not_unsaved() {
+        use crate::processor_gui::ClipStatus;
+        let Some(clip) = test_clip() else { return };
+        let mut app = mk_app(&clip, 1);
+        app.videos[0].input_crop = Some(Crop { x: 0., y: 0., w: 64., h: 64. });
+        let (edit, _) = app.metadata_edit_for_active().expect("a crop is a lossless metadata edit");
+        assert!(app.can_save_in_place());
+        assert!(matches!(app.source_clip_status(0), ClipStatus::Copy));
+        // Written in place: the file on disk is the edit, so nothing is left to save.
+        app.on_disk = Some((app.videos[0].info.path.clone(), edit));
+        assert!(app.metadata_edit_for_active().is_none());
+        assert!(!app.can_save_in_place());
+        assert!(matches!(app.source_clip_status(0), ClipStatus::Unmodified), "back to the plain grey card, no COPY tag");
+        // Any further change is unsaved again.
+        app.videos[0].input_crop = Some(Crop { x: 0., y: 0., w: 32., h: 32. });
+        assert!(app.can_save_in_place());
+        assert!(matches!(app.source_clip_status(0), ClipStatus::Copy));
     }
 
     #[test]
