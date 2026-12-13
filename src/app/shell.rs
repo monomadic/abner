@@ -213,7 +213,7 @@ impl Workspace {
 
     /// The grip strip and the visible part of the focused inspector above
     /// `bottom`: the inspector folds down behind what is under it as
-    /// `detail_slide` goes to 0, the grip riding on its top edge. There is
+    /// `rail.detail_slide` goes to 0, the grip riding on its top edge. There is
     /// no inspector at all unless the rail between `list_y` and `bottom`
     /// holds one source card, the footer, the grip and the panel: the
     /// list never shrinks below a card, so on a shorter rail (cut mode's
@@ -316,7 +316,7 @@ pub(super) fn draw_sidebar_toggle(items: &mut Vec<Item>, r: RectPx, right: bool,
 impl App {
     pub(super) fn header_controls(&self) -> Vec<Control> {
         let mut controls = self.mode_selector().controls();
-        controls.push(Control::new(self.sidebar_toggle(), "", self.sidebar_visible, Action::ToggleSources));
+        controls.push(Control::new(self.sidebar_toggle(), "", self.rail.visible, Action::ToggleSources));
         controls.push(Control::new(self.theme_toggle(), "Switch workspace theme", false, Action::ToggleTheme));
         if self.has_inspector_toggle() {
             controls.push(Control::new(self.inspector_toggle(), "", self.show_inspector, Action::ToggleInspector));
@@ -344,7 +344,7 @@ impl App {
             out.push(Control::new(
                 l.grip,
                 "",
-                self.show_detail,
+                self.rail.show_detail,
                 Action::ToggleDetail,
             ));
         }

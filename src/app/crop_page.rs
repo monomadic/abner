@@ -191,7 +191,7 @@ impl App {
                 return Some(CropCursor::Text);
             }
         }
-        if self.source_resize.is_some() || (self.cursor_inside && self.source_resize_hit(self.cursor.0, self.cursor.1)) {
+        if self.rail.resize.is_some() || (self.cursor_inside && self.source_resize_hit(self.cursor.0, self.cursor.1)) {
             return Some(CropCursor::EwResize);
         }
         if !self.ready() {

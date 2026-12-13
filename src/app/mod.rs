@@ -221,13 +221,8 @@ pub struct App {
     source_copy: Option<Job<Result<Cmd, String>>>,
     pub videos: Vec<Video>,
     active: usize,
-    source_scroll: f32,
-    source_width: Option<f32>,
-    /// An edge drag: the pointer's offset from the panel's edge, and the
-    /// width it started at (restored if the drag ends collapsed).
-    source_resize: Option<(f32, f32)>,
-    source_copy_drag: Option<(usize, f32, f32, bool)>,
-    source_status: String,
+    /// The sources rail's own state (`rail.rs`).
+    rail: RailState,
     masks: Vec<Option<Mask>>,
     mask_mode: bool,
     /// The mask editor's own state (`mask_page.rs`).
@@ -346,31 +341,12 @@ pub struct App {
     start_paused: bool,
     header_theme: crate::config::HeaderTheme,
     show_ui: bool,
-    /// The Sources sidebar (Figma Abner / Toolbar / Sidebar toggle): the
-    /// Finder-style button in the header hides the rail in every mode that
-    /// has one. Remembered across mode switches; opening a clip never
-    /// forces a hidden rail open.
-    sidebar_visible: bool,
-    /// How far the rail is in, 0..1: the design's 200 ms slide
-    /// (`RAIL_SLIDE_S`) toward `sidebar_visible`. The panel's width in the
-    /// layout follows it; the panel's CONTENT keeps its full width and
-    /// slides left, so nothing squashes.
-    rail_slide: f32,
-    /// Temporary hover overlay, independent of the workspace sidebar preference.
-    fullscreen_rail_open: bool,
     fullscreen_inspector_open: bool,
-    fullscreen_rail_slide: f32,
     /// The timeline's inspector (the right toggle of the same component):
     /// independent of the rail, same 200 ms slide, this time off the
     /// right edge.
     show_inspector: bool,
     side_slide: f32,
-    /// The rail's focused inspector (the detail panel under the cards):
-    /// the grip strip along its top edge folds it down behind the action
-    /// row and back, over `DETAIL_SLIDE_S`. The grip stays, so it can be
-    /// reopened.
-    show_detail: bool,
-    detail_slide: f32,
     compare: crate::config::Compare,
     fullscreen: bool,
     cursor: (f32, f32),
@@ -511,11 +487,7 @@ impl App {
             cut_boot: Vec::new(),
             videos,
             active: 0,
-            source_scroll: 0.0,
-            source_width: None,
-            source_resize: None,
-            source_copy_drag: None,
-            source_status: String::new(),
+            rail: RailState::new(),
             t: 0.0,
             playing: !cfg.playback.start_paused,
             started: false,
@@ -531,15 +503,9 @@ impl App {
             start_paused: cfg.playback.start_paused,
             header_theme: cfg.window.header_theme,
             show_ui: true,
-            sidebar_visible: true,
-            rail_slide: 1.0,
-            fullscreen_rail_open: false,
             fullscreen_inspector_open: false,
-            fullscreen_rail_slide: 0.,
             show_inspector: true,
             side_slide: 1.0,
-            show_detail: true,
-            detail_slide: 1.0,
             compare: cfg.compare.clone(),
             fullscreen: false,
             cursor: (0.0, 0.0),
@@ -687,7 +653,7 @@ impl App {
 
     pub fn cursor_left(&mut self) {
         self.cursor_inside = false;
-        self.fullscreen_rail_open = false;
+        self.rail.fullscreen_open = false;
         self.fullscreen_inspector_open = false;
         self.processors.pointer_left();
         self.mouse_up();
@@ -1005,7 +971,7 @@ impl App {
     /// show. Frame-lock is re-established by construction, as at startup.
     pub fn add_videos(&mut self, mut videos: Vec<Video>, _replace: bool) {
         self.finish_editor(false);
-        self.source_copy_drag = None;
+        self.rail.copy_drag = None;
         if videos.is_empty() {
             return;
         }
@@ -1017,8 +983,8 @@ impl App {
             self.cut = None;
         }
         self.cut_mode = false;
-        self.source_status.clear();
-        self.source_scroll = 0.0;
+        self.rail.status.clear();
+        self.rail.scroll = 0.0;
         for v in &mut self.videos {
             v.player.seek(0.0, true);
             v.pending = false;
@@ -1057,7 +1023,7 @@ impl App {
         let info = self.videos[source].info.clone();
         let Some(player) = Player::spawn(&info.path, info.width, info.height,
             crate::probe::vt_accel(&info.codec), info.rotation, self.cache_bytes) else {
-            self.source_status = "Could not duplicate source: decoder unavailable".into();
+            self.rail.status = "Could not duplicate source: decoder unavailable".into();
             return;
         };
         let mask = self.masks[source].clone();
@@ -1072,7 +1038,7 @@ impl App {
         for v in &mut self.videos { v.delivered = false; }
         self.seek_all(self.t, true);
         self.select(destination);
-        self.source_status.clear();
+        self.rail.status.clear();
         self.cmds.push(Cmd::VideosChanged);
     }
 
@@ -2192,8 +2158,8 @@ impl App {
     fn toggle_video_fullscreen(&mut self) {
         self.mouse_up();
         let on = !(self.fullscreen && !self.show_ui);
-        self.fullscreen_rail_open = false;
-        self.fullscreen_rail_slide = 0.;
+        self.rail.fullscreen_open = false;
+        self.rail.fullscreen_slide = 0.;
         self.fullscreen_inspector_open = false;
         self.processors.fullscreen_inspector = (on && self.processors.open).then_some(0.);
         self.show_ui = !on;
@@ -2230,7 +2196,7 @@ impl App {
         let rail = self.source_rail();
         let Some(row) = rail.rows.get(self.active) else { return };
         let bottom = row.offset + row.pitch;
-        self.source_scroll = if row.offset < rail.scroll { row.offset }
+        self.rail.scroll = if row.offset < rail.scroll { row.offset }
             else if bottom > rail.scroll + rail.list.h { bottom - rail.list.h }
             else { rail.scroll }.clamp(0., rail.max_scroll);
     }
@@ -2241,7 +2207,7 @@ impl App {
             let captured = self.processors.card_pressed() || self.processors.inspector_interacting() || self.processors.modal_open() || self.dropdown_open();
             let canvas_drag = self.drag.is_some() || self.mask_page.painting || self.crop_page.drag.is_some();
             if x <= FULLSCREEN_RAIL_EDGE && !captured && !canvas_drag {
-                self.fullscreen_rail_open = true;
+                self.rail.fullscreen_open = true;
             }
             if self.processors.open {
                 if !captured && !canvas_drag && x >= self.vp.0 - FULLSCREEN_RAIL_EDGE && self.processors.side_rect(self.vp).w > 0. {
@@ -2281,13 +2247,13 @@ impl App {
             self.cursor=(x,y);self.cursor_inside=true;return;
         }
 
-        if let Some((offset, _)) = self.source_resize {
+        if let Some((offset, _)) = self.rail.resize {
             // Past the narrowest panel, halfway to the mini strip, the rail
             // collapses into it; dragging back out in the same gesture
             // reopens it.
             let want = x + offset;
-            self.sidebar_visible = want >= (RAIL_MIN_W + RAIL_MINI_W) / 2.0;
-            self.source_width = Some(want.clamp(RAIL_MIN_W, (self.vp.0 * 0.45).clamp(180.0, 480.0)));
+            self.rail.visible = want >= (RAIL_MIN_W + RAIL_MINI_W) / 2.0;
+            self.rail.width = Some(want.clamp(RAIL_MIN_W, (self.vp.0 * 0.45).clamp(180.0, 480.0)));
             self.cursor = (x, y);
             self.cursor_inside = true;
             return;
@@ -2299,7 +2265,7 @@ impl App {
             return;
         }
         self.cursor_inside = true;
-        if let Some((_, sx, sy, moved)) = &mut self.source_copy_drag {
+        if let Some((_, sx, sy, moved)) = &mut self.rail.copy_drag {
             *moved |= (x - *sx).hypot(y - *sy) >= 5.0;
             self.cursor = (x, y);
             return;
@@ -2359,7 +2325,7 @@ impl App {
                 self.mouse_up();
                 self.cursor = (x, y);
                 self.cursor_inside = true;
-                self.source_copy_drag = Some((idx, x, y, false));
+                self.rail.copy_drag = Some((idx, x, y, false));
                 return;
             }
         }
@@ -2369,7 +2335,7 @@ impl App {
     }
 
     pub fn mouse_released(&mut self) {
-        let copy = self.source_copy_drag.take();
+        let copy = self.rail.copy_drag.take();
         self.mouse_up();
         if let Some((idx, _, _, true)) = copy
             && self.cursor_inside && self.show_ui && matches!(self.workspace_mode(), WorkspacePage::Sources | WorkspacePage::Timeline)
@@ -2427,13 +2393,13 @@ impl App {
         if self.show_ui && (self.processors.open || self.export_page.open) {
             let viewport = self.page_viewport();
             if !viewport.panel_visible() && contains(viewport.compact_button(), x, y) {
-                self.sidebar_visible = true;
+                self.rail.visible = true;
                 return;
             }
         }
         if self.source_resize_hit(x, y) {
             let panel = self.workspace().panel;
-            self.source_resize = Some((panel - x, panel));
+            self.rail.resize = Some((panel - x, panel));
             return;
         }
         if self.show_ui && self.ready() && contains(self.footer_fullscreen(), x, y) {
@@ -2518,7 +2484,7 @@ impl App {
                         }
                         if rail.mini && idx == self.active {
                             // The mini strip's focused keycap reopens the rail.
-                            self.sidebar_visible = true;
+                            self.rail.visible = true;
                         } else { self.select(idx); }
                         break;
                     }
@@ -2607,8 +2573,8 @@ impl App {
         self.export_page.release_text();
         self.detect.drag=None;self.detect.samples_drag=false;self.detect.sensitivity_drag=false;self.mask_page.brush_slider_drag=false;
         // Dragged shut: the toggle reopens the rail at the width it had.
-        if let Some((_, from)) = self.source_resize.take()
-            && !self.sidebar_visible { self.source_width = Some(from); }
+        if let Some((_, from)) = self.rail.resize.take()
+            && !self.rail.visible { self.rail.width = Some(from); }
         if self.processors.release() {
             // While dragging, coalesce to let useful decodes finish. On release,
             // the final target owns the decoder immediately: do not wait for
@@ -2618,7 +2584,7 @@ impl App {
             }
             return;
         }
-        self.source_copy_drag = None;
+        self.rail.copy_drag = None;
         if let Some(CutDrag::Band { x0, add, .. }) = self.cut_drag {
             if self.cut_band_rect().is_none() && !add {
                 // A plain click on the vacant lanes: the playhead goes there.
@@ -2703,7 +2669,7 @@ impl App {
         }
         if self.show_ui && contains(self.workspace().source_list_clip(), self.cursor.0, self.cursor.1) {
             let rail = self.source_rail();
-            self.source_scroll = (rail.scroll - dy).clamp(0., rail.max_scroll);
+            self.rail.scroll = (rail.scroll - dy).clamp(0., rail.max_scroll);
             return;
         }
         self.pan_canvas(dx, dy);
@@ -3114,12 +3080,12 @@ impl App {
         if self.fullscreen_rail_available() {
             if self.cursor.0 > self.page_viewport().panel_width + FULLSCREEN_RAIL_GRACE
                 && !self.processors.card_pressed() && !self.processors.modal_open() && !self.dropdown_open() {
-                self.fullscreen_rail_open = false;
+                self.rail.fullscreen_open = false;
             }
-            self.fullscreen_rail_slide = toward(self.fullscreen_rail_slide, self.fullscreen_rail_open);
+            self.rail.fullscreen_slide = toward(self.rail.fullscreen_slide, self.rail.fullscreen_open);
         } else {
-            self.fullscreen_rail_open = false;
-            self.fullscreen_rail_slide = 0.;
+            self.rail.fullscreen_open = false;
+            self.rail.fullscreen_slide = 0.;
         }
         if self.fullscreen_rail_available() && self.processors.open {
             let pane = self.processors.side_rect(self.vp);
@@ -3133,12 +3099,12 @@ impl App {
             self.fullscreen_inspector_open = false;
             self.processors.fullscreen_inspector = None;
         }
-        self.rail_slide = toward(self.rail_slide, self.sidebar_visible);
+        self.rail.slide = toward(self.rail.slide, self.rail.visible);
         self.side_slide = toward(self.side_slide, self.show_inspector);
         let step = dt / DETAIL_SLIDE_S;
-        let target = if self.show_detail { 1.0 } else { 0.0 };
-        self.detail_slide = if self.detail_slide < target { (self.detail_slide + step).min(target) } else { (self.detail_slide - step).max(target) };
-        if self.source_scroll > 0. { self.source_scroll = self.source_rail().scroll; }
+        let target = if self.rail.show_detail { 1.0 } else { 0.0 };
+        self.rail.detail_slide = if self.rail.detail_slide < target { (self.rail.detail_slide + step).min(target) } else { (self.rail.detail_slide - step).max(target) };
+        if self.rail.scroll > 0. { self.rail.scroll = self.source_rail().scroll; }
         self.tick_cut_hot(dt);
         if let Some(cut) = &mut self.cut { cut.advance_settle(dt as f64); }
 
@@ -3423,9 +3389,9 @@ impl App {
         let default_width = if self.processors.open || self.export_page.open {
             (self.vp.0 - 840.).clamp(SOURCES_DEFAULT_W, 280.)
         } else { SOURCES_DEFAULT_W };
-        let mut viewport = PageViewport::sliding(self.vp, self.source_width.unwrap_or(default_width).max(SOURCES_DEFAULT_W), self.rail_slide);
+        let mut viewport = PageViewport::sliding(self.vp, self.rail.width.unwrap_or(default_width).max(SOURCES_DEFAULT_W), self.rail.slide);
         if self.fullscreen_rail_available() {
-            viewport.sidebar_width = (viewport.panel_width * slide_ease(self.fullscreen_rail_slide)).round();
+            viewport.sidebar_width = (viewport.panel_width * slide_ease(self.rail.fullscreen_slide)).round();
             viewport.panel_x = viewport.sidebar_width - viewport.panel_width;
         }
         viewport
@@ -3455,7 +3421,7 @@ impl App {
         let lift = if self.show_ui && self.cut_mode {
             self.frame_detail_extra() + if self.cut_encode_rail() { 26.0 } else { 0.0 }
         } else { 0.0 };
-        Workspace::new(self.vp, self.show_ui, self.cut_mode, self.workspace_mode() == WorkspacePage::Sources, lift, self.rail_slide, self.side_slide, self.detail_slide, self.source_width)
+        Workspace::new(self.vp, self.show_ui, self.cut_mode, self.workspace_mode() == WorkspacePage::Sources, lift, self.rail.slide, self.side_slide, self.rail.detail_slide, self.rail.width)
     }
 
     /// Use the same visible-frame density as the marker renderer, including VFR.
@@ -3711,7 +3677,7 @@ impl App {
             Action::CopySource => self.copy_source(),
             Action::SaveChanges => self.save_metadata_changes(),
             Action::ToggleSources => {
-                self.sidebar_visible = !self.sidebar_visible;
+                self.rail.visible = !self.rail.visible;
             }
             Action::ToggleTheme => {
                 use crate::config::HeaderTheme;
@@ -3721,7 +3687,7 @@ impl App {
                 };
             }
             Action::ToggleInspector => self.show_inspector = !self.show_inspector,
-            Action::ToggleDetail => self.show_detail = !self.show_detail,
+            Action::ToggleDetail => self.rail.show_detail = !self.rail.show_detail,
             Action::View(_) if self.videos.len() < 2 => {},
             Action::View(mode) => {
                 if self.videos.iter().any(|v|v.input_crop.is_some()) && !matches!(mode,Mode::Overlay|Mode::SideBySide) {self.notify("Use Single or Side by side for cropped sources".into());}
@@ -3796,10 +3762,10 @@ impl App {
 
     fn rail_sliding(&self) -> bool {
         self.processors.fullscreen_inspector.is_some_and(|slide| slide != if self.fullscreen_inspector_open { 1. } else { 0. })
-            || self.fullscreen_rail_slide != if self.fullscreen_rail_open { 1. } else { 0. }
-            || self.rail_slide != if self.sidebar_visible { 1.0 } else { 0.0 }
+            || self.rail.fullscreen_slide != if self.rail.fullscreen_open { 1. } else { 0. }
+            || self.rail.slide != if self.rail.visible { 1.0 } else { 0.0 }
             || self.side_slide != if self.show_inspector { 1.0 } else { 0.0 }
-            || self.detail_slide != if self.show_detail { 1.0 } else { 0.0 }
+            || self.rail.detail_slide != if self.rail.show_detail { 1.0 } else { 0.0 }
     }
 
     pub fn select_workspace_mode(&mut self, mode: WorkspacePage) {
@@ -4965,7 +4931,7 @@ use launch::LaunchState;
 use launch::{RecentClip, RecentRow, RecentTile};
 mod rail;
 pub(crate) use rail::draw_rail_grip;
-use rail::sliding_rail_width;
+use rail::{sliding_rail_width, RailState};
 mod shell;
 pub(crate) use shell::footer_bar;
 use shell::{draw_cut_footer_button, draw_sidebar_toggle, footer_button, Control, HeaderStyle, Workspace};

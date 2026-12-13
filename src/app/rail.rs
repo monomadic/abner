@@ -1,5 +1,56 @@
 use super::*;
 
+/// The sources rail's state (R23): scroll, width and its resize drag, a
+/// card's copy drag, the status line, whether the panel is shown and its
+/// slide, the inspector fold and its slide, and the fullscreen overlay.
+pub(super) struct RailState {
+    pub(super) scroll: f32,
+    pub(super) width: Option<f32>,
+    /// An edge drag: the pointer's offset from the panel's edge, and the
+    /// width it started at (restored if the drag ends collapsed).
+    pub(super) resize: Option<(f32, f32)>,
+    pub(super) copy_drag: Option<(usize, f32, f32, bool)>,
+    pub(super) status: String,
+    /// The Sources sidebar (Figma Abner / Toolbar / Sidebar toggle): the
+    /// Finder-style button in the header hides the rail in every mode that
+    /// has one. Remembered across mode switches; opening a clip never
+    /// forces a hidden rail open.
+    pub(super) visible: bool,
+    /// How far the rail is in, 0..1: the design's 200 ms slide
+    /// (`RAIL_SLIDE_S`) toward `visible`. The panel's width in the
+    /// layout follows it; the panel's CONTENT keeps its full width and
+    /// slides left, so nothing squashes.
+    pub(super) slide: f32,
+    /// Temporary hover overlay, independent of the workspace sidebar preference.
+    pub(super) fullscreen_open: bool,
+    pub(super) fullscreen_slide: f32,
+    /// The rail's focused inspector (the detail panel under the cards):
+    /// the grip strip along its top edge folds it down behind the action
+    /// row and back, over `DETAIL_SLIDE_S`. The grip stays, so it can be
+    /// reopened.
+    pub(super) show_detail: bool,
+    pub(super) detail_slide: f32,
+}
+
+impl RailState {
+    /// The values `App::new` gave these fields.
+    pub(super) fn new() -> Self {
+        Self {
+            scroll: 0.0,
+            width: None,
+            resize: None,
+            copy_drag: None,
+            status: String::new(),
+            visible: true,
+            slide: 1.0,
+            fullscreen_open: false,
+            fullscreen_slide: 0.,
+            show_detail: true,
+            detail_slide: 1.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum SourceStage { Label, Overlay, Thumb, Keycap }
 
@@ -119,12 +170,12 @@ impl App {
     pub(super) fn source_resize_hit(&self, x: f32, y: f32) -> bool {
         let l = self.workspace();
         self.ready() && self.show_ui && !self.processors.open && !self.export_page.open
-            && self.sidebar_visible && self.rail_slide >= 0.999 && !l.mini
+            && self.rail.visible && self.rail.slide >= 0.999 && !l.mini
             && (x - l.rail).abs() <= 5.0 && y >= HEADER_H && y < l.transport.y
     }
 
     pub(super) fn source_rail(&self) -> SourceRailLayout {
-        SourceRailLayout::new(self.workspace(), &self.videos, self.source_scroll)
+        SourceRailLayout::new(self.workspace(), &self.videos, self.rail.scroll)
     }
 
     pub(super) fn source_drop_index(&self, y: f32) -> usize {
@@ -137,20 +188,20 @@ impl App {
 
     /// `--no-sources`: the rail hidden, as the header toggle leaves it.
     pub fn set_sources_visible(&mut self, shown: bool) {
-        self.sidebar_visible = shown;
-        self.rail_slide = if shown { 1.0 } else { 0.0 };
+        self.rail.visible = shown;
+        self.rail.slide = if shown { 1.0 } else { 0.0 };
     }
 
     /// `--sources-width`: the rail's panel as a drag of its edge leaves it
     /// (`Workspace::new` clamps it).
     pub fn set_sources_width(&mut self, w: f32) {
-        self.source_width = Some(w);
+        self.rail.width = Some(w);
     }
 
     /// `--no-detail`: the rail's focused inspector folded, as its grip leaves it.
     pub fn set_detail_visible(&mut self, shown: bool) {
-        self.show_detail = shown;
-        self.detail_slide = if shown { 1.0 } else { 0.0 };
+        self.rail.show_detail = shown;
+        self.rail.detail_slide = if shown { 1.0 } else { 0.0 };
     }
 
     /// Focused inspector (278:609): on its own #0f0f0f ground under the
@@ -227,7 +278,7 @@ impl App {
         if l.rail <= 0.0 { return; }
         let ink = hex_color(SOURCE_INK);
         let secondary = hex_color(SOURCE_SECONDARY);
-        let rail = SourceRailLayout::new(l, &self.videos, self.source_scroll);
+        let rail = SourceRailLayout::new(l, &self.videos, self.rail.scroll);
         let first = rail.visible.start;
         let heading_y = l.list.y - SOURCE_LIST_TOP_PAD - RAIL_HEAD_H;
         items.push(Item::Clip(Some(RectPx { x: 0., y: HEADER_H, w: l.rail, h: heading_y + RAIL_HEAD_H - HEADER_H })));
@@ -244,8 +295,8 @@ impl App {
         // The mini strip: one keycap per clip, ringed on the focused one.
         // It fades in as the panel slides out (the cards keep drawing
         // underneath until they are gone), so the two cross over.
-        if l.mini || self.rail_slide < 1.0 {
-            let alpha = if l.mini { 1.0 } else { 1.0 - self.rail_slide };
+        if l.mini || self.rail.slide < 1.0 {
+            let alpha = if l.mini { 1.0 } else { 1.0 - self.rail.slide };
             let fade = |c: [f32; 4]| [c[0], c[1], c[2], c[3] * alpha];
             let column = RectPx { w: RAIL_MINI_W, ..l.source_list_clip() };
             items.push(Item::Clip(Some(column)));
@@ -410,7 +461,7 @@ impl App {
             }
         }
         items.push(Item::Clip(None));
-        let footer = if !self.source_status.is_empty() { self.source_status.clone() }
+        let footer = if !self.rail.status.is_empty() { self.rail.status.clone() }
             else if self.videos.len() > rail.visible.len() { format!("{}–{} / {} · scroll", first+1, rail.visible.end, self.videos.len()) }
             else if self.source_file_count() < self.videos.len() { format!("{} files", self.source_file_count()) }
             else { String::new() };

@@ -775,9 +775,9 @@
         app.tick(0.0, vp, 2.0);
         app.mouse_down(SOURCES_DEFAULT_W, HEADER_H + 20.0);
         app.cursor_moved(40.0, HEADER_H + 20.0);
-        assert!(!app.sidebar_visible, "past the snap point the rail folds");
+        assert!(!app.rail.visible, "past the snap point the rail folds");
         app.cursor_moved(150.0, HEADER_H + 20.0);
-        assert!(app.sidebar_visible, "dragging back out reopens it");
+        assert!(app.rail.visible, "dragging back out reopens it");
         app.cursor_moved(-50.0, HEADER_H + 20.0);
         app.mouse_up();
         app.tick(RAIL_SLIDE_S * 2.0, vp, 2.0);
@@ -787,11 +787,11 @@
         let other = app.source_rail().mini_row(1);
         app.mouse_down(other.x + 4.0, other.y + 4.0);
         app.mouse_up();
-        assert_eq!((app.active, app.sidebar_visible), (1, false));
+        assert_eq!((app.active, app.rail.visible), (1, false));
         let focused = app.source_rail().mini_row(1);
         app.mouse_down(focused.x + 4.0, focused.y + 4.0);
         app.mouse_up();
-        assert!(app.sidebar_visible);
+        assert!(app.rail.visible);
         app.tick(RAIL_SLIDE_S * 2.0, vp, 2.0);
         assert_eq!(app.workspace().rail, SOURCES_DEFAULT_W);
     }
@@ -1264,7 +1264,7 @@
             assert_eq!(app.header_theme, theme);
             let frame = app.tick(0., app.vp, 1.);
             assert_eq!(frame.clear, if theme == HeaderTheme::Light { hex_color(crate::workspace_theme::PAPER) } else { FRAME_BG });
-            assert!(app.sidebar_visible);
+            assert!(app.rail.visible);
         }
     }
 
@@ -1324,7 +1324,7 @@
         assert!(matches!(app.crop_cursor(), Some(CropCursor::Pointer)));
         app.mouse_down(open.grip.x + 140.0, open.grip.y + 7.0);
         app.mouse_up();
-        assert!(!app.show_detail);
+        assert!(!app.rail.show_detail);
         let desc = app.tick(DETAIL_SLIDE_S / 2.0, (1280.0, 900.0), 2.0);
         assert!(desc.animating);
         let mid = app.workspace();
@@ -1409,7 +1409,7 @@
         assert!(tabs.x >= r.x + r.w + TAB_GAP);
         app.mouse_down(r.x + 16.0, r.y + 14.0);
         app.mouse_up();
-        assert!(!app.sidebar_visible);
+        assert!(!app.rail.visible);
         // The panel slides out over RAIL_SLIDE_S: half-way the layout has
         // given the canvas part of the width while the cards keep theirs
         // and sit partly off-screen; settled, the rail is gone.
@@ -1448,7 +1448,7 @@
         let mini = app.sidebar_toggle();
         app.mouse_down(mini.x + 16.0, mini.y + 14.0);
         app.mouse_up();
-        assert!(app.sidebar_visible && app.mask_mode);
+        assert!(app.rail.visible && app.mask_mode);
         app.tick(RAIL_SLIDE_S, (1280.0, 800.0), 2.0);
         assert_eq!(app.workspace().rail, SOURCES_DEFAULT_W);
         // Timeline mode keeps the rail beside the video and a click there
@@ -1471,7 +1471,7 @@
         app.mouse_up();
         app.tick(RAIL_SLIDE_S, (1280.0, 1100.0), 2.0);
         let l = app.workspace();
-        assert!(!app.sidebar_visible && app.cut_mode);
+        assert!(!app.rail.visible && app.cut_mode);
         assert_eq!((l.rail, l.canvas.x), (RAIL_MINI_W, RAIL_MINI_W));
         app.mouse_down(mini.x + 16.0, mini.y + 14.0);
         app.mouse_up();
@@ -1491,7 +1491,7 @@
         assert_eq!(mid.canvas.x + mid.canvas.w, mid.side.x);
         app.tick(RAIL_SLIDE_S, (1280.0, 1100.0), 2.0);
         let l = app.workspace();
-        assert!(!app.show_inspector && app.sidebar_visible);
+        assert!(!app.show_inspector && app.rail.visible);
         assert_eq!((l.side.w, l.canvas.x + l.canvas.w, l.rail), (0.0, 1270.0, SOURCES_DEFAULT_W));
         app.mouse_down(t.x + 16.0, t.y + 14.0);
         app.mouse_up();
@@ -1513,7 +1513,7 @@
         app.vp = (720.0, 480.0);
         for expanded in [true, false] {
             app.set_sources_visible(expanded);
-            app.source_scroll = 0.0;
+            app.rail.scroll = 0.0;
             let list = app.workspace().list;
             app.cursor_moved(20.0, list.y + 12.0);
             let before = app.source_rail().card(0).row.y;
@@ -1851,7 +1851,7 @@
         app.tick(RAIL_SLIDE_S, vp, 1.);
         assert!(!app.page_viewport().panel_visible());
         app.key(Key::Enter);
-        assert!(!app.sidebar_visible && !app.page_viewport().panel_visible());
+        assert!(!app.rail.visible && !app.page_viewport().panel_visible());
     }
 
     #[test]
@@ -1939,7 +1939,7 @@
             app.set_cut_mode(cut_mode);
             for (vp, rail_slide) in [((720., 480.), 1.), ((1280., 800.), 1.), ((1280., 800.), 0.)] {
                 app.vp = vp;
-                app.rail_slide = rail_slide;
+                app.rail.slide = rail_slide;
                 let controls = app.controls();
                 let copy = controls.iter().find(|c| matches!(c.action, Action::CopySource)).unwrap();
                 let bar = app.workspace().surface.button_bar.unwrap();
