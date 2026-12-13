@@ -39,6 +39,7 @@ mod workspace_theme;
 mod render;
 mod render_log;
 mod schedule;
+mod shortcuts;
 mod text;
 mod waker;
 
@@ -733,7 +734,7 @@ impl Runner {
                     let count = self.app.videos.len();
                     self.files_dropped(vec![path.clone()], false);
                     if self.app.videos.len() == count {
-                        self.app.notify(format!("Rendered {}, but could not open it as a source", path.display()));
+                        self.app.notify(format!("Saved {}, but could not open it as a source", path.display()));
                     } else {
                         self.app.select_workspace_mode(app::WorkspacePage::Sources);
                     }
