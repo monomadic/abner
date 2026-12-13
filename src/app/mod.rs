@@ -2529,11 +2529,6 @@ impl App {
             }
             return;
         }
-        if self.show_ui && self.ready() && self.processors.open && !self.mask_mode
-            && !self.processors.dropdown_open() && contains(self.processors.export_button(viewport), x, y) {
-            self.export();
-            return;
-        }
         if let Some(b) = self.aspect_buttons().into_iter().find(|b| b.contains(x, y)) {
             self.cursor = (x, y); self.cursor_inside = true;
             self.mouse_up();

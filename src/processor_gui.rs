@@ -13,13 +13,13 @@ use crate::canvas::{ BarPosition, CanvasVideo, Canvas, ButtonBar, PreviewButton,
 use abner_processor_api::{VideoFrame, FramePixels, PixelFormat};
 use crate::{
     app::{
-        ACCENT, CUT_STATUS_H, HEADER_H,
+        CUT_STATUS_H, HEADER_H,
         INSPECTOR_PATH, Icon, Key, RAIL_GRIP_H,
         RAIL_INSPECTOR_H, SECTION_HEAD_H, SOURCE_INK, SOURCE_RING,
         SOURCE_SUBTLE, WORKSPACE_DIM,
-        WORKSPACE_TEXT, draw_panel_button,
+        draw_panel_button,
         draw_icon, draw_rail_grip, hex_color, mix,
-        ui_label, fmt_time, TRACK, FRAME_INK,
+        ui_label, fmt_time,
     },
     player::Rgba,
     probe::VideoInfo,
@@ -1662,7 +1662,7 @@ impl Default for Panel {
             current: None,
             renders_scroll: 0.0,
             length: 0,
-            loop_preview: false,
+            loop_preview: true,
             expected: 1,
             autoplay: None,
             thumb_uploads: vec![],
@@ -2198,7 +2198,6 @@ impl Panel {
     fn queue_preview(&mut self, span: usize, what: &'static str) {
         if self.picker.is_some() { return; }
         self.log.shown = true;
-        if span > 1 { self.loop_preview = true; }
         self.pending_preview = Some((span, what));
         self.toggle_play = self.playback;
         self.show_rendered = true;
@@ -2811,19 +2810,6 @@ impl Panel {
     fn footer(vp: (f32, f32)) -> RectPx {
         RectPx { x: 0.0, y: Self::bottom(vp), w: vp.0, h: FOOTER_H }
     }
-    /// Export, Render, then Preview: the page's own action ends the bar.
-    fn action_buttons(&self, viewport: PageViewport) -> [RectPx; 3] {
-        let bar = self.tool_bar(viewport);
-        let c = bar.content();
-        let w = ((c.w - 2. * ButtonBar::GAP) / 3.).min(94.);
-        std::array::from_fn(|i| RectPx {
-            x: c.x + c.w - w - (2 - i) as f32 * (w + ButtonBar::GAP),
-            y: bar.r.y + bar.r.h - 35., w, h: 30.,
-        })
-    }
-    pub(crate) fn export_button(&self, viewport: PageViewport) -> RectPx {
-        self.action_buttons(viewport)[0]
-    }
     /// Top of the processor list below the source summary and chain heading.
     fn group_top(&self, vp: (f32, f32)) -> f32 {
         let _ = vp;
@@ -2987,8 +2973,8 @@ impl Panel {
         let width = Canvas::column_width(vp.0, x, self.right(vp));
         let mut layout = Canvas::layout(RectPx{x,y:HEADER_H,w:width,h:(Self::bottom(vp)-HEADER_H).max(0.)}, Some(BarPosition::Below),
             Some(TimelineAttachment{x,width,lanes_height:0.,
-                transport_height:86.+if self.log.shown {PROGRESS_H+12.} else {0.}}));
-        if width < 440. && !self.editor_bar && self.active_editor.is_none() {
+                transport_height:75.+if self.log.shown {PROGRESS_H+12.} else {0.}}));
+        if width < 316. && !self.editor_bar && self.active_editor.is_none() {
             let extra = 30_f32.min(layout.r.h);
             layout.r.h -= extra;
             let bar = layout.button_bar.as_mut().unwrap();
@@ -3051,20 +3037,21 @@ impl Panel {
         true
     }
     fn loop_button(&self, viewport: PageViewport) -> RectPx {
-        let t = self.canvas_layout(viewport).timeline.unwrap().transport;
-        RectPx { x: t.x + t.w - 50., y: t.y + 23., w: 46., h: 24. }
+        let bar = self.tool_bar(viewport);
+        let c = bar.content();
+        let width = c.w.min(154.);
+        RectPx { x: c.x + c.w - width, y: bar.r.y + bar.r.h - 32., w: width, h: 24. }
     }
     fn length_button(&self, viewport: PageViewport, i: usize) -> RectPx {
         let bar = self.tool_bar(viewport);
         let c = bar.content();
-        // Neighbours share a 1px edge, as the view selector's segments do.
-        let w = (c.w / LENGTHS.len() as f32).min(32.);
-        RectPx { x: c.x + i as f32 * (w - 1.), y: bar.r.y + 9., w, h: 22. }
+        let w = ((c.w + 3.) / LENGTHS.len() as f32).min(33.75);
+        RectPx { x: c.x + i as f32 * (w - 1.), y: bar.r.y + 8., w, h: 18. }
     }
-    /// The Preview action becomes Cancel while a
-    /// render runs, Redo after one failed.
     fn preview_label(&self) -> &'static str {
-        if self.busy { "Cancel" } else if self.render_error.is_some() { "Redo" } else { "Preview" }
+        if self.busy { return "Cancel"; }
+        if self.render_error.is_some() { return "Redo"; }
+        ["Preview Frame", "Preview 5 Frames", "Preview 1 Second", "Preview 5 Seconds"][self.length]
     }
     fn info_description(&self) -> Option<&str> {
         let descriptor = self.descriptors.get(self.selected)?;
@@ -3101,18 +3088,17 @@ impl Panel {
         RectPx { x: row.x + row.w - 28.0, y: row.y + (row.h - 22.0) / 2.0, w: 22.0, h: 22.0 }
     }
     pub(crate) fn timeline(&self, viewport: PageViewport) -> RectPx {
-        let transport = self.transport(viewport);
+        let controls = self.transport(viewport);
         let canvas = self.viewer(viewport);
-        let gap = if canvas.w < 350. { 4. } else { 16. };
-        let x = transport.x + transport.width + gap;
-        RectPx { x, y: transport.y + 3.,
-            w: (self.loop_button(viewport).x - gap - x).max(1.0), h: 28.0 }
+        let padding = controls.x - canvas.x;
+        let x = controls.x + controls.width + padding;
+        RectPx { x, y: controls.y, w: (canvas.x + canvas.w - padding - x).max(1.), h: 32. }
     }
     fn transport(&self, viewport: PageViewport) -> PreviewTransport {
-        let attachment = self.canvas_layout(viewport).timeline.unwrap().transport;
-        let gap = if attachment.w < 350. { 4. } else { 16. };
-        let width = (attachment.w - 3. * gap - 50. - 40.).min(PreviewTransport::WIDTH);
-        PreviewTransport { x: attachment.x + gap, y: attachment.y + 18., width }
+        let r = self.canvas_layout(viewport).timeline.unwrap().transport;
+        let padding = if r.w < 350. { 4. } else { 20. };
+        let width = (r.w - 3. * padding - 40.).clamp(1., PreviewTransport::WIDTH);
+        PreviewTransport { x: r.x + padding, y: r.y + 20., width }
     }
     /// Preset controls use the same bounds for drawing and pointer input.
     fn preset_buttons(&self, vp: (f32, f32)) -> [RectPx; 5] {
@@ -3289,7 +3275,7 @@ impl Panel {
         for (i, r) in self.inspector_actions(vp).into_iter().enumerate() {
             let enabled = self.modifies_video() || (i == 0 && self.busy);
             let ink = hex_color(if enabled { 0xffffff } else { 0x777777 });
-            let label = if i == 1 { "Render Clip" } else if self.busy { "Cancel" } else { "Preview Frame" };
+            let label = if i == 1 { "Render Clip" } else { self.preview_label() };
             items.push(Item::Rect(RectItem { radius: 7., border_w: 1., border_color: ink,
                 ..RectItem::new(r, hex_color(if enabled && self.hovered(r) { 0x1a1a1a } else { 0 })) }));
             items.push(Item::Label(picker::label(label, r, 11., ink, picker::MONO_FONT)
@@ -3765,20 +3751,15 @@ impl Panel {
         }
         if hit(Self::footer(vp), x, y) { return true; }
         if !self.editor_bar && self.active_editor.is_none() {
-            let [_, render, preview] = self.action_buttons(viewport);
-            if hit(preview, x, y) { self.activate_preview(); return true; }
-            if hit(render, x, y) {
-                if self.modifies_video() { self.request_segment(); }
+            if hit(self.loop_button(viewport), x, y) {
+                self.loop_preview = !self.loop_preview;
+                if !self.loop_preview { self.autoplay = None; }
                 return true;
             }
             if let Some(i) = (0..LENGTHS.len()).find(|i| hit(self.length_button(viewport, *i), x, y)) {
                 self.length = i;
                 return true;
             }
-        }
-        if hit(self.loop_button(viewport), x, y) {
-            self.loop_preview = !self.loop_preview;
-            return true;
         }
         if hit(self.log_close(viewport), x, y) {
             self.log.shown = false;
@@ -3887,8 +3868,7 @@ impl Panel {
             if self.picker.is_none() {
                 let [preview, render] = self.inspector_actions(vp);
                 if hit(preview, x, y) {
-                    if self.busy { self.cancel_preview(); }
-                    else if self.modifies_video() { self.queue_preview(1, "frame"); }
+                    self.activate_preview();
                     return true;
                 }
                 if hit(render, x, y) {
@@ -4622,24 +4602,18 @@ impl Panel {
                 (r, *label, self.length == i, self.hovered(r))
             }).collect();
             crate::canvas::segmented(items, &lengths, true);
-            use crate::canvas::BarAction;
-            let actions = [(BarAction::Export, "Export", false), (BarAction::Render, "Render", !self.modifies_video()),
-                (BarAction::Preview, self.preview_label(), !self.busy && !self.modifies_video())];
-            for (r, (action, label, disabled)) in self.action_buttons(viewport).into_iter().zip(actions) {
-                ButtonBar::action(items, r, action, label, self.hovered(r), disabled);
-            }
+            let toggle = self.loop_button(viewport);
+            let switch = RectPx { x: toggle.x + toggle.w - 38., y: toggle.y + 4., w: 32., h: 16. };
+            ui_label(items, toggle.x, toggle.y + 12., 12., hex_color(0xf4f3ed),
+                "Loop On Previews", Align::Left, switch.x - toggle.x - 4.);
+            draw_rail_switch(items, switch, if self.loop_preview { 1. } else { 0. });
         }
-        let looped = self.loop_button(viewport);
-        ButtonBar::button(items, looped, "Loop", self.loop_preview, self.hovered(looped), false);
         self.draw_progress(items, viewport, r);
         if !self.added.iter().any(|v| *v) { items.push(Item::Rect(RectItem::new(self.progress_panel(viewport), [0.0, 0.0, 0.0, 0.72]))); }
         self.draw_transport(items, viewport);
         let t = self.timeline(viewport);
-        let track = RectPx { y: t.y + 12.0, h: 4.0, ..t };
-        items.push(Item::Rect(RectItem { radius: 2.0, ..RectItem::new(track, TRACK) }));
-        let fraction = self.out_fraction(self.time);
-        items.push(Item::Rect(RectItem { radius: 2.0,
-            ..RectItem::new(RectPx { w: track.w * fraction, ..track }, ACCENT) }));
+        let track = RectPx { y: t.y + 10., h: 8., ..t };
+        items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(track, hex_color(0x303132)) }));
         let at = |pts: f64| t.x + t.w * self.out_fraction(pts);
         // Where the timeline joined two kept ranges: a notch through the track.
         for k in self.keeps.iter().skip(1) {
@@ -4679,18 +4653,22 @@ impl Panel {
                 [amber[0], amber[1], amber[2], pulse],
             )));
         }
-        let x = at(self.time);
-        items.push(Item::Rect(RectItem { radius: 6.0,
-            ..RectItem::new(RectPx { x: x - 6.0, y: track.y - 4.0, w: 12.0, h: 12.0 }, ACCENT) }));
+        let thumb = RectPx { w: track.w.min(14.), ..track };
+        let x = (at(self.time) - thumb.w / 2.).clamp(track.x, track.x + track.w - thumb.w);
+        items.push(Item::Rect(RectItem { radius: 2.,
+            ..RectItem::new(RectPx { x, ..thumb }, hex_color(0x0059ff)) }));
         let canvas = self.viewer(viewport);
-        let left = if canvas.w < 350. { canvas.x + 4. } else { t.x };
-        let readout_w = canvas.x + canvas.w - 8. - left;
-        ui_label(items, left, t.y + 37.0, 11.0, WORKSPACE_TEXT,
-            format!("{} / {}", fmt_time(crate::cut::output_time(&self.keeps, self.time)), fmt_time(self.out_duration())), Align::Left, readout_w * 0.65);
-        ui_label(items, left + readout_w, t.y + 37.0, 10.0, WORKSPACE_DIM,
-            format!("frame {}/{}", (crate::cut::output_time(&self.keeps, self.time) * self.rate).round() as i64,
+        let narrow = t.w < 225.;
+        let left = if narrow { canvas.x + 4. } else { t.x };
+        let cy = t.y + if narrow { 45. } else { 28. };
+        let readout_w = t.x + t.w - left;
+        let output = crate::cut::output_time(&self.keeps, self.time);
+        ui_label(items, left, cy, 11., hex_color(0xe6e6e6),
+            format!("{} / {}", fmt_time(output), fmt_time(self.out_duration())), Align::Left, readout_w * 0.62);
+        ui_label(items, t.x + t.w, cy, 10., hex_color(0xa0a0a0),
+            format!("FRAME {} / {}", (output * self.rate).round() as i64,
                 (self.out_duration() * self.rate).round() as i64),
-            Align::Right, readout_w * 0.35);
+            Align::Right, readout_w * 0.38);
         crate::app::footer_bar(items, vp);
         if self.right(vp) > 0.0 && self.picker.is_none() { self.draw_settings(items, viewport); }
         self.draw_floating_card(items, viewport);
@@ -4943,38 +4921,35 @@ impl Panel {
             // Bare glyphs, as the reference draws them: no box, the hover
             // lifts the ink to white and names the control beneath.
             let hover = self.hovered(b);
-            let ink = if button == PreviewButton::PlayPause { FRAME_INK } else if hover { hex_color(0xffffff) } else { WORKSPACE_DIM };
+            let (cx, cy) = (b.x + b.w / 2., b.y + b.h / 2.);
             if button == PreviewButton::PlayPause {
-                let d = b.w.min(32.0);
-                let circle = RectPx { x: b.x + (b.w - d) / 2.0, y: b.y + (b.h - d) / 2.0, w: d, h: d };
-                items.push(Item::Rect(RectItem { radius: 16.0, ..RectItem::new(circle, ACCENT) }));
+                let d = b.w.min(32.);
+                let circle = RectPx { x: cx - d / 2., y: cy - d / 2., w: d, h: d };
+                items.push(Item::Rect(RectItem { radius: 16., ..RectItem::new(circle, hex_color(0x1580de)) }));
             }
-            let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
-            match button {
-                PreviewButton::Previous => draw_icon(items, Icon::KeyBack, cx, cy, ink),
-                PreviewButton::StepBack => draw_icon(items, Icon::StepBack, cx, cy, ink),
-                PreviewButton::PlayPause if self.playback => {
-                    for x in [-5.0, 1.5] {
-                        items.push(Item::Rect(RectItem { radius: 0.75,
-                            ..RectItem::new(RectPx { x: cx + x, y: cy - 6.0, w: 3.5, h: 12.0 }, ink) }));
-                    }
+            if button == PreviewButton::PlayPause && self.playback {
+                for dx in [-4.5, 1.] {
+                    items.push(Item::Rect(RectItem { radius: 0.75,
+                        ..RectItem::new(RectPx { x: cx + dx, y: cy - 6., w: 3.5, h: 12. }, hex_color(0xffffff)) }));
                 }
-                PreviewButton::PlayPause => items.push(Item::Triangle {
-                    r: RectPx { x: cx - 4.0, y: cy - 6.5, w: 10.0, h: 13.0 },
-                    color: ink,
-                    left: false,
-                    radius: 0.75,
-                }),
-                PreviewButton::StepForward => draw_icon(items, Icon::StepFwd, cx, cy, ink),
-                PreviewButton::Next => draw_icon(items, Icon::KeyFwd, cx, cy, ink),
+            } else {
+                let (index, dx, dy) = match button {
+                    PreviewButton::Previous => (33, -8., -7.),
+                    PreviewButton::StepBack => (34, -6., -6.),
+                    PreviewButton::PlayPause => (35, -4.5, -6.),
+                    PreviewButton::StepForward => (36, -6., -6.),
+                    PreviewButton::Next => (37, -8., -7.),
+                };
+                items.push(Item::PaintedFrameIcon { x: cx + dx, y: cy + dy, index,
+                    tint: hover.then(|| hex_color(0xffffff)), opacity: 1. });
             }
-            if hover {
+            if hover && self.timeline(viewport).w >= 225. {
                 let name = match button {
                     PreviewButton::Previous => "Prev rendered",
                     PreviewButton::StepBack => "Frame back",
                     PreviewButton::PlayPause if self.playback => "Pause",
                     PreviewButton::PlayPause => "Play",
-                    PreviewButton::StepForward => "Frame on",
+                    PreviewButton::StepForward => "Frame forward",
                     PreviewButton::Next => "Next rendered",
                 };
                 // Under the row from its left edge: the buttons sit too close
@@ -5154,9 +5129,15 @@ mod tests {
         p.toggle_enabled(1);
         p.move_selected(-1);
         p.length = 1;
-        assert!(!p.loop_preview);
+        let viewport = PageViewport::new((1280., 800.), true);
+        let toggle = p.loop_button(viewport);
+        assert!(p.loop_preview);
+        p.click(toggle.x + 4., toggle.y + 12., viewport);
         p.request_preview();
-        assert!(p.loop_preview, "rendering more than one frame switches Loop on");
+        assert!(!p.loop_preview, "requesting a preview respects the switch");
+        let toggle = p.loop_button(viewport);
+        p.click(toggle.x + toggle.w - 16., toggle.y + 12., viewport);
+        assert!(p.loop_preview);
         p.begin_render(2.0, "5 frames");
         deliver(&mut p, 2.0, 5);
         let second = p.rendering;
@@ -5688,11 +5669,11 @@ mod tests {
         }
         assert!(p.seek.is_none() && p.pending_preview.is_none(), "the switch neither seeks nor renders");
         // The progress panel is not there until a preview is asked for: the
-        // canvas Preview button brings it up.
+        // inspector Preview button brings it up.
         assert_eq!(p.progress_panel(viewport).h, 0.0);
         let before = p.viewer(viewport);
         p.length = 1; // The inspector is set to five frames.
-        let preview = p.action_buttons(viewport)[2];
+        let preview = p.inspector_actions(vp)[0];
         p.click(preview.x + 5.0, preview.y + 5.0, viewport);
         assert_eq!(p.pending_preview.take(), Some((5, "5 frames")));
         assert!(p.log.shown);
@@ -5706,7 +5687,7 @@ mod tests {
         assert_eq!(p.pending_preview, Some((5, "5 frames")));
         assert_eq!(p.length, 1);
         assert!(p.pending_preview.is_some() && p.log.shown && p.log.lines[0].text == "kept");
-        assert_eq!(p.preview_label(), "Preview");
+        assert_eq!(p.preview_label(), "Preview 5 Frames");
         p.busy = true;
         assert_eq!(p.preview_label(), "Cancel");
         let token = p.cancel.clone();
@@ -7469,8 +7450,9 @@ mod tests {
         assert_eq!(panel.take_seek(), Some(0.5));
         assert!(panel.key(Key::Char('r')));
         assert_eq!(panel.pending_preview.take(), Some((0, "segment")), "disabled Render leaves the pending job alone");
-        let button = panel.action_buttons(PageViewport::new((720., 480.), true))[1];
-        assert!(panel.click(button.x + 1., button.y + 1., PageViewport::new((720., 480.), true)));
+        let viewport = PageViewport::new((1280., 900.), true);
+        let button = panel.inspector_actions(viewport.size)[1];
+        assert!(panel.click(button.x + 1., button.y + 1., viewport));
         assert_eq!(panel.pending_preview, Some((0, "segment")));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -7638,7 +7620,7 @@ mod tests {
             assert!(rect.w >= 15. && rect.x + rect.w < track.x);
         }
         assert!(track.w >= 40.);
-        assert!(track.x + track.w <= p.loop_button(viewport).x);
+        assert!(track.x + track.w <= p.side_rect(viewport.size).x);
     }
 
     #[test]
@@ -7648,7 +7630,6 @@ mod tests {
         let mut p = populated(registry());
         p.enter();
         p.toggle_enabled(0);
-        p.length = LENGTHS.len() - 1;
         p.segment_start = 2.;
         let clip = p.fields_clip(vp);
         p.scroll(-1000., (clip.x + 24., clip.y + 8.), viewport);

@@ -10,7 +10,7 @@ pub(crate) struct ButtonBar {
     pub r: RectPx,
 }
 
-pub(crate) enum BarAction { Crop, Mask, Pipeline, Preview, Render, Export, StartExport, AddProcessor }
+pub(crate) enum BarAction { Crop, Mask, Pipeline, Render, Export, StartExport, AddProcessor }
 
 pub(crate) enum CapStyle { Canvas, Footer, Join, Delete }
 
@@ -35,16 +35,15 @@ pub(crate) struct PreviewTransport {
 }
 
 impl PreviewTransport {
-    const BUTTON: f32 = 34.;
-    const GAP: f32 = 4.;
-    pub const WIDTH: f32 = (Self::BUTTON + Self::GAP) * PreviewButton::ORDER.len() as f32 - Self::GAP;
+    pub const WIDTH: f32 = 152.;
 
     pub fn buttons(&self) -> impl Iterator<Item = (PreviewButton, RectPx)> {
-        let count = PreviewButton::ORDER.len() as f32;
-        let width = (self.width - Self::GAP * (count - 1.)) / count;
-        PreviewButton::ORDER.into_iter().enumerate().map(move |(slot, button)| {
-            let x = self.x + slot as f32 * (width + Self::GAP);
-            (button, RectPx { x, y: self.y, w: width, h: Self::BUTTON })
+        // The hit areas include the gaps surrounding the five Figma glyphs.
+        let cells = [(0., 24.), (27., 28.), (62., 32.), (101., 28.), (136., 16.)];
+        let scale = self.width / Self::WIDTH;
+        PreviewButton::ORDER.into_iter().zip(cells).map(move |(button, (left, width))| {
+            (button, RectPx { x: self.x + left * scale, y: self.y,
+                w: width * scale, h: 32. })
         })
     }
 }
@@ -404,14 +403,13 @@ impl ButtonBar {
 
         let (key, cap_width, has_icon) = match action {
             BarAction::Render => ("⌘R", 28., false),
-            BarAction::Preview => ("P", 22., false),
             BarAction::Crop => ("C", 22., true),
             BarAction::Mask => ("M", 22., true),
             BarAction::Pipeline => ("⌘P", 28., true),
             BarAction::Export | BarAction::StartExport => ("⌘E", 28., false),
             BarAction::AddProcessor => ("A", 22., false),
         };
-        let primary = matches!(action, BarAction::StartExport | BarAction::Preview | BarAction::AddProcessor) && !disabled;
+        let primary = matches!(action, BarAction::StartExport | BarAction::AddProcessor) && !disabled;
         let ink = hex_color(if disabled { 0x888482 } else { 0xf4f3ed });
         let fill = if primary {
             if hovered { 0x2874ff } else { 0x0059ff }
