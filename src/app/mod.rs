@@ -140,6 +140,8 @@ pub enum Cmd {
     /// File > Save Pipeline…: ask where (this path is the suggestion), then
     /// `App::save_pipeline_to`.
     SavePipeline(std::path::PathBuf),
+    /// File > Save Package…: ask where, then `App::save_package_to`.
+    SavePackage(std::path::PathBuf),
 }
 
 /// The pointer shape the crop marquee wants under the cursor; main.rs maps it
@@ -1255,6 +1257,7 @@ impl App {
             },
             M::RestorePipeline => if self.can_restore_pipeline() { self.restore_pipeline_menu(); },
             M::SavePipeline => if self.ready() { self.save_pipeline_menu(); },
+            M::SavePackage => if self.ready() { self.save_package_menu(); },
             M::Reveal => if self.ready() {
                 self.cmds.push(Cmd::Reveal(self.videos[self.active].info.path.clone()));
             },
@@ -2046,6 +2049,14 @@ impl App {
             // original at or before it while the clock stays on the output time.
             self.processor_scrub_changed = Instant::now();
             let source = self.processors.source_seek(t);
+            // The mask editor shows one mask on every frame, so a scrub there
+            // only needs a nearby picture: a keyframe lands without decoding
+            // the GOP up to the pointer. The clock adopts the keyframe, so
+            // Done renders the frame on screen.
+            if self.inplace_mask() && !self.videos[self.active].player.seek_cached(source) {
+                self.seek_all(source, false);
+                return;
+            }
             if self.processors.scrubbing() && self.videos[self.active].player.seek_cached(source) {
                 // A warm target has no decoder work to throttle or wait for.
                 self.dispatch_seek(source, true);
@@ -2651,7 +2662,7 @@ impl App {
             self.cursor = (x,y); self.cursor_inside = true;
             if self.inplace_mask() && !self.detect.panel {
                 let track = self.brush_slider();
-                if contains(RectPx { x: track.x - 8., y: track.y - 10., w: track.w + 16., h: 24. }, x, y) {
+                if contains(RectPx { x: track.x - 8., y: track.y - 5., w: track.w + 16., h: track.h + 10. }, x, y) {
                     self.mask_page.brush_slider_drag = true; self.set_brush_from_slider(x); return;
                 }
             }
@@ -3493,7 +3504,7 @@ impl App {
                 }
             }
             items.push(Item::Clip(None));
-            if inplace { if self.detect.panel { self.draw_autodetect_setup(&mut items); } else { self.draw_mask_inspector(&mut items); } }
+            if inplace { self.draw_mask_panel(&mut items); }
         }
         if self.show_ui {self.draw_detection_range(&mut items);}
 
@@ -3744,7 +3755,7 @@ impl App {
                     Control::new(apply, if matches!(to, Leave::Close) { "Apply" } else { "Apply & switch" }, false, Action::LeaveApply),
                 ];
             }
-            if self.detect.panel { return self.autodetect_controls(); }
+            if self.detect.panel { let mut out = self.autodetect_controls(); out.extend(self.mask_panel_controls()); return out; }
             let c = bar.content();
             let done = bar.trailing(84.);
             let cancel = RectPx { x: done.x - ButtonBar::GAP - 72., w: 72., ..done };
@@ -3763,7 +3774,7 @@ impl App {
             }
             out.push(Control::new(cancel, "Cancel", false, Action::CancelEdit));
             out.push(Control::new(done, "Done", false, Action::ApplyEdit));
-            out.extend(self.mask_inspector_controls());
+            out.extend(self.mask_panel_controls());
             return out;
         }
         let v = self.canvas();
@@ -3852,6 +3863,11 @@ impl App {
             Action::LeaveApply=>{self.answer_leave(Some(true));return}
             Action::Erase(on)=>{self.mask_page.erase=on;return}
             Action::MaskView(v)=>{self.mask_page.view=v;return}
+            Action::MaskMode(auto)=>{if auto!=self.detect.panel {self.toggle_detection_panel();}return}
+            Action::MaskFile(import)=>{
+                let source = self.videos[self.active].info.path.clone();
+                self.cmds.push(if import { Cmd::ImportMask(source.parent().map(Into::into)) } else { Cmd::ExportMask(mask::output_path(&source)) });
+                return}
             Action::BrushPreset(px)=>{self.mask_page.brush_diameter=px as f32;return}
             Action::InvertMask=>{self.edit_mask("Mask inverted",|p|255-p);return}
             Action::ClearMask=>{self.edit_mask("Mask cleared",|_|0);return}
@@ -3899,7 +3915,7 @@ impl App {
             Action::LaunchEditor(_) | Action::ResetEdit | Action::ApplyEdit | Action::CancelEdit
             | Action::LeaveDiscard | Action::LeaveKeep | Action::LeaveApply
             | Action::DetectRun | Action::DetectDiscard | Action::DetectAccept | Action::DetectOffset(_) | Action::DetectWhere(_) | Action::DetectRange(_) | Action::DetectRetry(_)
-            | Action::Erase(_) | Action::MaskView(_) | Action::BrushPreset(_) | Action::InvertMask | Action::ClearMask => unreachable!(),
+            | Action::Erase(_) | Action::MaskView(_) | Action::MaskMode(_) | Action::MaskFile(_) | Action::BrushPreset(_) | Action::InvertMask | Action::ClearMask => unreachable!(),
             Action::Fullscreen => self.toggle_video_fullscreen(),
             Action::CopySource => self.copy_source(),
             Action::SaveChanges => self.save_metadata_changes(),
@@ -4678,10 +4694,6 @@ const CUT_CUE: u32 = 0xc1a9ee;
 const CUT_FLAG_PAST: u32 = 0x393a3a;
 pub(crate) const ENCODE_BADGE_FILL: u32 = 0xe4d3ff;
 const CUT_LAMP: u32 = 0x20c45f;
-/// Mode and session header (Figma 77:778).
-const TAB_W: f32 = 113.;
-const TAB_H: f32 = 30.;
-const TAB_GAP: f32 = 4.;
 
 
 const DETECT_OFFSET_MIN: i8 = -2;
@@ -4690,7 +4702,7 @@ const DETECT_PREVIEW_PIXEL: u8 = 100;
 const DETECT_REVIEW_WIDE_W: f32 = 460.;
 
 #[derive(Clone, Copy)]
-enum Action { OpenPipeline, LaunchEditor(bool), ResetEdit, ApplyEdit, CancelEdit, DetectRun, DetectDiscard, DetectAccept, DetectOffset(i8), DetectWhere(bool), DetectRange(u8), DetectRetry(u8), LeaveDiscard, LeaveKeep, LeaveApply, Erase(bool), MaskView(u8), BrushPreset(u16), InvertMask, ClearMask, Fullscreen, CopySource, SaveChanges, ToggleSources, ToggleTheme, ToggleInspector, ToggleDetail, Tool(WorkspacePage), View(Mode), Autodetect, DetectionArea, UndoMask, RedoMask, Brush(bool), Save, Export, Param(bool), Cut(CutAction) }
+enum Action { OpenPipeline, LaunchEditor(bool), ResetEdit, ApplyEdit, CancelEdit, DetectRun, DetectDiscard, DetectAccept, DetectOffset(i8), DetectWhere(bool), DetectRange(u8), DetectRetry(u8), MaskMode(bool), MaskFile(bool), LeaveDiscard, LeaveKeep, LeaveApply, Erase(bool), MaskView(u8), BrushPreset(u16), InvertMask, ClearMask, Fullscreen, CopySource, SaveChanges, ToggleSources, ToggleTheme, ToggleInspector, ToggleDetail, Tool(WorkspacePage), View(Mode), Autodetect, DetectionArea, UndoMask, RedoMask, Brush(bool), Save, Export, Param(bool), Cut(CutAction) }
 #[derive(Clone, Copy, PartialEq)]
 enum CutAction { TogglePosters, FrameChanges(bool), TimeDisplay(bool),
     // Set in / out: no key or button reaches these while the feature is disabled.
@@ -4869,7 +4881,8 @@ fn intersect(a: RectPx, b: RectPx) -> RectPx {
     RectPx { x: x0, y: y0, w: (x1 - x0).max(0.0), h: (y1 - y0).max(0.0) }
 }
 /// Shared workspace header, including its one-point bottom border.
-const CUT_HEADER_H: f32 = 40.0;
+/// Figma 77:778's height (`header_matches_figma_77_778` checks it).
+const CUT_HEADER_H: f32 = 39.0;
 pub(crate) const HEADER_H: f32 = CUT_HEADER_H;
 /// Sources sidebar (278:584): 157px cards on a 12px gap, a 100px preview.
 const SOURCE_H: f32 = 169.0;
@@ -5271,6 +5284,7 @@ fn fmt_size(b: u64) -> String {
 }
 
 mod mask_page;
+mod mask_panel;
 use mask_page::{Leave, MaskState};
 mod crop_page;
 use crop_page::{CropGrab, CropState};
@@ -5284,8 +5298,11 @@ mod rail;
 pub(crate) use rail::draw_rail_grip;
 use rail::{sliding_rail_width, RailState};
 mod shell;
+/// Generated by figleaf from Figma 77:778: regenerate, never edit.
+#[allow(dead_code, unused_variables, unused_mut, clippy::all)]
+mod header_bar;
 pub(crate) use shell::footer_bar;
-use shell::{draw_cut_footer_button, draw_sidebar_toggle, footer_button, Control, HeaderStyle, Workspace};
+use shell::{draw_cut_footer_button, draw_sidebar_toggle, footer_button, header_key_art, Control, HeaderStyle, Workspace};
 mod pipelines;
 mod timeline;
 use timeline::{CutDrag, CutThumbs, SplitPreview, TimelineState};

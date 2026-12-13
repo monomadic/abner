@@ -25,8 +25,9 @@ from one to the other, keeping its number.
   hidden title, and `FullSizeContentView` so the wgpu surface runs UNDER the strip —
   a transparent bar alone shows the default system grey, not the app's clear, so the
   only way to match exactly is to let the same GPU clear paint it. The traffic lights
-  stay, floating over the content; the header's sidebar toggle starts at x=78 to
-  clear them and the mode selector 54px after it (x=14 in borderless fullscreen).
+  stay, floating over the content; the header (sidebar key at x=101, 20 in borderless
+  fullscreen) is laid out by the figleaf export of Figma 77:778 (`app/header_bar.rs`,
+  regenerate, never edit; FIGMA.md, "Header bar").
   The title is still SET, just hidden, so anything reading it sees the clip names.
   The Dock icon for the BARE binary is `include_bytes!`'d from `assets/app-icon.png`
   (the icon SLOT — `packaging/build-app.sh` renders the bundle's `.icns` from the same
@@ -145,7 +146,11 @@ from one to the other, keeping its number.
   finds the original by hash (else asks), opens it and `App::apply_pipeline`
   restores chain + masks (`Panel::restore_chain`), timeline (`Cut::restore`) and
   Export settings, then one alert lists what differs (`Document::mismatches`).
-  `abner pipeline show|save|find|check` is the CLI (find = the file-server search).
+  `abner pipeline show|save|find|check|package|unpack` is the CLI (find = the file-server search).
+  `src/package.rs`: `.abner-package` = stored zip of the flattened document, the
+  original (`media/`) and mask PNGs (`masks/<stage>/<input>.png`, which win over the
+  document's masks on open); opening one unpacks the original into the cache by
+  quick hash and restores onto it (File > Save Package… writes one).
 - `src/recent.rs` — the launch window's recent entries: `~/.config/abner/recent`
   (written by lib.rs on every load, never by `App` — tests must not touch it) and the
   per-file Filmcraft thumbnail workers (probe + decoded frame, no cache). **An entry is a
@@ -293,7 +298,7 @@ from one to the other, keeping its number.
   `RAIL_MIN_W` and the mini strip, the rail folds into the mini strip (`show_sources`
   off; back out in the same drag reopens it; released shut, the drag's starting width is
   restored for the next open), and a click on the mini strip's FOCUSED keycap reopens it. The shared header keeps the left sidebar toggle at
-  x=78 (14 in fullscreen), with the tabs immediately after it. Sources and Timeline
+  x=101 (20 in fullscreen), with the tabs placed by Figma 77:778's flexible spaces. Sources and Timeline
   share source cards, a count badge, the focused inspector, and the collapsed 44px
   keycap strip. Process and Export use the same slide timing and default width. Their compact strip reopens the panel.
   The visibility choice follows the user across tabs. In Timeline a click on a card
@@ -721,13 +726,18 @@ buttons choose preview length; Render segment runs to the segment/cache limit.
 Add Processor omits spatial controls until the processor is added. Missing required
 masks show 􀇾 on the processor row and mask tile; either opens the mask editor, which
 works in place (`App::inplace_mask`: tools on the bar under the picture, the settings
-column as the mask inspector, the view kept; HISTORY 2026-11-22), and Done clears both
+column as the mask panel, the view kept; HISTORY 2026-11-22), and Done clears both
 warnings and renders the frame. Leaving it with strokes pending (Esc, M, a tab, another
 card) asks on the same bar first (`guard_leave`). `--processor-mask` opens it for
 captures, `--processor-mask-ask` with that question up. Autodetect there is a sub-mode
 (`autodetect_setup`): the setup in the column, the range on the Process transport, the
-run on the bar, and the result held as an orange proposal until Add to mask
-(`Detection`); `--processor-autodetect[-run]` reach it. Later stages can edit source-based inputs, but
+run on the bar and the column's Detect, and the result held as an orange proposal until Add to mask
+(`Detection`); `--processor-autodetect[-run]` reach it. The panel is `app/mask_panel.rs`
+(Figma Abner v2 876:7536 / 876:7770): an Automatic | Manual switch (`Action::MaskMode`)
+over the brush or the autodetect setup, one layout (`manual_layout`, `auto_layout`) for
+drawing and hits. Scrubbing in the editor seeks to KEYFRAMES unless the target is cached
+(one mask on every frame: the picture only needs to be near), and the clock adopts the
+keyframe so Done renders what is shown. Later stages can edit source-based inputs, but
 rendering spatial bindings still requires the first enabled stage.
 The generic API lives in `crates/processor-api`; processor implementations are
 maintained independently. **`cargo build-with-plugins`** (alias → the committed,
@@ -738,7 +748,7 @@ package under `plugins/.launcher` (own `[workspace]`, own lockfile, so the root
 `factories()` and calls `run`, and builds it into `target/` with the user's
 `cargo build` flags as `abner-with-plugins`. Cargo cannot do this itself —
 config `include` is stable but cannot add dependencies, and manifests take no
-globs — which is why a helper exists. `build-app.sh --with-plugins` bundles it. `src/lib.rs` now owns the former
+globs — which is why a helper exists. `build-app.sh --with-plugins` bundles it. Both source each plugin's `abner-bundle.sh` `build` phase before compiling (a native runtime prefix, say), and the helper warns about a plugin link whose target has no `Cargo.toml` instead of skipping it silently. `src/lib.rs` now owns the former
 main module tree and window loop; `src/main.rs` is only the default launcher.
 
 ## Product boundary: experiment workspace

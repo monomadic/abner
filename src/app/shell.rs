@@ -33,7 +33,9 @@ impl HeaderStyle {
                 }
             };
         }
-        static DARK: LazyLock<HeaderStyle> = LazyLock::new(|| artwork!("dark/", 0x000000, 0xf4f3ed, 0x373736, 0x181818));
+        // Dark `topbar/button-bg-selected` is #373736 at 31% over the black
+        // panel: #111111 as Figma composites it.
+        static DARK: LazyLock<HeaderStyle> = LazyLock::new(|| artwork!("dark/", 0x000000, 0xf4f3ed, 0x111111, 0x181818));
         static LIGHT: LazyLock<HeaderStyle> = LazyLock::new(|| artwork!("", 0xf4f3ed, 0x222422, 0xcdccc7, 0xe8e7e1));
         match theme { HeaderTheme::Dark => &DARK, HeaderTheme::Light => &LIGHT }
     }
@@ -41,18 +43,136 @@ impl HeaderStyle {
 
 pub(super) struct ModeSelector {
     pub(super) rect: RectPx,
+    gap: f32,
     active: WorkspacePage,
+}
+
+/// The header's geometry, taken from the figleaf export of Figma 77:778
+/// (`super::header_bar`, generated: regenerate it, never edit it). Text
+/// sizes don't move anything here (the tabs are fixed-width), so the solve
+/// runs with a backend that measures nothing; the renderer measures the
+/// labels when it centres them (`Item::IconLabel`).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HeaderLayout {
+    pub(super) height: f32,
+    pub(super) sidebar: RectPx,
+    pub(super) theme: RectPx,
+    pub(super) inspector: RectPx,
+    /// The authored four-tab Page Nav, already moved for fullscreen.
+    nav: RectPx,
+    /// The room the nav can take: its own width plus both flexible spaces
+    /// beyond their minimum, starting at `left`.
+    left: f32,
+    room: f32,
+    pub(super) tab_w: f32,
+    pub(super) tab_gap: f32,
+}
+
+impl HeaderLayout {
+    // Node indices in `header_bar::selection_layout`'s result.
+    const LIGHTS: usize = 1;
+    const SIDEBAR: usize = 6;
+    const FLEX_1: usize = 13;
+    const NAV: usize = 14;
+    const TABS: [usize; 2] = [15, 20];
+    const BLANK: usize = 35;
+    const FLEX_2: usize = 39;
+    const THEME: usize = 41;
+    const INSPECTOR: usize = 48;
+
+    fn boxes(width: f32) -> [figleaf::Rect; 55] {
+        use std::cell::Cell;
+        thread_local! { static LAST: Cell<Option<(f32, [figleaf::Rect; 55])>> = const { Cell::new(None) }; }
+        LAST.with(|last| match last.get() {
+            Some((w, boxes)) if w == width => boxes,
+            _ => {
+                let boxes = super::header_bar::selection_layout([Some(width), None], [crate::render::HEADER_TAB_FONT], &mut Unmeasured)
+                    .expect("the header's figleaf layout solves");
+                last.set(Some((width, boxes)));
+                boxes
+            }
+        })
+    }
+
+    /// Figma lets a row too narrow for its fixed items overflow; the window
+    /// can't. Below the narrowest width the row fits (both spaces at their
+    /// minimum), solve at that width and pull the right-hand keys back in:
+    /// the tabs give up the difference.
+    pub(super) fn solve(width: f32, fullscreen: bool) -> Self {
+        let authored = Self::boxes(1280.);
+        let narrowest = authored[0].w - authored[Self::FLEX_1].w - authored[Self::FLEX_2].w
+            + 20_f32.min(authored[Self::FLEX_1].w);
+        let excess = (narrowest - width).max(0.);
+        let boxes = if excess > 0. { Self::boxes(narrowest) } else { Self::boxes(width) };
+        let r = |i: usize| { let b: figleaf::Rect = boxes[i]; RectPx { x: b.x, y: b.y, w: b.w, h: b.h } };
+        let gap = boxes[Self::NAV].x - (boxes[Self::FLEX_1].x + boxes[Self::FLEX_1].w);
+        // Fullscreen: the lights (and the gap after them) leave the left, the
+        // blank slot the right, and both flexible spaces share the room.
+        let (lights, blank) = if fullscreen { (r(Self::LIGHTS).w + gap, r(Self::BLANK).w + gap) } else { (0., 0.) };
+        let flex_1 = r(Self::FLEX_1);
+        let flex_2 = r(Self::FLEX_2);
+        let nav = r(Self::NAV);
+        // The first space's padding is its minimum width.
+        let pad = 20_f32.min(flex_1.w);
+        let shift = |x: RectPx, by: f32| RectPx { x: x.x - by, ..x };
+        let [first, second] = Self::TABS.map(r);
+        Self {
+            height: boxes[0].h,
+            sidebar: shift(r(Self::SIDEBAR), lights),
+            theme: shift(r(Self::THEME), excess),
+            inspector: shift(r(Self::INSPECTOR), excess),
+            nav: shift(nav, lights - (lights + blank) / 2.),
+            left: flex_1.x - lights + pad + gap,
+            room: nav.w + (flex_1.w - pad) + flex_2.w + lights + blank - excess,
+            tab_w: first.w,
+            tab_gap: second.x - (first.x + first.w),
+        }
+    }
+
+    /// The nav for `count` tabs: centred where the authored four sit (both
+    /// spaces fill equally), shrinking only once the spaces are at minimum.
+    pub(super) fn nav(&self, count: usize) -> RectPx {
+        let count = count as f32;
+        let natural = count * self.tab_w + (count - 1.).max(0.) * self.tab_gap;
+        let w = natural.min(self.room.max(0.));
+        let centred = self.nav.x + (self.nav.w - w) / 2.;
+        let x = centred.clamp(self.left, (self.left + self.room - w).max(self.left));
+        RectPx { x, w, ..self.nav }
+    }
+}
+
+/// A text backend for a layout whose boxes don't depend on its text: every
+/// run is a rough width per character (nonzero, as figleaf needs), one line.
+struct Unmeasured;
+impl Unmeasured {
+    fn metrics(chars: usize, size: f32) -> figleaf::text::Metrics {
+        let size = f64::from(size);
+        figleaf::text::Metrics { advance: chars.max(1) as f64 * size * 0.55, ascent: size * 0.8, descent: size * 0.2,
+            baseline: size * 0.8, glyphs: chars as u32, lines: 1 }
+    }
+}
+impl figleaf::text::Backend for Unmeasured {
+    fn raster(&mut self, _: &str, _: figleaf::text::Style, _: f32, _: f32) -> Result<figleaf::text::Mask, figleaf::Error> {
+        Err(figleaf::Error("the header layout draws nothing"))
+    }
+    fn measure_runs(&mut self, runs: &[figleaf::text::TextRun]) -> Result<figleaf::text::Metrics, figleaf::Error> {
+        let size = runs.iter().map(|r| r.style.size).fold(0., f32::max);
+        Ok(Self::metrics(runs.iter().map(|r| r.text.chars().count()).sum(), size))
+    }
+    fn measure(&mut self, text: &str, style: figleaf::text::Style) -> Result<figleaf::text::Metrics, figleaf::Error> {
+        Ok(Self::metrics(text.chars().count(), style.size))
+    }
 }
 
 impl ModeSelector {
     pub(super) fn controls(&self) -> Vec<Control> {
         let tabs = self.active.visible_tabs();
         let count = self.active.visible_tabs().count() as f32;
-        let w = (self.rect.w - (count - 1.) * TAB_GAP) / count;
+        let w = ((self.rect.w - (count - 1.) * self.gap) / count).max(0.);
         tabs.enumerate().map(|(index, mode)| {
             Control::new(
                 RectPx {
-                    x: self.rect.x + index as f32 * (w + TAB_GAP),
+                    x: self.rect.x + index as f32 * (w + self.gap),
                     y: self.rect.y,
                     w,
                     h: self.rect.h,
@@ -66,7 +186,7 @@ impl ModeSelector {
     }
 
     pub(super) fn draw(&self, items: &mut Vec<Item>, cursor: (f32, f32), inside: bool, preview: Option<(f32, f32)>, style: &HeaderStyle) {
-        use figleaf::{ImagePaint, Paint, Rect, Shape, StrokeAlign, Text, paint::Align};
+        use figleaf::{Rect, Shape, StrokeAlign, Text, paint::Align};
 
         for control in self.controls() {
             let Action::Tool(mode) = control.action else { continue };
@@ -84,7 +204,8 @@ impl ModeSelector {
                 button.fill(hex_color(if hovered { style.hover } else { style.panel }))
                     .stroke(1., mix(style.panel, 0x5f5957, 0.23), StrokeAlign::Inside)
             }));
-            // All four icons precede the same 51-point label slot.
+            // Figma 77:778: the icon, a 3-point gap and the hugging label are
+            // one row centred in the button less its 4-point right padding.
             let content = match mode {
                 WorkspacePage::Sources => Some(&style.sources),
                 WorkspacePage::Timeline => Some(&style.edit),
@@ -92,18 +213,14 @@ impl ModeSelector {
                 WorkspacePage::Export => Some(&style.export),
                 WorkspacePage::Crop | WorkspacePage::Mask => None,
             };
-            let (label, align) = if let Some(image) = content {
-                let group_width = 20. + 3. + 51.;
-                let x = r.x + ((r.w - 4. - group_width) / 2.).max(0.);
-                let slot = Rect::new(x, r.y + (r.h - 20.) / 2., 20., 20.);
-                items.push(Item::Shape(Shape::rect(slot).paint(Paint::Image(ImagePaint::new(image.clone())))));
-                let left = x + 23.;
-                (Rect::new(left, r.y, (r.x + r.w - left).max(0.), r.h), Align::Start)
+            let text = |rect: Rect, align| Text::new(control.label, rect).font(crate::render::HEADER_TAB_FONT).size(13., 16.)
+                .letter_spacing(0.5).align(align, Align::Center).color(ink).clip(rect);
+            if let Some(image) = content {
+                let row = Rect::new(r.x, r.y, (r.w - 4.).max(0.), r.h);
+                items.push(Item::IconLabel { icon: image.clone(), size: 20., gap: 3., text: text(row, Align::Start) });
             } else {
-                (bounds, Align::Center)
-            };
-            items.push(Item::Label(Text::new(control.label, label).font(6).size(13., 16.)
-                .letter_spacing(0.5).align(align, Align::Center).color(ink).clip(label)));
+                items.push(Item::Label(text(bounds, Align::Center)));
+            }
             if mode == WorkspacePage::Process && let Some((offset, width)) = preview {
                 let track = r.w - 12.;
                 items.push(Item::Shape(Shape::rect(Rect::new(r.x + 6. + track * offset,
@@ -313,6 +430,12 @@ pub(super) fn draw_sidebar_toggle(items: &mut Vec<Item>, r: RectPx, right: bool,
     }
 }
 
+/// Where a header key's art is drawn: the exported SVGs are 30×29, the
+/// 28-point key one point in, so its drop shadow is not clipped.
+pub(super) fn header_key_art(r: RectPx) -> figleaf::Rect {
+    figleaf::Rect::new(r.x - 1., r.y, r.w + 2., r.h + 1.)
+}
+
 impl App {
     pub(super) fn header_controls(&self) -> Vec<Control> {
         let mut controls = self.mode_selector().controls();
@@ -430,14 +553,14 @@ impl App {
         out
     }
 
-    /// The native traffic-light slot and its four-point gap disappear in fullscreen.
-    fn header_left(&self) -> f32 {
-        if self.fullscreen { 8.0 } else { 74.0 }
+    /// Figma 77:778 as solved by its figleaf export (`super::header_bar`) at
+    /// this window's width. Fullscreen drops the lights and the blank slot
+    /// that mirrors them; see `HeaderLayout::solve`.
+    pub(super) fn header_layout(&self) -> HeaderLayout {
+        HeaderLayout::solve(self.vp.0, self.fullscreen)
     }
 
-    pub(super) fn sidebar_toggle(&self) -> RectPx {
-        RectPx { x: self.header_left(), y: 5.5, w: 28., h: 28. }
-    }
+    pub(super) fn sidebar_toggle(&self) -> RectPx { self.header_layout().sidebar }
 
     /// The pages with a right column to fold: the Timeline's inspector and
     /// the Process page's processor settings. One choice, kept across tabs.
@@ -445,37 +568,19 @@ impl App {
         (self.cut_mode || self.processors.open) && self.vp.0 >= CUT_COLUMNS_MIN_W
     }
 
-    pub(super) fn inspector_toggle(&self) -> RectPx {
-        RectPx {
-            x: self.vp.0 - 34.,
-            y: 7.,
-            w: 26.,
-            h: 25.,
-        }
-    }
+    /// The header's last key. The theme key keeps its place beside it
+    /// whether or not this page shows it.
+    pub(super) fn inspector_toggle(&self) -> RectPx { self.header_layout().inspector }
 
-    pub(super) fn theme_toggle(&self) -> RectPx {
-        let inspector = self.inspector_toggle();
-        RectPx { x: inspector.x - TAB_GAP - 26., ..inspector }
-    }
+    pub(super) fn theme_toggle(&self) -> RectPx { self.header_layout().theme }
 
-    /// The four Signal keys and any temporary editor share the available width.
+    /// The Page Nav row, holding however many tabs this page shows.
     pub(super) fn mode_selector(&self) -> ModeSelector {
         let active = self.workspace_mode();
-        let count = active.visible_tabs().count() as f32;
-        let toggle = self.sidebar_toggle();
-        let left = toggle.x + toggle.w + 10.;
-        // The theme and inspector keys follow the right flexible space.
-        let center = self.vp.0 / 2. - (self.inspector_toggle().w + self.theme_toggle().w + 2. * TAB_GAP) / 2.;
-        let available = (2. * (center - left)).max(0.);
-        let width = (count * TAB_W + (count - 1.) * TAB_GAP).min(available);
+        let layout = self.header_layout();
         ModeSelector {
-            rect: RectPx {
-                x: center - width / 2.,
-                y: (HEADER_H - 1. - TAB_H) / 2.,
-                w: width,
-                h: TAB_H,
-            },
+            rect: layout.nav(active.visible_tabs().count()),
+            gap: layout.tab_gap,
             active,
         }
     }

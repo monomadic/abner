@@ -117,7 +117,7 @@ impl App {
     }
 
     pub(super) fn detection_samples_track(&self)->RectPx {
-        if self.inplace_mask() { let s=self.processors.side_rect(self.vp); return RectPx{x:s.x+16.,y:s.y+338.,w:(s.w-32.).max(1.),h:12.}; }
+        if self.inplace_mask() { return self.auto_layout().frames_track; }
         let p=self.detection_panel_rect();RectPx{x:p.x+100.,y:p.y+84.,w:(p.w-254.).max(50.),h:12.}
     }
 
@@ -327,8 +327,7 @@ impl App {
         let mut out = Vec::new();
         // The bar: one decision per state, primary at the right end.
         let content = bar.content();
-        let side = self.processors.side_rect(self.vp);
-        let compact_actions = self.has_detection_sensitivity() && content.w < 390. && side.w > 0.;
+        let compact_actions = self.autodetect_column_actions();
         let mut x = content.x + content.w;
         let trailing = |out: &mut Vec<Control>, x: &mut f32, label: &str, w: f32, action: Action| {
             *x -= w; out.push(Control::new(bar.control(*x, w), label, false, action)); *x -= ButtonBar::GAP;
@@ -360,79 +359,17 @@ impl App {
             }
             None => trailing(&mut out, &mut x, "Detect", 84., Action::DetectRun),
         } }
-        // The column: back to the brush, then where and which part.
-        let s = side;
-        let (cx, w) = (s.x + 16., (s.w - 32.).max(1.));
-        let half = |y: f32, i: usize| RectPx { x: cx + i as f32 * ((w - 4.) / 2. + 4.), y: s.y + y, w: (w - 4.) / 2., h: 26. };
-        out.push(Control::new(RectPx { x: cx, y: s.y + 12., w: 72., h: 26. }, "‹ Brush", false, Action::Autodetect));
-        if compact_actions {
-            out.push(Control::new(half(130., 0), "Discard", false, Action::DetectDiscard));
-            out.push(Control::new(half(130., 1), "Run again", false, Action::DetectRun));
-        }
-        let idle = self.detect.watermark_task.is_none() && self.detect.result.is_none();
-        if idle {
-            out.push(Control::new(half(130., 0), "Whole frame", self.detect.area.is_none(), Action::DetectWhere(false)));
-            out.push(Control::new(half(130., 1), "Draw area", self.detect.area.is_some(), Action::DetectWhere(true)));
-            let v = &self.videos[self.active].info;
-            let near = crate::watermark::Range::near(self.t, v.duration);
-            let is_near = self.detect.range.is_some_and(|r| (r.start - near.start).abs() < 1e-6 && (r.end - near.end).abs() < 1e-6);
-            out.push(Control::new(half(224., 0), "Near playhead", is_near && !self.detection_range_whole(), Action::DetectRange(0)));
-            out.push(Control::new(half(224., 1), "Whole clip", self.detection_range_whole(), Action::DetectRange(1)));
-        }
         out
     }
 
-    pub(super) fn draw_autodetect_setup(&self, items: &mut Vec<Item>) {
-        let s = self.processors.side_rect(self.vp);
-        if s.w > 0. {
-            items.push(Item::Clip(None));
-            items.push(Item::Rect(RectItem::new(s, WORKSPACE_PANEL)));
-            items.push(Item::Clip(Some(s)));
-            let (x, w) = (s.x + 16., (s.w - 32.).max(1.));
-            let idle = self.detect.watermark_task.is_none() && self.detect.result.is_none();
-            let ink = if idle { WORKSPACE_TEXT } else { WORKSPACE_MUTED };
-            let line = |items: &mut Vec<Item>, y: f32, px: f32, color: [f32; 4], t: &str| ui_label(items, x, s.y + y, px, color, t, Align::Left, w);
-            line(items, 62., 13., WORKSPACE_TEXT, "Autodetect");
-            line(items, 81., 10., WORKSPACE_MUTED, "Finds pixels that stay still while");
-            line(items, 95., 10., WORKSPACE_MUTED, "the picture changes.");
-            let compact_review = self.has_detection_sensitivity() && self.processors.tool_bar(self.page_viewport()).content().w < 390.;
-            line(items, 118., 10., WORKSPACE_MUTED, if compact_review { "REVIEW" } else { "1 · WHERE TO LOOK" });
-            if !compact_review {
-                match self.detect.area.and(self.detection_search_region()) {
-                    Some([_, _, aw, ah]) => { line(items, 172., 10., WORKSPACE_MUTED, &format!("{aw} × {ah} px. Drag the box on the")); line(items, 186., 10., WORKSPACE_MUTED, "picture to adjust."); }
-                    None => { line(items, 172., 10., WORKSPACE_MUTED, "Slowest, and a few stray pixels are"); line(items, 186., 10., WORKSPACE_MUTED, "possible. Draw an area to limit it."); }
-                }
-            }
-            line(items, 212., 10., WORKSPACE_MUTED, "2 · WHICH PART OF THE CLIP");
-            let d = self.videos[self.active].info.duration;
-            let r = self.detect.range.unwrap_or(crate::watermark::Range { start: 0., end: d });
-            line(items, 266., 10., ink, &format!("{} – {}", fmt_time(r.start), fmt_time(r.end)));
-            line(items, 280., 10., WORKSPACE_MUTED, "Drag the orange handles on the transport.");
-            line(items, 306., 10., WORKSPACE_MUTED, "3 · HOW MANY FRAMES");
-            line(items, 324., 11., ink, "Frames");
-            ui_label(items, x + w, s.y + 324., 11., ink, self.detection_sample_count().map_or("All".into(), |n| n.to_string()), Align::Right, 60.);
-            let t = self.detection_samples_track();
-            items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(RectPx { y: t.y + 4., h: 4., ..t }, hex_color(0x383838)) }));
-            for (i, label) in ["8", "16", "32", "64", "128", "256", "512", "All"].into_iter().enumerate() {
-                let tx = t.x + t.w * i as f32 / 7.;
-                items.push(Item::Rect(RectItem::new(RectPx { x: tx - 0.5, y: t.y + 1., w: 1., h: 10. }, WORKSPACE_MUTED)));
-                let align = if i == 0 { Align::Left } else if i == 7 { Align::Right } else { Align::Center };
-                ui_label(items, tx, t.y + 24., 9., if i == self.detect.samples { WORKSPACE_TEXT } else { WORKSPACE_MUTED }, label, align, 30.);
-            }
-            items.push(Item::Rect(RectItem { radius: 5., ..RectItem::new(RectPx { x: t.x + t.w * self.detect.samples as f32 / 7. - 5., y: t.y - 3., w: 10., h: 18. },
-                if idle { DETECT_ORANGE } else { WORKSPACE_MUTED }) }));
-            line(items, 384., 10., WORKSPACE_MUTED, "More frames find fainter marks and");
-            line(items, 398., 10., WORKSPACE_MUTED, "take longer. All reads every frame.");
-            let plate = RectPx { x, y: s.y + 420., w, h: 46. };
-            items.push(Item::Rect(RectItem { radius: 6., ..RectItem::new(plate, hex_color(0x0b1926)) }));
-            ui_label(items, plate.x + 10., plate.y + 15., 10., hex_color(0xb9d9f5), "Will read", Align::Left, w - 20.);
-            ui_label(items, plate.x + 10., plate.y + 31., 11., WORKSPACE_TEXT, self.detection_summary(), Align::Left, w - 20.);
-            for c in self.autodetect_controls() {
-                if !contains(s, c.r.x, c.r.y) { continue; }
-                c.draw(items, self.cursor_inside && contains(c.r, self.cursor.0, self.cursor.1), false);
-            }
-            items.push(Item::Clip(None));
-        }
+    /// A review on a narrow bar keeps only Add to mask there; Discard and
+    /// Run again move to the column.
+    pub(super) fn autodetect_column_actions(&self) -> bool {
+        self.has_detection_sensitivity() && self.processors.tool_bar(self.page_viewport()).content().w < 390.
+            && self.processors.side_rect(self.vp).w > 0.
+    }
+
+    pub(super) fn draw_detection_transport(&self, items: &mut Vec<Item>) {
         // The range lives on the real transport: a band, the frames that will
         // be read as ticks, and a handle at each end.
         if let Some(range) = self.detect.range {
@@ -449,7 +386,6 @@ impl App {
                 items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(RectPx { x: at(t) - 3., y: track.y - 6., w: 6., h: 16. }, DETECT_ORANGE) }));
             }
         }
-        items.push(Item::Rect(RectItem::new(self.processors.rail_rect(self.page_viewport()), [0., 0., 0., 0.78])));
     }
 
     /// A reviewed detection joins the mask as one undo step.

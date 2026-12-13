@@ -23,6 +23,13 @@
 //! the launcher then depends on the link's target, so the crate's relative
 //! path dependencies resolve where it really lives.
 //!
+//! A plugin folder may also hold an `abner-bundle.sh`, the hook that
+//! `packaging/build-app.sh --with-plugins` sources. Its `build` phase exports
+//! whatever a plugin's build scripts need (a native runtime's prefix, say);
+//! this helper sources the same hooks before `cargo build`, so the bare
+//! command and the packager build with the same environment. A variable
+//! already set wins wherever the hook writes `${VAR:-default}`.
+//!
 //! `ABNER_PLUGINS` overrides the plugin directory.
 
 use anyhow::{Context, Result, bail, ensure};
@@ -64,10 +71,13 @@ fn main() -> Result<()> {
     let launcher = plugins.join(if cli { ".cli-launcher" } else { ".launcher" });
     write_launcher_mode(&root, &launcher, &crates, cli)?;
 
+    let hook_env = build_hook_env(&plugins)?;
+
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let target_dir = root.join("target");
     let status = Command::new(&cargo)
         .current_dir(&root) // so the repository's .cargo/config.toml (PKG_CONFIG_PATH) applies
+        .envs(hook_env)
         .arg("build")
         .arg("--manifest-path")
         .arg(launcher.join("Cargo.toml"))
@@ -143,7 +153,9 @@ fn discover(dir: &Path, allow_missing: bool) -> Result<Vec<Plugin>> {
         // A plugin kept in its own project is
         // linked here. The launcher must name the real directory, or the
         // crate's own relative path dependencies resolve against the link.
-        let path = if path.symlink_metadata()?.file_type().is_symlink() {
+        let entry_path = path.clone();
+        let linked = path.symlink_metadata()?.file_type().is_symlink();
+        let path = if linked {
             std::fs::canonicalize(&path)
                 .with_context(|| format!("resolving plugin link {}", path.display()))?
         } else {
@@ -151,6 +163,16 @@ fn discover(dir: &Path, allow_missing: bool) -> Result<Vec<Plugin>> {
         };
         let manifest = path.join("Cargo.toml");
         if !manifest.is_file() {
+            // A link is a plugin someone meant to build. Its target losing the
+            // crate (a branch switch in the provider's checkout, say) must not
+            // drop it from the build without a word.
+            if linked {
+                eprintln!(
+                    "build-with-plugins: warning: skipping {}: {} has no Cargo.toml",
+                    entry_path.display(),
+                    path.display()
+                );
+            }
             continue;
         }
         let text = std::fs::read_to_string(&manifest)
@@ -207,6 +229,94 @@ fn discover(dir: &Path, allow_missing: bool) -> Result<Vec<Plugin>> {
         }
     }
     Ok(found)
+}
+
+/// The `abner-bundle.sh` hooks of `plugins/*`, in name order: the same set,
+/// and the same order, as `packaging/build-app.sh` sources.
+fn build_hooks(plugins: &Path) -> Result<Vec<PathBuf>> {
+    let entries = match std::fs::read_dir(plugins) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("reading plugin directory {}", plugins.display()));
+        }
+    };
+    let mut hooks = Vec::new();
+    for entry in entries {
+        let dir = entry?.path();
+        let hidden = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_none_or(|n| n.starts_with('.'));
+        let hook = dir.join("abner-bundle.sh");
+        if !hidden && hook.is_file() {
+            hooks.push(hook);
+        }
+    }
+    hooks.sort();
+    Ok(hooks)
+}
+
+/// Sources every hook's `build` phase in one bash, as `build-app.sh` does
+/// (`source HOOK build PLUGIN_DIR ""`), and returns the variables that came
+/// out different from this process's environment.
+#[cfg(unix)]
+fn build_hook_env(plugins: &Path) -> Result<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStrExt;
+
+    let hooks = build_hooks(plugins)?;
+    if hooks.is_empty() {
+        return Ok(Vec::new());
+    }
+    for hook in &hooks {
+        eprintln!("build-with-plugins: sourcing {} build", hook.display());
+    }
+    let script = r#"set -e
+for hook in "$@"; do source "$hook" build "${hook%/*}" ""; done
+env -0"#;
+    let output = Command::new("bash")
+        .arg("-c")
+        .arg(script)
+        .arg("bash")
+        .args(&hooks)
+        .current_dir(plugins)
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .context("failed to run bash for the plugin build hooks")?;
+    ensure!(
+        output.status.success(),
+        "a plugin build hook failed ({})",
+        output.status
+    );
+    let mut changed = Vec::new();
+    for pair in output.stdout.split(|&b| b == 0) {
+        let Some(eq) = pair.iter().position(|&b| b == b'=') else {
+            continue;
+        };
+        let (name, value) = (
+            OsStr::from_bytes(&pair[..eq]),
+            OsStr::from_bytes(&pair[eq + 1..]),
+        );
+        // bash's own bookkeeping, not anything a hook exported.
+        if matches!(name.as_bytes(), b"PWD" | b"OLDPWD" | b"SHLVL" | b"_") {
+            continue;
+        }
+        if std::env::var_os(name).as_deref() != Some(value) {
+            changed.push((OsString::from(name), OsString::from(value)));
+        }
+    }
+    Ok(changed)
+}
+
+#[cfg(not(unix))]
+fn build_hook_env(plugins: &Path) -> Result<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
+    ensure!(
+        build_hooks(plugins)?.is_empty(),
+        "plugin build hooks (abner-bundle.sh) need a Unix shell"
+    );
+    Ok(Vec::new())
 }
 
 /// Writes the launcher's manifest and `main.rs`, only when their text changes,
@@ -385,6 +495,47 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+    #[test]
+    fn build_hooks_export_like_the_packager() {
+        let f = Fixture::new();
+        let plugins = f.0.join("plugins");
+        let provider = f.0.join("provider");
+        std::fs::create_dir_all(&provider).unwrap();
+        std::fs::create_dir(&plugins).unwrap();
+        // The packager's calling convention: phase, the plugin entry, contents.
+        std::fs::write(
+            provider.join("abner-bundle.sh"),
+            "case \"$1\" in build)\n  export HOOK_DIR=\"$(cd -P \"$2\" && pwd -P)\"\n  export HOOK_KEEP=\"${HOOK_KEEP:-default}\"\n  ;;\nesac\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&provider, plugins.join("linked")).unwrap();
+        std::fs::create_dir(plugins.join(".launcher")).unwrap();
+        std::fs::write(plugins.join(".launcher/abner-bundle.sh"), "exit 1\n").unwrap();
+
+        let env = build_hook_env(&plugins).unwrap();
+        let get = |k: &str| {
+            env.iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| PathBuf::from(v))
+        };
+        assert_eq!(get("HOOK_DIR"), Some(provider.canonicalize().unwrap()));
+        assert_eq!(get("HOOK_KEEP"), Some(PathBuf::from("default")));
+        assert!(get("PWD").is_none() && get("SHLVL").is_none());
+    }
+    #[test]
+    fn no_hooks_no_shell() {
+        let f = Fixture::new();
+        assert!(build_hook_env(&f.0.join("missing")).unwrap().is_empty());
+    }
+    #[test]
+    fn a_link_without_a_crate_is_skipped() {
+        let f = Fixture::new();
+        let plugins = f.0.join("plugins");
+        std::fs::create_dir_all(f.0.join("emptied")).unwrap();
+        std::fs::create_dir(&plugins).unwrap();
+        std::os::unix::fs::symlink(f.0.join("emptied"), plugins.join("gone")).unwrap();
+        assert!(discover(&plugins, false).unwrap().is_empty());
     }
     #[test]
     fn cli_launcher_has_no_gui_dependency() {

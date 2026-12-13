@@ -49,7 +49,7 @@ impl App {
             }
         }
         match crate::job::take(&mut self.pipelines.save) {
-            Some(Some(Ok(path))) => self.notify(format!("Saved pipeline {}", path.display())),
+            Some(Some(Ok(path))) => self.notify(format!("Saved {}", path.display())),
             Some(Some(Err(e))) => self.alert(format!("Could not save pipeline: {e}")),
             Some(None) => self.alert("Could not save pipeline: worker stopped".into()),
             None => {}
@@ -79,6 +79,35 @@ impl App {
         let mut name = v.info.path.file_stem().unwrap_or_default().to_os_string();
         name.push(format!(".{}", crate::pipeline::EXTENSION));
         self.cmds.push(Cmd::SavePipeline(v.info.path.with_file_name(name)));
+    }
+
+    /// File > Save Package…: ask where, beside the focused clip.
+    pub(super) fn save_package_menu(&mut self) {
+        let Some(v) = self.videos.get(self.active) else { return };
+        let mut name = v.info.path.file_stem().unwrap_or_default().to_os_string();
+        name.push(format!(".{}", crate::package::EXTENSION));
+        self.cmds.push(Cmd::SavePackage(v.info.path.with_file_name(name)));
+    }
+
+    /// Write the current pipeline, its original and its masks as one
+    /// `.abner-package`, on a worker (it hashes and copies the original).
+    pub(crate) fn save_package_to(&mut self, path: PathBuf) {
+        let Some(mut recipe) = self.current_recipe() else { return };
+        recipe.dest = path.clone();
+        let info = self.videos[self.active].info.clone();
+        let registry = self.processors.export_setup().0;
+        self.notify(format!("Packaging {}…", path.display()));
+        self.pipelines.save = Some(Job::spawn(&self.wake, move |_| {
+            let doc = {
+                let registry = registry.lock().map_err(|_| "processor registry poisoned".to_owned())?;
+                let mut doc = Document::for_recipe(&recipe, Some(&info), Some(&registry)).map_err(|e| format!("{e:#}"))?;
+                doc.output = None;
+                doc
+            };
+            let notes = crate::package::write(&path, &doc).map_err(|e| format!("{e:#}"))?;
+            for n in notes { log::warn!("{}: {n}", path.display()); }
+            Ok(path)
+        }));
     }
 
     /// The Export the Export page would run on the focused clip now.

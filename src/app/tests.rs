@@ -231,6 +231,57 @@
         assert!(app.editor.is_some() && !app.detect.panel);
     }
 
+    #[test]
+    fn mask_panel_switches_modes_and_keeps_its_controls_in_the_column() {
+        let clip = test_clip().expect("video test fixture");
+        let mut app = mk_app(&clip, 1);
+        app.activate(Action::Tool(WorkspacePage::Process));
+        app.tick(0., (1280., 800.), 1.);
+        app.begin_editor(false, Some(("test.processor".into(), "mask".into())));
+        app.tick(0., (1280., 800.), 1.);
+        let side = app.processors.side_rect(app.vp);
+        let column = |app: &App| app.mask_panel_controls();
+        for auto in [false, true] {
+            app.activate(Action::MaskMode(auto));
+            assert_eq!(app.detect.panel, auto);
+            let controls = column(&app);
+            for (i, a) in controls.iter().enumerate() {
+                assert!(a.r.x >= side.x && a.r.x + a.r.w <= side.x + side.w + 0.5 && a.r.y >= side.y, "{} stays in the column", a.label);
+                for b in &controls[i + 1..] {
+                    let apart = a.r.x + a.r.w <= b.r.x || b.r.x + b.r.w <= a.r.x || a.r.y + a.r.h <= b.r.y || b.r.y + b.r.h <= a.r.y;
+                    assert!(apart, "{} and {} overlap", a.label, b.label);
+                }
+            }
+            assert!(controls.iter().any(|c| matches!(c.action, Action::MaskMode(m) if m == auto) && c.selected));
+        }
+        // Automatic: the switch, the two ranges and Detect, all a click away.
+        let find = |app: &App, f: fn(&Action) -> bool| column(app).into_iter().find(|c| f(&c.action)).unwrap();
+        let constrain = find(&app, |a| matches!(a, Action::DetectWhere(true)));
+        app.mouse_down(constrain.r.x + 4., constrain.r.y + 4.); app.mouse_up();
+        assert!(app.detect.area.is_some());
+        let near = find(&app, |a| matches!(a, Action::DetectRange(0)));
+        app.mouse_down(near.r.x + near.r.w / 2., near.r.y + near.r.h / 2.); app.mouse_up();
+        assert_eq!(app.detect.range, Some(crate::watermark::Range::near(app.t, app.videos[0].info.duration)));
+        let detect = find(&app, |a| matches!(a, Action::DetectRun));
+        assert_eq!(detect.label, "Detect");
+        // The frames slider sits in the column and reaches All at its end.
+        let frames = app.detection_samples_track();
+        assert!(frames.x >= side.x && frames.y + frames.h <= detect.r.y);
+        app.mouse_down(frames.x + frames.w, frames.y + frames.h / 2.); app.mouse_up();
+        assert_eq!(app.detection_sample_count(), None);
+        // Manual: the brush slider and a preset.
+        let manual = find(&app, |a| matches!(a, Action::MaskMode(false)));
+        app.mouse_down(manual.r.x + 4., manual.r.y + 4.); app.mouse_up();
+        assert!(!app.detect.panel);
+        let track = app.brush_slider();
+        app.mouse_down(track.x, track.y + track.h / 2.); app.mouse_up();
+        assert_eq!(app.mask_page.brush_diameter, 4.);
+        let preset = find(&app, |a| matches!(a, Action::BrushPreset(64)));
+        app.mouse_down(preset.r.x + 4., preset.r.y + 4.); app.mouse_up();
+        assert_eq!(app.mask_page.brush_diameter, 64.);
+        assert!(app.tick(0., (1280., 800.), 1.).items.iter().any(|i| matches!(i, Item::Label(t) if t.string == "Brush Size")));
+    }
+
     struct TestProcessor;
     impl abner_processor_api::Factory for TestProcessor {
         fn descriptor(&self) -> abner_processor_api::Descriptor {
@@ -1290,7 +1341,7 @@
         let mut app = mk_app(&clip, 2);
         app.vp = (1440., 800.);
         let key = app.theme_toggle();
-        assert_eq!(key.x + key.w + TAB_GAP, app.inspector_toggle().x);
+        assert_eq!(key.x + key.w + 4., app.inspector_toggle().x);
         let (x, y) = (key.x + key.w / 2., key.y + key.h / 2.);
         assert!(!app.titlebar_background(x, y));
         assert_eq!(app.header_theme, HeaderTheme::Dark);
@@ -1304,6 +1355,38 @@
         }
     }
 
+    /// The header row lands where Figma 77:778 puts it (its figleaf export
+    /// at the frame's own 1280 width, numbers from the frame's metadata).
+    #[test]
+    fn header_matches_figma_77_778() {
+        let Some(clip) = test_clip() else { return };
+        let mut app = mk_app(&clip, 2);
+        app.vp = (1280., 800.);
+        let rect = |r: RectPx| (r.x, r.y, r.w, r.h);
+        assert_eq!(app.header_layout().height, HEADER_H);
+        assert_eq!(rect(app.sidebar_toggle()), (101., 5., 28., 28.));
+        assert_eq!(rect(app.theme_toggle()), (1200., 5., 28., 28.));
+        assert_eq!(rect(app.inspector_toggle()), (1232., 5., 28., 28.));
+        assert_eq!(rect(app.header_tabs()), (406.5, 4., 470., 30.));
+        let xs: Vec<_> = app.mode_selector().controls().iter().map(|c| (c.r.x, c.r.w)).collect();
+        assert_eq!(xs, [(406.5, 113.), (525.5, 113.), (644.5, 113.), (763.5, 113.)]);
+        // A fifth tab keeps the row centred where the four sit.
+        app.activate(Action::Tool(WorkspacePage::Crop));
+        let five = app.header_tabs();
+        assert_eq!((five.x + five.w / 2., five.w), (406.5 + 235., 5. * 113. + 4. * 6.));
+        app.activate(Action::Tool(WorkspacePage::Sources));
+        // Fullscreen drops the lights (77 + 4) and the blank slot (62 + 4);
+        // both flexible spaces share what they leave.
+        app.fullscreen = true;
+        assert_eq!(app.sidebar_toggle().x, 20.);
+        assert_eq!(app.header_tabs().x, 406.5 - 81. + 147. / 2.);
+        // Too narrow for both spaces: the tabs shrink and stay clear of the keys.
+        app.fullscreen = false;
+        app.vp = (720., 600.);
+        let tabs = app.header_tabs();
+        assert!(tabs.x >= app.sidebar_toggle().x + 28. && tabs.x + tabs.w <= app.theme_toggle().x, "{tabs:?}");
+    }
+
     #[test]
     fn native_titlebar_excludes_controls_content_and_fullscreen() {
         let Some(clip) = test_clip() else { return };
@@ -1311,10 +1394,11 @@
         app.vp = (1280.0, 800.0);
         // Four permanent tabs; temporary editor tabs share the same header area.
         let tabs = app.header_tabs();
-        assert_eq!((tabs.x, tabs.w, tabs.h), (378., 464., TAB_H));
+        // Figma 77:778 at 1280: spaces of 259.5 and 239.5 either side.
+        assert_eq!((tabs.x, tabs.w, tabs.h), (406.5, 470., 30.));
         assert!(app.titlebar_background(950.0, 20.0));
         assert!(!app.titlebar_background(50.0, 20.0));
-        assert!(!app.titlebar_background(100.0, 20.0));
+        assert!(!app.titlebar_background(110.0, 20.0), "the sidebar key");
         assert!(app.titlebar_background(350.0, 20.0), "no permanent editor tab");
         assert!(!app.titlebar_background(700.0, HEADER_H));
         for mode in [WorkspacePage::Timeline, WorkspacePage::Process, WorkspacePage::Crop, WorkspacePage::Mask, WorkspacePage::Sources] {
@@ -1324,8 +1408,9 @@
             assert_eq!(controls.len(), if matches!(mode, WorkspacePage::Crop | WorkspacePage::Mask){5}else{4});
             assert_eq!(controls.iter().filter(|c| c.selected).count(), 1);
             let during = app.header_tabs();
-            assert_eq!((during.x + during.w / 2., during.y, during.h), (app.vp.0 / 2. - 30., tabs.y, tabs.h));
-            assert_eq!(during.w, controls.len() as f32 * TAB_W + (controls.len() - 1) as f32 * TAB_GAP);
+            // The two flexible spaces split what the extra tab leaves.
+            assert_eq!((during.x + during.w / 2., during.y, during.h), (tabs.x + tabs.w / 2., tabs.y, tabs.h));
+            assert_eq!(during.w, controls.len() as f32 * 113. + (controls.len() - 1) as f32 * 6.);
             for control in &controls {
                 assert!(!app.titlebar_background(control.r.x + control.r.w/2.,control.r.y + control.r.h/2.));
                 assert_eq!(control.selected,matches!(control.action,Action::Tool(i) if i == mode));
@@ -1441,8 +1526,8 @@
         assert_eq!(app.workspace().rail, SOURCES_DEFAULT_W);
         assert!(app.controls().iter().any(|c| matches!(c.action, Action::ToggleSources) && c.selected));
         let r = app.sidebar_toggle();
-        assert_eq!((r.x, r.y, r.w, r.h), (74., 5.5, 28., 28.));
-        assert!(tabs.x >= r.x + r.w + TAB_GAP);
+        assert_eq!((r.x, r.y, r.w, r.h), (101., 5., 28., 28.));
+        assert!(tabs.x >= r.x + r.w + 4.);
         app.mouse_down(r.x + 16.0, r.y + 14.0);
         app.mouse_up();
         assert!(!app.rail.visible);
