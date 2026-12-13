@@ -65,6 +65,8 @@ fn notify_warnings((path, warnings): PublishedMovie, sender: &WarningSender) -> 
 }
 
 impl Export {
+    pub(crate) fn container_extension(&self) -> &'static str { self.container.extension() }
+
     pub(crate) fn render_segments(self, info: &crate::probe::VideoInfo, dest: &Path,
         registry: &std::sync::Mutex<abner_processor_api::Registry>, sender: &WarningSender) -> Result<PathBuf> {
         let recipe = Recipe::new(&info.path, dest, Operation::Export(self))?;

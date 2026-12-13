@@ -132,6 +132,20 @@ from one to the other, keeping its number.
   `fc::deadlined` bounds the caller and signals cooperative cancellation; a stuck kernel
   read is abandoned rather than joined. Reference helper deadlines remain test-only. Packet metadata is native throughout;
   additional container adapters live in `src/media_packets.rs`.
+- `src/pipeline.rs` / `src/app/pipelines.rs` — **pipeline documents** (2026-12-13,
+  docs/PIPELINES.md): every finished MKV/WebM export gets the global tag
+  `ABNER_PIPELINE` (`pipeline::stamp`, from the job's `encode_recovery::Recipe`,
+  after the file is published; a failure is a Render Log warning, never a failed
+  export): the `Operation`, the source's name/size/BLAKE3 `quick` (size + first and
+  last MiB) and full hash, processor schema fingerprints, the build, and the
+  source's own document as `parent`. `.abner-pipeline` is the same JSON on its own
+  (File > Save Pipeline…, no render). File > Restore Original Pipeline… is shown
+  only while the focused clip carries one (read once per path on a worker): it
+  flattens the lineage where it composes (`Document::flatten`, `map_keeps`),
+  finds the original by hash (else asks), opens it and `App::apply_pipeline`
+  restores chain + masks (`Panel::restore_chain`), timeline (`Cut::restore`) and
+  Export settings, then one alert lists what differs (`Document::mismatches`).
+  `abner pipeline show|save|find|check` is the CLI (find = the file-server search).
 - `src/recent.rs` — the launch window's recent entries: `~/.config/abner/recent`
   (written by lib.rs on every load, never by `App` — tests must not touch it) and the
   per-file Filmcraft thumbnail workers (probe + decoded frame, no cache). **An entry is a

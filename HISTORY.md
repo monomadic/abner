@@ -1,5 +1,24 @@
 # abner — history
 
+## 2026-12-13 — Outputs record their pipeline; restore it on the original
+
+Asked for: every file Abner writes should say how it was made and from what, so
+the original can be found and the pipeline re-run.
+
+- **Embedded.** MKV/WebM exports carry `ABNER_PIPELINE` (JSON), `ABNER_SOURCE` and
+  `ABNER_SOURCE_BLAKE3`. The document is the recovery recipe's `Operation` plus the
+  source's identity (name, size, BLAKE3 quick and full), processor schema
+  fingerprints, the build, and the source's own document as `parent`, so a lineage
+  reaches back to the camera original. Masks are run-length encoded so they fit.
+- **Standalone.** `.abner-pipeline` files (File > Save Pipeline…, no render; or
+  `abner pipeline save`) can travel without the media; `abner pipeline find`
+  locates the original under folders by hash.
+- **Restore.** File > Restore Original Pipeline… (shown only when the focused clip
+  carries one; opening a `.abner-pipeline` does the same) flattens the lineage
+  where the steps compose, finds or asks for the original, opens it, restores
+  chain, masks, timeline and Export settings, and lists every mismatch in one alert.
+- **Not yet.** MP4/MOV outputs carry nothing (no ilst writer for a custom key).
+
 ## 2026-12-13 — Export: play the encode, while it renders and after
 
 The Export page's transport moved through the live preview's in-memory tail

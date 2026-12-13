@@ -96,12 +96,20 @@ processor previews:
                                     --processor chain and default settings
   --process                         open the Process workspace
   --add-processor                   open the Add Processor dialog
+  --restore-pipeline                restore the first clip's recorded pipeline onto its original,
+                                    as File > Restore Original Pipeline… does
   --reuse-window                    receive subsequent Finder opens in this window
   --new-window                      open subsequent Finder selections in separate windows
 
 composition probes (no window):
   --list-processors                  list registered descriptors and settings
   --check-processor ID SETTINGS_JSON  process four synthetic frames
+
+pipelines (no window; MKV exports record theirs, see docs/PIPELINES.md):
+  pipeline show FILE [--flat]        print what a media file or .abner-pipeline holds
+  pipeline save MEDIA [OUT]          write it out as a standalone .abner-pipeline
+  pipeline find FILE DIR... [--verify]  find the original under DIRs by hash
+  pipeline check FILE                what would differ running it here
 
 capture flags:
   --crop [x,y,w,h]                  open the crop marquee (image pixels)
@@ -127,6 +135,7 @@ pub fn run(registry: abner_processor_api::Registry) -> anyhow::Result<()> {
         registry
     };
     if processor_cli::handle(&registry)? { return Ok(()); }
+    if pipeline::cli(&registry)? { return Ok(()); }
     env_logger::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let video_splash = args.is_empty();
@@ -160,9 +169,11 @@ pub fn run(registry: abner_processor_api::Registry) -> anyhow::Result<()> {
     let mut timeline_frames = false;
     let mut frame_detail = None;
     let mut paths: Vec<PathBuf> = Vec::new();
+    let mut restore_pipeline = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if a == "--reuse-window" { reuse_window = Some(true); }
+        else if a == "--restore-pipeline" { restore_pipeline = true; }
         else if a == "--new-window" { reuse_window = Some(false); }
         else if a == "--export" { export_workspace=true; }
         else if a == "--export-run" {
@@ -265,6 +276,8 @@ pub fn run(registry: abner_processor_api::Registry) -> anyhow::Result<()> {
     // single dropped file produces.
     let mut videos = Vec::new();
     let cache_bytes = config.frame_cache_bytes();
+    // `.abner-pipeline` files restore once the window's runner exists.
+    let (documents, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| pipeline::is_pipeline_file(p));
     for p in &unique_paths(paths) {
         videos.push(load_video(p, cache_bytes)?);
     }
@@ -332,6 +345,16 @@ pub fn run(registry: abner_processor_api::Registry) -> anyhow::Result<()> {
     if timeline_frames { runner.app.key(Key::Char('`')); }
     if let Some(changes) = frame_detail { runner.app.start_frame_detail(changes); }
     if let Some(rect) = crop { runner.app.start_crop(rect); }
+    if !documents.is_empty() { runner.files_dropped(documents, false); }
+    // The first clip's recorded pipeline, as File > Restore Original Pipeline… would.
+    if restore_pipeline {
+        let first = runner.app.videos.first().map(|v| v.info.path.clone());
+        match first.as_deref().map(pipeline::read_embedded) {
+            Some(Ok(Some(doc))) => runner.restore_pipeline(doc, first),
+            Some(Err(e)) => anyhow::bail!("--restore-pipeline: {e:#}"),
+            _ => anyhow::bail!("--restore-pipeline: the first clip carries no Abner pipeline"),
+        }
+    }
     let mut desktop = Desktop { windows: vec![runner], active: 1, next_owner: 2, config, registry, proxy };
     event_loop.run_app(&mut desktop)?;
     Ok(())
@@ -626,7 +649,52 @@ impl Runner {
         Ok(())
     }
 
+    /// Put a recorded pipeline back on its original: flatten the lineage
+    /// where it composes, find the original (by name and hash beside `from`
+    /// and where it was; else ask), open it, restore, and list what differs.
+    fn restore_pipeline(&mut self, doc: pipeline::Document, from: Option<PathBuf>) {
+        let (doc, reason) = doc.flatten_or_last();
+        let mut notes = Vec::new();
+        if let Some(reason) = reason {
+            notes.push(format!("Only the last step was restored, onto {}: {reason}", doc.source.name));
+        }
+        let near: Vec<&Path> = from.as_deref().and_then(Path::parent).into_iter().collect();
+        let path = match doc.source.locate(&near) {
+            Some(path) => path,
+            None => {
+                let Some(path) = open::locate_encode_source(&doc.source.path) else {
+                    self.app.notify(format!("Restore cancelled: {} not found", doc.source.name));
+                    return;
+                };
+                if !doc.source.matches(&path) {
+                    notes.push(format!("{} is not the original {} (size or hash differ); the pipeline was restored onto it anyway",
+                        path.file_name().unwrap_or_default().to_string_lossy(), doc.source.name));
+                }
+                path
+            }
+        };
+        if self.app.slot_of(&path).is_none() { self.files_dropped(vec![path.clone()], false); }
+        let Some(slot) = self.app.slot_of(&path) else {
+            self.app.alert(format!("Could not open {}", path.display()));
+            return;
+        };
+        notes.extend(self.app.apply_pipeline(slot, &doc));
+        self.sync_videos();
+        if !notes.is_empty() { open::show_warnings("The pipeline was restored with differences", &notes); }
+        self.animating = true;
+        if let Some(w) = &self.window { w.request_redraw(); }
+    }
+
     fn files_dropped(&mut self, paths: Vec<PathBuf>, replace: bool) {
+        // A pipeline file restores its pipeline instead of opening as a clip.
+        let (documents, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| pipeline::is_pipeline_file(p));
+        for p in documents {
+            match pipeline::Document::load(&p) {
+                Ok(doc) => self.restore_pipeline(doc, Some(p)),
+                Err(e) => self.app.alert(format!("{}: {e:#}", p.display())),
+            }
+        }
+        if paths.is_empty() { return; }
         self.app.set_drag_hover(false);
         let mut videos = Vec::new();
         let cache_bytes = self.app.cache_bytes();
@@ -668,6 +736,11 @@ impl Runner {
             match cmd {
                 Cmd::OpenFiles => open::choose_files(self.owner),
                 // The panels are AppKit's and modal, so they run here.
+                Cmd::RestorePipeline(doc, from) => self.restore_pipeline(*doc, from),
+                Cmd::SavePipeline(suggested) => {
+                    let name = suggested.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    if let Some(path) = open::export_destination(&name, suggested.parent()) { self.app.save_pipeline_to(path); }
+                }
                 Cmd::ConfirmSaveInPlace(path) => {
                     if open::confirm_save_in_place(&path) { self.app.save_in_place_confirmed(); }
                 }
@@ -1293,7 +1366,7 @@ impl Runner {
     }
 
     fn sync_menus(&self) {
-        open::sync_menus(self.app.workspace_mode() as usize, self.app.ready(), self.app.can_export(), self.app.can_save_in_place(), self.app.edit_history(), self.app.mask_menu());
+        open::sync_menus(self.app.workspace_mode() as usize, self.app.ready(), self.app.can_export(), self.app.can_save_in_place(), self.app.can_restore_pipeline(), self.app.edit_history(), self.app.mask_menu());
     }
 
     fn redraw(&mut self) {

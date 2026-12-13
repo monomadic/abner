@@ -32,6 +32,10 @@ pub(crate) const TAG: &str = "ABNER_PIPELINE";
 /// Readable beside it in any tag viewer (`ffprobe`, `mkvinfo`).
 pub(crate) const TAG_SOURCE: &str = "ABNER_SOURCE";
 pub(crate) const TAG_SOURCE_HASH: &str = "ABNER_SOURCE_BLAKE3";
+/// A tag this module writes: never carried from a source to an output.
+pub(crate) fn is_pipeline_tag(name: &str) -> bool {
+    matches!(name, TAG | TAG_SOURCE | TAG_SOURCE_HASH)
+}
 const QUICK_SPAN: u64 = 1 << 20;
 const EPS: f64 = 1e-6;
 
@@ -85,6 +89,13 @@ pub(crate) struct Document {
     /// The source's own document, when the source is an Abner output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<Box<Document>>,
+}
+
+impl std::fmt::Debug for Document {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Document").field("source", &self.source.name).field("output", &self.output)
+            .field("depth", &self.depth()).finish_non_exhaustive()
+    }
 }
 
 pub(crate) fn build_label() -> String {
@@ -524,6 +535,63 @@ pub(crate) fn stamp(recipe: &Recipe, dest: &Path, info: Option<&crate::probe::Vi
     recipe.dest = dest.to_owned();
     let result = Document::for_recipe(&recipe, info, registry).and_then(|doc| embed(dest, &doc));
     result.err().map(|e| format!("Pipeline not recorded in {}: {e:#}", dest.display()))
+}
+
+pub(crate) const CLI_USAGE: &str = "\
+abner pipeline show FILE [--flat]     print the pipeline a media file or .abner-pipeline holds
+abner pipeline save MEDIA [OUT]       write a media file's pipeline to OUT (default MEDIA.abner-pipeline)
+abner pipeline find FILE DIR... [--verify]
+                                      list files under DIRs that are FILE's original (size + quick
+                                      hash; --verify also compares the whole-file BLAKE3)
+abner pipeline check FILE             what would differ running it here (processors, build)
+";
+
+/// `abner pipeline …`: true when the arguments were this subcommand.
+pub(crate) fn cli(registry: &abner_processor_api::Registry) -> Result<bool> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) != Some("pipeline") { return Ok(false); }
+    let flag = |f: &str| args.iter().any(|a| a == f);
+    let plain: Vec<&String> = args[1..].iter().filter(|a| !a.starts_with("--")).collect();
+    let doc = |path: &String| -> Result<Document> {
+        read_any(Path::new(path))?.with_context(|| format!("{path} carries no Abner pipeline"))
+    };
+    match plain.first().map(|s| s.as_str()) {
+        Some("show") if plain.len() == 2 => {
+            let mut d = doc(plain[1])?;
+            if flag("--flat") { d = d.flatten().map_err(|e| anyhow::anyhow!("cannot flatten: {e}"))?; }
+            println!("{}", serde_json::to_string_pretty(&d)?);
+        }
+        Some("save") if (2..=3).contains(&plain.len()) => {
+            let d = doc(plain[1])?;
+            let out = plain.get(2).map(PathBuf::from).unwrap_or_else(|| {
+                let mut name = Path::new(plain[1]).as_os_str().to_os_string();
+                name.push(format!(".{EXTENSION}"));
+                PathBuf::from(name)
+            });
+            d.save(&out)?;
+            println!("{}", out.display());
+        }
+        Some("find") if plain.len() >= 3 => {
+            let d = doc(plain[1])?;
+            let roots: Vec<PathBuf> = plain[2..].iter().map(PathBuf::from).collect();
+            let mut any = false;
+            for p in d.origin().find(&roots) {
+                if flag("--verify") && !d.origin().verify(&p)? { continue; }
+                println!("{}", p.display());
+                any = true;
+            }
+            if !any { bail!("{} not found", d.origin().name); }
+        }
+        Some("check") if plain.len() == 2 => {
+            let (d, reason) = doc(plain[1])?.flatten_or_last();
+            if let Some(r) = reason { println!("Only the last step restores: {r}"); }
+            let m = d.mismatches(registry);
+            if m.is_empty() { println!("Nothing known to differ."); }
+            for line in m { println!("{line}"); }
+        }
+        _ => { eprint!("{CLI_USAGE}"); bail!("usage"); }
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

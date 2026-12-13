@@ -252,6 +252,42 @@
         }
     }
 
+    /// File > Restore Original Pipeline… on the app's side: the chain, its
+    /// masks, the kept range and the output settings come back, a processor
+    /// this build lacks is named, and Save Pipeline… reads the same state out.
+    #[test]
+    fn a_restored_pipeline_sets_chain_timeline_and_output() {
+        use crate::encode_recovery::{Export, Operation, Recipe};
+        let clip = test_clip().unwrap();
+        let mut app = mk_app(&clip, 1);
+        let mut registry = abner_processor_api::Registry::default();
+        registry.register(Box::new(TestProcessor)).unwrap();
+        app.set_processors(registry);
+        let mut inputs = crate::spatial::JobInputs::default();
+        inputs.bindings.entry("test.processor".into()).or_default().insert("input".into(), abner_processor_api::SpatialBinding {
+            dimensions: [4, 1], crop: None, mask: Some(std::sync::Arc::new(vec![0, 255, 255, 0])), revision: 1,
+        });
+        let export = Export {
+            keeps: vec![(1., 3.)], chapters: None, inputs,
+            chain: vec![("test.processor".into(), serde_json::json!({"k": 1})), ("gone.processor".into(), serde_json::json!({}))],
+            container: crate::export_page::Container::Mov, prores: true, lossless: false, bitrate_mbps: 12, crop: None,
+        };
+        let recipe = Recipe::new(&clip, &clip.with_extension("out.mov"), Operation::Export(export)).unwrap();
+        let doc = crate::pipeline::Document::for_recipe(&recipe, Some(&app.videos[0].info), None).unwrap();
+        let doc = crate::pipeline::Document::from_json(doc.to_json().as_bytes()).unwrap();
+        let notes = app.apply_pipeline(0, &doc);
+        assert!(notes.iter().any(|n| n.contains("gone.processor")), "{notes:?}");
+        assert_eq!(app.processors.export_setup().1, vec![("test.processor".to_owned(), serde_json::json!({"k": 1}))]);
+        assert_eq!(app.processors.binding("test.processor", "input").unwrap().mask.unwrap().as_slice(), [0, 255, 255, 0]);
+        assert_eq!(app.cut.as_ref().unwrap().keeps(), vec![(1., 3.)]);
+        assert_eq!(app.workspace_mode(), WorkspacePage::Process);
+        let again = app.current_recipe().unwrap();
+        let Operation::Export(e) = again.operation else { panic!() };
+        assert_eq!(e.keeps, vec![(1., 3.)]);
+        assert_eq!((e.container, e.prores, e.lossless, e.bitrate_mbps), (crate::export_page::Container::Mov, true, false, 12));
+        assert_eq!(e.chain.len(), 1);
+    }
+
     #[test]
     fn segments_pane_marks_only_the_applied_crop() {
         let clip = test_clip().unwrap();
