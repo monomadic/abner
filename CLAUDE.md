@@ -175,6 +175,17 @@ from one to the other, keeping its number.
   the timeline's cut ranges each tick, and timeline thumbnail jobs don't start while a
   seek is landing (switchblade's "attention owns the decoder").
   **Keys**: `1`–`9` pick a clip directly (`select`), `V`/Shift-V cycle the view.
+  **Shared keys mean the same on every page** (2026-12-13): Space plays / pauses (the
+  Process panel sets `toggle_play`; B bypasses its focused stage, and Space toggles a
+  checkmark only inside the Add Processor list), ←/→ step a frame, ↑/↓ jump
+  `seek_step`, `[`/`]` speed and `\` resets it, ⇧-arrows step a keyframe (Process:
+  a processed frame). `⌫` deletes a picked item (Timeline clips, a Process stage) and
+  never closes a clip. `src/shortcuts.rs` is the text of every page's keys, shown by
+  `?` (`draw_shortcut_sheet`) and the header tabs' tooltips (`draw_tab_tooltip`);
+  `shared_keys_mean_the_same_on_every_page` checks its `GLOBAL` rows against `App`.
+  Change a key and its row together. File-writing buttons say Save / Export (⌘R, ⌘E);
+  anything that only shows a result says Preview. The tabs are Sources · Timeline ·
+  Process · Export (`WorkspacePage::label`, and the View menu in open_shim.m).
   ⌥← / ⌥→ (`Key::KeyframeBack`/`KeyframeForward`, `keyframe_step`) move to the focused
   clip's previous / next keyframe on every page but Export: the timeline through its own
   `Cut`, the others through that `Cut`'s keys when it is this clip's or `key_index`
@@ -188,9 +199,9 @@ from one to the other, keeping its number.
   Bare `E` is no longer export there (⌘E, the footer button).
   ⌘⇧[ / ⌘⇧] (or ⌃⇧; `Key::PrevMode`/`NextMode`, matched in lib.rs on both the bracket
   and its shifted brace) walk the header tabs in `WorkspacePage::ORDER` without
-  wrapping (`cycle_workspace_mode`). On the Process page `[`/`]` walk the
-  sources, `+` duplicates, ←/→ step a frame (`Panel::key`); `P` / the canvas toolbar's
-  Preview button previews the current frame; the footer's Render (R) is disabled; Tab or the canvas's Source | Rendered switch
+  wrapping (`cycle_workspace_mode`). On the Process page `+` duplicates,
+  ←/→ step a frame (`Panel::key`); `P` / the canvas toolbar's Preview button previews the
+  current frame, ⇧P / its Segment button the kept segment (⌘R does nothing there); Tab or the canvas's Source | Rendered switch
   (`compare_switch`, shown once a frame is rendered here) flips the picture at the
   shared zoom, and `--processor-render` renders on open for captures;
   `--export-run OUT` presses Export on open, writing OUT (container from its extension,
@@ -200,6 +211,10 @@ from one to the other, keeping its number.
   so each re-delivers into its new texture slot; `started` is NOT reset (the seek lands
   just past `t`, so a delivery-gated clock would deadlock). `Cmd::VideosChanged` makes
   the runner re-sync textures + title. Last clip closed = launch window; ⌘W there quits.
+  The closed clip's description, crop, mask and (if it was its clip's) timeline edit go
+  on `App::closed` (`CLOSED_KEEP`, no decoder kept); ⌘Z off the timeline and mask editor
+  — the launch window included — reopens it in its slot with a fresh player
+  (`reopen_closed`). Another clip's timeline edit follows it down a slot.
   The **workspace** (`Workspace`, `controls`, `build_hud`) shares geometry between
   drawing and pointer hit testing: a numbered source rail, focused inspector,
   Sources/Timeline/Crop/Mask toolbar, contextual controls, canvas, persistent transport and
@@ -270,7 +285,7 @@ from one to the other, keeping its number.
 - `src/mask.rs` — per-video native-resolution binary masks, the crop marquee's geometry,
   and atomic PNG export. `App` owns lazy masks and converts pointer positions through
   `content_rect`; never invent a second zoom transform. `M` temporarily draws the focused
-  video alone, `+`/`-` (or `[`/`]`) size the image-pixel brush, `S` snapshots to a save
+  video alone, `+`/`-` size the image-pixel brush (`[`/`]` stay playback speed), `S` snapshots to a save
   worker. Blue = 255, red = 0. Renderer mode 8 samples one R8 mask texture;
   `(id, revision)` avoids idle uploads. Mask/crop controls occupy the context row and results appear in the
   footer. The mask layer is clipped to the canvas, so dimming never touches the shell. **`C` is the crop marquee** (2026-09-20): a `Crop` in IMAGE pixels
@@ -313,8 +328,9 @@ from one to the other, keeping its number.
   is a native Filmcraft packet copy; frame snap (`K`) re-encodes and the
   header says so. Keyframes/chapters (Filmcraft packet readers and native chapter tables), the waveform (streamed
   Filmcraft audio, 20 peaks/s) and subtitles each load on a worker and are drained by
-  `Cut::poll` in `tick`. `App` keeps the model across leaving the mode and drops it
-  when the clip list changes. The UI is the second `impl App` block in `app.rs`
+  `Cut::poll` in `tick`. `App` keeps the model across leaving the mode, and it
+  follows its clip (`cut_video`) when clips are added, duplicated or closed; closing its
+  own clip moves it to `App::closed` for ⌘Z. The UI is the second `impl App` block in `app.rs`
   (`cut_lanes` is the one geometry for drawing AND hit testing; `Workspace` grows
   `timeline`/`side`, and its `transport` is the 50px scrub toolbar). The panel is the
   board's variation A, "clips on tracks": one clip per kept piece with working grips
@@ -637,7 +653,7 @@ verified against ffmpeg's own scale to within an LSB or two; its parity test
 needs `full_chroma_inp`, since swscale otherwise halves RGB chroma on the way
 in. The before stays the untouched source; the caption says "input downsized".
 Refused with spatial inputs.
-**Renders pane** (2026-11-20): the Process rail lists retained renders for the
+**Previews pane** (2026-11-20; "Renders" until 2026-12-13): the Process rail lists retained renders for the
 focused source only (`visible_renders`), newest first, with atlas thumbnails.
 Counts, scroll bounds, clicks, deletion and keyboard cycling share that filter.
 `open_render` restores chain order, switches, settings, focus, playhead and output

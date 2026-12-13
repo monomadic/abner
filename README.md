@@ -108,12 +108,17 @@ frame's true pts is adopted back into the clock, so stepping can't accumulate dr
 
 ## Keys
 
+Press `?` on any page for its shortcuts. Space, the arrows, `[` `]` and `\`
+mean the same thing on every page; `⌫` deletes the picked item where there is
+one (Timeline clips, a Process stage) and never closes a clip.
+
 | Key | Action |
 |---|---|
 | `Tab` | flip to the next video (in overlay mode) |
 | `Space` | pause / play |
-| `<` `>` (or `,` `.`) | frame-step back / forward |
-| `←` `→` | seek ±1s |
+| `←` `→` (or `,` `.`, `<` `>`) | frame-step back / forward |
+| `⇧←` `⇧→` (or `⌥←` `⌥→`) | previous / next keyframe |
+| `↑` `↓` | jump forward / back `playback.seek_step` seconds (1 s) |
 | `1`…`9` | show clip 1, 2, … directly |
 | `V` / `Shift-V` | next / previous view, cycling through: |
 | | **overlay** — videos stacked, flip with Tab (the classic A/B) |
@@ -129,12 +134,16 @@ frame's true pts is adopted back into the clock, so stepping can't accumulate dr
 | `S` | save the focused mask in mask mode |
 | `Z` | reset zoom |
 | `[` `]` | slow down / speed up playback (0.25×–4×) |
-| `Backspace` | Sources: close selected clips (or focused clip if none selected); Timeline: delete selected clips (or the clip under the playhead) and jump to the next kept clip; otherwise reset playback speed |
+| `\` | normal playback speed |
+| `⌘W` (or `⌘⌫`) | close the focused clip |
+| `⌘Z` | reopen the clip `⌘W` closed last, with its mask, crop and timeline edit (on the Timeline and in the mask editor, `⌘Z` undoes their edits) |
+| `Backspace` | Timeline: delete selected clips (or the clip under the playhead) and jump to the next kept clip; Process: remove the focused stage |
 | `Option`-drag | Duplicate the dragged clip at the drop position in Sources; upper/lower card halves insert before/after, blank space below appends |
 | `F` | fullscreen (borderless, same Space, instant) |
 | `Enter` | the current video alone, fullscreen (again or `Esc` to return) |
-| `Q` | quit |
-| `Esc` | leave fullscreen, else quit |
+| `⌘Q` | quit (config `keys.quit`) |
+| `Esc` | leave fullscreen |
+| `?` | show the current page's shortcuts (any key or click closes them) |
 
 In compare modes (delta/split/checker/blend) the pair is the active video vs the next
 one; `Tab` rotates which pair you're looking at. Small colored number badges match
@@ -217,7 +226,10 @@ Drag a clip's edge to trim it. Scroll pans the timeline; pinch or the slider zoo
 
 ## The workspace
 
-Compare, Mask and Crop sit beside the window controls. The source rail uses colored
+The header tabs are **Sources · Timeline · Process · Export** (Crop and Mask appear
+while their editor is open); hover a tab for the key that opens it. A label that
+says **Preview** never writes a file; **Save Copy**, **Save Cut** (both ⌘R) and
+**Export** (⌘E) do. The source rail uses colored
 numbers matching the `1`–`9` shortcuts; each clip shows its filename, resolution,
 frame rate, codec and duration. The inspector below shows the focused clip's details.
 Scroll the rail when there are more clips than fit.
@@ -231,8 +243,9 @@ whole interface and goes fullscreen to give the image the screen.
 Both keys are rebindable in the config's `[keys]` table (`next_source`,
 `fullscreen_video`).
 
-Timeline’s **Render** saves the kept clips beside the source as
-`name.render.ext` and opens the result as the focused source. Successive renders
+Timeline’s **Save Cut** (⌘R) saves the kept clips beside the source as
+`name.render.ext` and opens the result as the focused source; on Sources the same
+button is **Save Copy**, which writes a cropped or plain copy. Successive saves
 get numbered filenames. An unchanged timeline produces an exact file copy.
 Cuts on keyframes copy compressed packets. Splits inside a GOP repair that GOP
 for supported 8-bit SDR H.264 footage. Use Export for crop edits.
@@ -393,15 +406,15 @@ to reorder them. Each processor retains its own settings when focus moves.
 
 The viewer shares the app’s pan and zoom. Its transport offers previous rendered
 frame, frame back, play/pause, frame forward and next rendered frame. Click or drag
-the timeline to seek. Space toggles the focused processor on or off, ← / → step, `[` / `]` change source, and
+the timeline to seek. Space plays and pauses, **B** bypasses the focused processor, ← / → step, `[` / `]` change speed, and
 `+` duplicates the focused source. The selector above the picture offers Single, Wipe, Blend, Checker,
 Difference and Side by side when a render covers the playhead. Tab swaps the source
-and rendered images at the current zoom. Clicking Single again also flips the image. The canvas toolbar’s **Preview** (P) processes the current frame through the focused processor. The inspector’s Preview uses the selected length of one frame, five frames, one second or five seconds. Resolution and frame rate appear beneath the picture. The footer’s **Render** (R) is reserved for future use.
-Ctrl-N and Ctrl-P move down and up the current pipeline on the Render page and through visible results in the picker. In the picker, Space toggles the focused checkmark. Enter adds and enables the focused processor and applies the draft. Click Apply to keep the checkmarks exactly as set, or press Esc to revert.
-**Render segment** starts at the kept segment’s beginning and stops at its end or
+and rendered images at the current zoom. Clicking Single again also flips the image. The canvas toolbar’s **Preview** (P) processes the current frame through the focused processor. The inspector’s Preview uses the selected length of one frame, five frames, one second or five seconds. Resolution and frame rate appear beneath the picture. **Segment** (⇧P) previews the whole kept segment.
+Ctrl-N and Ctrl-P move down and up the current pipeline on the Process page and through visible results in the picker. In the picker, Space toggles the focused checkmark. Enter adds and enables the focused processor and applies the draft. Click Apply to keep the checkmarks exactly as set, or press Esc to revert.
+**Segment** (⇧P) starts at the kept segment’s beginning and stops at its end or
 the preview cache budget. The progress panel reports decoding and processor work.
 
-**Renders** lists only previews belonging to the focused source, newest first.
+**Previews** lists only previews belonging to the focused source, newest first.
 Click a row to restore its frame, chain, settings and output rate; the backtick key
 cycles that source’s renders. Switching sources hides unrelated rows without
 throwing away their cached pixels. Returning to a source makes its retained renders

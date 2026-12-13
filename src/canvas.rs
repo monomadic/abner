@@ -10,7 +10,7 @@ pub(crate) struct ButtonBar {
     pub r: RectPx,
 }
 
-pub(crate) enum BarAction { Crop, Mask, Pipeline, Preview, Render, Export, StartExport, AddProcessor }
+pub(crate) enum BarAction { Crop, Mask, Pipeline, Preview, Render, Segment, Export, StartExport, AddProcessor }
 
 pub(crate) enum CapStyle { Canvas, Footer, Join, Delete }
 
@@ -404,6 +404,7 @@ impl ButtonBar {
 
         let (key, cap_width, has_icon) = match action {
             BarAction::Render => ("⌘R", 28., false),
+            BarAction::Segment => ("⇧P", 28., false),
             BarAction::Preview => ("P", 22., false),
             BarAction::Crop => ("C", 22., true),
             BarAction::Mask => ("M", 22., true),
