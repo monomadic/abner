@@ -653,7 +653,14 @@ impl App {
                 let b=self.processors.binding(id,key);
                 saved_crop=b.as_ref().and_then(|b|b.crop).map(|[x,y,w,h]|Crop{x:x as f32,y:y as f32,w:w as f32,h:h as f32});
                 let v=&self.videos[self.active];let mut m=Mask::new(v.info.width,v.info.height);
-                if let Some(pixels)=b.and_then(|b|b.mask) {m.pixels=pixels;}
+                match b.and_then(|b|b.mask) {
+                    Some(pixels)=>m.pixels=pixels,
+                    // No mask yet: a `<name>.mask.png` beside the video is the default.
+                    None=>if let Some(pixels)=sidecar_mask(&v.info.path,v.info.width,v.info.height) {
+                        m.pixels=std::sync::Arc::new(pixels);
+                        self.mask_page.status=format!("Using {}",name_of(&mask::output_path(&v.info.path)));
+                    },
+                }
                 self.masks[self.active]=Some(m);
             }
             _=>{}
@@ -667,13 +674,15 @@ impl App {
         self.mask_mode=true;self.playing=false;self.show_ui=true;self.ensure_mask();
         self.crop=if crop {Some(saved_crop.unwrap_or_else(||self.full_crop()))}else{None};
         self.mask_page.erase=false;self.mask_page.view=0;self.mask_page.leave_prompt=None;
+        // The Process page's mask editor opens on Automatic.
+        self.detect.panel=self.inplace_mask();self.detect.miss=None;
         self.mask_page.editor_baseline=if crop {None} else {self.masks[self.active].as_ref().map(|m|m.pixels.clone())};
         // A mask painted on the Process page keeps the view it was opened from.
         if return_mode != WorkspacePage::Process || crop {self.zoom=1.;self.center=(0.5,0.5);}
         self.seek_all(self.t,true);
     }
     fn finish_editor(&mut self, apply:bool) {
-        self.mask_page.leave_prompt=None;self.mask_page.editor_baseline=None;self.detect.result=None;
+        self.mask_page.leave_prompt=None;self.mask_page.editor_baseline=None;self.detect.result=None;self.detect.miss=None;
         self.detect.watermark_task = None;
         self.clear_mask_history();
         self.detect.range=None;self.detect.drag=None;
@@ -722,7 +731,11 @@ impl App {
     fn ensure_mask(&mut self) {
         if self.masks[self.active].is_none() {
             let player = &self.videos[self.active].player;
-            self.masks[self.active] = Some(Mask::new(player.w, player.h));
+            let mut mask = Mask::new(player.w, player.h);
+            if let Some(pixels) = sidecar_mask(&self.videos[self.active].info.path, player.w, player.h) {
+                mask.pixels = std::sync::Arc::new(pixels);
+            }
+            self.masks[self.active] = Some(mask);
         }
     }
 
@@ -815,7 +828,7 @@ impl App {
             };
             if review {
                 self.mask_page.status.clear();
-                self.detect.result = Some(Detection::Nothing(message));
+                self.detect.miss = Some(format!("{message} {}", self.detection_hint()));
             } else if proposal.barely_changes {
                 self.mask_page.status = message;
             } else {
@@ -2021,6 +2034,7 @@ impl App {
         }
         if let Some((id, key, crop)) = self.processors.editor_request.take() {
             let autodetect = std::mem::take(&mut self.processors.editor_autodetect) && !crop;
+            let paint = std::mem::take(&mut self.processors.editor_paint) && !crop;
             let same_component = self.editor.as_ref().is_some_and(|editor| {
                 matches!(&editor.owner, crate::spatial::Owner::Plugin { id: active_id, key: active_key }
                     if *active_id == id && *active_key == key && self.crop.is_some() == crop)
@@ -2032,7 +2046,8 @@ impl App {
                 self.finish_editor(false);
             } else {
                 self.begin_editor(crop, Some((id, key)));
-                if autodetect && self.editor.is_some() { self.detect.panel = true; }
+                // The tile and Autodetect open on Automatic; Paint mask on Manual.
+                if self.editor.is_some() && (autodetect || paint) { self.detect.panel = autodetect; }
             }
             return;
         }
@@ -2156,10 +2171,12 @@ impl App {
                 return
             }
             if self.autodetect_setup() {
-                // Inside Autodetect, Esc is back to the brush and Enter is
-                // the bar's primary: Detect, or Add to mask on a proposal.
+                // Inside Automatic, Esc stops a run or drops a proposal (else it
+                // leaves, as in Manual) and Enter is the bar's primary: Detect,
+                // or Add to mask on a proposal.
                 match k {
-                    Key::Escape=>{self.toggle_detection_panel();return}
+                    Key::Escape if self.detect.watermark_task.is_some()=>{self.activate(Action::DetectRun);return}
+                    Key::Escape if self.detect.result.is_some()=>{self.activate(Action::DetectDiscard);return}
                     Key::Enter=>{
                         if matches!(self.detect.result,Some(Detection::Proposal(_))) {self.activate(Action::DetectAccept)}
                         else if self.detect.watermark_task.is_none()&&self.detect.result.is_none() {self.activate(Action::DetectRun)}
@@ -3765,8 +3782,7 @@ impl App {
                 ("Paint", 60., Action::Erase(false), !self.mask_page.erase, ButtonBar::GAP),
                 ("Erase", 60., Action::Erase(true), self.mask_page.erase, ButtonBar::GROUP_GAP),
                 ("Undo", 52., Action::UndoMask, false, ButtonBar::GAP),
-                ("Redo", 52., Action::RedoMask, false, ButtonBar::GROUP_GAP),
-                ("Autodetect", 96., Action::Autodetect, self.detect.panel, 0.),
+                ("Redo", 52., Action::RedoMask, false, 0.),
             ] {
                 if x + w > cancel.x - ButtonBar::GROUP_GAP { break; }
                 out.push(Control::new(RectPx { x, w, ..c }, label, selected, action));
@@ -3841,22 +3857,14 @@ impl App {
                 return;
             }
             Action::DetectWhere(area)=>{
-                self.detect.watermark_task=None;self.mask_page.status.clear();
+                self.detect.watermark_task=None;self.mask_page.status.clear();self.detect.miss=None;
                 if !area {self.detect.area=None;self.detect.area_visible=false;self.crop_page.drag=None;}
                 else if !self.detect.area_visible {self.toggle_detection_area();}
                 return}
             Action::DetectRange(which)=>{
                 let (t,d)=(self.t,self.videos[self.active].info.duration);
-                self.detect.watermark_task=None;self.mask_page.status.clear();
+                self.detect.watermark_task=None;self.mask_page.status.clear();self.detect.miss=None;
                 self.detect.range=Some(if which==0 {crate::watermark::Range::near(t,d)} else {crate::watermark::Range{start:0.,end:d}});
-                return}
-            Action::DetectRetry(what)=>{
-                match what {
-                    0=>self.detect.samples=(self.detect.samples+1).min(7),
-                    1=>self.detect.range=Some(crate::watermark::Range{start:0.,end:self.videos[self.active].info.duration}),
-                    _=>{self.detect.area=None;self.detect.area_visible=false;}
-                }
-                self.detect_watermark();
                 return}
             Action::LeaveDiscard=>{self.answer_leave(Some(false));return}
             Action::LeaveKeep=>{self.answer_leave(None);return}
@@ -3914,7 +3922,7 @@ impl App {
             Action::Tool(WorkspacePage::Mask | WorkspacePage::Crop) |
             Action::LaunchEditor(_) | Action::ResetEdit | Action::ApplyEdit | Action::CancelEdit
             | Action::LeaveDiscard | Action::LeaveKeep | Action::LeaveApply
-            | Action::DetectRun | Action::DetectDiscard | Action::DetectAccept | Action::DetectOffset(_) | Action::DetectWhere(_) | Action::DetectRange(_) | Action::DetectRetry(_)
+            | Action::DetectRun | Action::DetectDiscard | Action::DetectAccept | Action::DetectOffset(_) | Action::DetectWhere(_) | Action::DetectRange(_)
             | Action::Erase(_) | Action::MaskView(_) | Action::MaskMode(_) | Action::MaskFile(_) | Action::BrushPreset(_) | Action::InvertMask | Action::ClearMask => unreachable!(),
             Action::Fullscreen => self.toggle_video_fullscreen(),
             Action::CopySource => self.copy_source(),
@@ -4702,7 +4710,7 @@ const DETECT_PREVIEW_PIXEL: u8 = 100;
 const DETECT_REVIEW_WIDE_W: f32 = 460.;
 
 #[derive(Clone, Copy)]
-enum Action { OpenPipeline, LaunchEditor(bool), ResetEdit, ApplyEdit, CancelEdit, DetectRun, DetectDiscard, DetectAccept, DetectOffset(i8), DetectWhere(bool), DetectRange(u8), DetectRetry(u8), MaskMode(bool), MaskFile(bool), LeaveDiscard, LeaveKeep, LeaveApply, Erase(bool), MaskView(u8), BrushPreset(u16), InvertMask, ClearMask, Fullscreen, CopySource, SaveChanges, ToggleSources, ToggleTheme, ToggleInspector, ToggleDetail, Tool(WorkspacePage), View(Mode), Autodetect, DetectionArea, UndoMask, RedoMask, Brush(bool), Save, Export, Param(bool), Cut(CutAction) }
+enum Action { OpenPipeline, LaunchEditor(bool), ResetEdit, ApplyEdit, CancelEdit, DetectRun, DetectDiscard, DetectAccept, DetectOffset(i8), DetectWhere(bool), DetectRange(u8), MaskMode(bool), MaskFile(bool), LeaveDiscard, LeaveKeep, LeaveApply, Erase(bool), MaskView(u8), BrushPreset(u16), InvertMask, ClearMask, Fullscreen, CopySource, SaveChanges, ToggleSources, ToggleTheme, ToggleInspector, ToggleDetail, Tool(WorkspacePage), View(Mode), Autodetect, DetectionArea, UndoMask, RedoMask, Brush(bool), Save, Export, Param(bool), Cut(CutAction) }
 #[derive(Clone, Copy, PartialEq)]
 enum CutAction { TogglePosters, FrameChanges(bool), TimeDisplay(bool),
     // Set in / out: no key or button reaches these while the feature is disabled.
@@ -4874,6 +4882,13 @@ impl SidebarFold {
 
 pub(crate) fn hex_color(rgb: u32) -> [f32; 4] {
     [((rgb >> 16) & 255) as f32 / 255.0, ((rgb >> 8) & 255) as f32 / 255.0, (rgb & 255) as f32 / 255.0, 1.0]
+}
+/// The mask saved beside a video (`<name>.mask.png`, what Export writes), when
+/// it exists and is the picture's size: the editor's starting mask.
+fn sidecar_mask(video: &std::path::Path, width: u32, height: u32) -> Option<Vec<u8>> {
+    let path = mask::output_path(video);
+    if !path.is_file() { return None; }
+    mask::load(&path, width, height).map_err(|e| log::warn!("ignoring {}: {e:#}", path.display())).ok()
 }
 fn intersect(a: RectPx, b: RectPx) -> RectPx {
     let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));

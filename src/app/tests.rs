@@ -33,7 +33,7 @@
     fn mask_detection_range_drag_does_not_seek_and_whole_clip_resets_it() {
         let clip=test_clip().expect("video test fixture");let mut app=mk_app(&clip,1);
         app.activate(Action::Tool(WorkspacePage::Process));app.begin_editor(false,None);
-        app.activate(Action::Autodetect);
+        app.activate(Action::MaskMode(true));
         let duration=app.videos[0].info.duration;let playhead=app.t;let track=app.detection_track();
         assert!(app.detection_press(track.x,track.y+6.));
         app.cursor_moved(track.x+track.w*0.25,track.y+6.);app.mouse_up();
@@ -53,6 +53,7 @@
         app.activate(Action::Tool(WorkspacePage::Process));
         let tabs_before = app.mode_selector().rect;
         app.begin_editor(false, Some(("test.processor".into(), "mask".into())));
+        app.activate(Action::MaskMode(false));
         let tabs_during = app.mode_selector().rect;
         assert_eq!((tabs_before.x,tabs_before.w),(tabs_during.x,tabs_during.w));
         assert!(app.processors.open && app.mask_mode);
@@ -80,6 +81,7 @@
         app.zoom = 2.;
         let before = app.content_rect(0);
         app.begin_editor(false, Some(("test.processor".into(), "mask".into())));
+        app.activate(Action::MaskMode(false));
         app.tick(0., (1280., 800.), 1.);
         assert!(app.inplace_mask());
         let during = app.content_rect(0);
@@ -93,7 +95,7 @@
             contains(bar, c.r.x, c.r.y) && c.r.x + c.r.w <= bar.x + bar.w
         };
         assert!(on_bar(|a| matches!(a, Action::Erase(true))) && on_bar(|a| matches!(a, Action::UndoMask))
-            && on_bar(|a| matches!(a, Action::Autodetect)) && on_bar(|a| matches!(a, Action::CancelEdit))
+            && on_bar(|a| matches!(a, Action::CancelEdit))
             && on_bar(|a| matches!(a, Action::ApplyEdit)));
         let count = |app: &App| app.masks[0].as_ref().unwrap().pixels.iter().filter(|&&p| p != 0).count();
         let (cx, cy) = (canvas.x + canvas.w / 2., canvas.y + canvas.h / 2.);
@@ -154,6 +156,7 @@
             app.activate(Action::Tool(WorkspacePage::Process));
             app.tick(0., (1280., 800.), 1.);
             app.begin_editor(false, Some(("test.processor".into(), "mask".into())));
+            app.activate(Action::MaskMode(false));
             app.tick(0., (1280., 800.), 1.);
             // An untouched mask leaves without a question.
             assert!(!app.guard_leave(Leave::Close));
@@ -175,7 +178,7 @@
         app.tick(0., (1280., 800.), 1.);
         let picture = app.content_rect(0);
         app.begin_editor(false, Some(("test.processor".into(), "mask".into())));
-        app.activate(Action::Autodetect);
+        app.activate(Action::MaskMode(true));
         app.tick(0., (1280., 800.), 1.);
         assert!(app.autodetect_setup());
         let during = app.content_rect(0);
@@ -207,11 +210,13 @@
         let duration = app.videos[0].info.duration;
         app.detect.range = Some(crate::watermark::Range { start: 0., end: duration * 0.5 });
         app.apply_watermark(crate::watermark::Proposal { pixels: vec![0; len], samples: 1, evidence: None, barely_changes: true }, None);
-        assert!(matches!(&app.detect.result, Some(Detection::Nothing(why)) if why.contains("barely changes")));
-        assert!(app.embedded_editor_controls().iter().any(|c| matches!(c.action, Action::DetectRetry(0))));
-        assert!(app.embedded_editor_controls().iter().any(|c| matches!(c.action, Action::DetectRetry(1)) && c.label == "Whole clip"));
-        app.activate(Action::DetectDiscard);
+        // Nothing found is a message, and the setup stays open for another try.
         assert!(app.detect.result.is_none());
+        assert!(app.detect.miss.as_ref().is_some_and(|why| why.contains("barely changes") && why.contains("more frames") && why.contains("entire clip")));
+        assert!(app.mask_panel_controls().iter().any(|c| matches!(c.action, Action::DetectRange(1))), "settings stay live");
+        assert!(app.mask_panel_controls().iter().any(|c| matches!(c.action, Action::DetectRun) && c.label == "Detect again"));
+        app.activate(Action::DetectRange(1));
+        assert!(app.detect.miss.is_none(), "a changed setting clears the message");
         // A hit is held as a proposal until it is added.
         let mut found = vec![0; len]; found[..500].fill(255);
         app.apply_watermark(crate::watermark::Proposal { pixels: found, samples: 64, evidence: None, barely_changes: false }, None);
@@ -225,10 +230,13 @@
         assert!(app.editor.is_some() && !app.detect.panel, "back at the brush, still editing");
         app.activate(Action::UndoMask);
         assert_eq!(count(&app), 0, "one undo removes the detection");
-        // Esc inside the setup is back to the brush, not out of the editor.
+        // Esc drops a proposal first; with nothing pending it leaves, as in Manual.
         app.activate(Action::Autodetect);
+        app.apply_watermark(crate::watermark::Proposal { pixels: { let mut p = vec![0; len]; p[..10].fill(255); p }, samples: 64, evidence: None, barely_changes: false }, None);
         app.key(Key::Escape);
-        assert!(app.editor.is_some() && !app.detect.panel);
+        assert!(app.editor.is_some() && app.detect.panel && app.detect.result.is_none());
+        app.key(Key::Escape);
+        assert!(app.editor.is_none());
     }
 
     #[test]
@@ -248,7 +256,8 @@
             for (i, a) in controls.iter().enumerate() {
                 assert!(a.r.x >= side.x && a.r.x + a.r.w <= side.x + side.w + 0.5 && a.r.y >= side.y, "{} stays in the column", a.label);
                 for b in &controls[i + 1..] {
-                    let apart = a.r.x + a.r.w <= b.r.x || b.r.x + b.r.w <= a.r.x || a.r.y + a.r.h <= b.r.y || b.r.y + b.r.h <= a.r.y;
+                    // The picker's halves share their 1px edge.
+                    let apart = a.r.x + a.r.w <= b.r.x + 1. || b.r.x + b.r.w <= a.r.x + 1. || a.r.y + a.r.h <= b.r.y || b.r.y + b.r.h <= a.r.y;
                     assert!(apart, "{} and {} overlap", a.label, b.label);
                 }
             }
@@ -280,6 +289,27 @@
         app.mouse_down(preset.r.x + 4., preset.r.y + 4.); app.mouse_up();
         assert_eq!(app.mask_page.brush_diameter, 64.);
         assert!(app.tick(0., (1280., 800.), 1.).items.iter().any(|i| matches!(i, Item::Label(t) if t.string == "Brush Size")));
+    }
+
+    #[test]
+    fn mask_editor_opens_on_automatic_with_the_sidecar_mask() {
+        let clip = test_clip().expect("video test fixture");
+        let dir = std::env::temp_dir().join(format!("abner_sidecar_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("clip.mp4");
+        std::fs::copy(&clip, &video).unwrap();
+        let mut app = mk_app(&video, 1);
+        let (w, h) = (app.videos[0].info.width, app.videos[0].info.height);
+        let mut pixels = vec![0u8; (w * h) as usize]; pixels[..64].fill(255);
+        mask::save(&mask::output_path(&video), w, h, &pixels).unwrap();
+        app.activate(Action::Tool(WorkspacePage::Process));
+        app.tick(0., (1280., 800.), 1.);
+        app.begin_editor(false, Some(("test.processor".into(), "mask".into())));
+        assert!(app.detect.panel, "the Process page's mask editor opens on Automatic");
+        assert_eq!(*app.masks[0].as_ref().unwrap().pixels, pixels, "the sidecar is the starting mask");
+        assert!(!app.mask_dirty(), "a loaded sidecar is not an unapplied edit");
+        assert!(!app.embedded_editor_controls().iter().any(|c| matches!(c.action, Action::Autodetect)), "no Autodetect on the bar");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     struct TestProcessor;
@@ -438,7 +468,7 @@
         app.set_processors(registry);
         app.processors.start("test.processor", serde_json::json!({})).unwrap();
         app.begin_editor(false, Some(("test.processor".into(), "input".into())));
-        app.activate(Action::Autodetect);
+        app.activate(Action::MaskMode(true));
 
         let mask = app.masks[0].as_ref().unwrap();
         let stride = mask.width as usize;
@@ -521,7 +551,7 @@
         app.set_processors(registry);
         app.processors.start("test.processor", serde_json::json!({})).unwrap();
         app.begin_editor(false, Some(("test.processor".into(), "input".into())));
-        app.activate(Action::Autodetect);
+        app.activate(Action::MaskMode(true));
 
         let mask = app.masks[0].as_mut().unwrap();
         let stride = mask.width as usize;
@@ -618,6 +648,7 @@
         app.key(Key::Escape);
         app.mouse_down(warnings[0].0,warnings[0].1);
         assert!(app.mask_mode,"clicking the chain warning opens its editor");
+        app.activate(Action::MaskMode(false));
         app.key(Key::Enter);
         let frame = app.tick(0., (1280.,800.), 1.);
         assert!(!frame.items.iter().any(|item|matches!(item,Item::FrameIcon{index:14,..})),"applying a mask clears both warnings");
@@ -638,9 +669,7 @@
         app.key(Key::Char('d'));
         assert!(app.editor.as_ref().is_some_and(|e|matches!(e.owner,crate::spatial::Owner::Plugin{..})) && app.detect.panel);
         app.key(Key::Escape);
-        assert!(app.editor.is_some() && !app.detect.panel, "Esc inside Autodetect is back to the brush");
-        app.key(Key::Escape);
-        assert!(app.editor.is_none());
+        assert!(app.editor.is_none(), "with nothing pending, Esc in Automatic leaves");
         app.key(Key::Char('m'));
         assert!(app.editor.as_ref().is_some_and(|e|matches!(e.owner,crate::spatial::Owner::Plugin{..})) && !app.detect.panel);
         app.key(Key::Escape);

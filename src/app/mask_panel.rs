@@ -1,6 +1,7 @@
 //! The in-place mask editor's right panel (Figma "Abner v2", Processor
 //! inspector 876:7536 Manual and 876:7770 Automatic): a title, an Automatic |
-//! Manual switch, then the brush or the autodetect setup. One layout serves
+//! Manual picker (the app's joined `segmented` control; Automatic is where the
+//! editor opens), then the brush or the autodetect setup. One layout serves
 //! drawing and hit testing; the panel's buttons are ordinary `Control`s.
 use super::*;
 use figleaf::{paint::Align as Place, Shape, StrokeAlign, Text};
@@ -22,7 +23,6 @@ const SHORTCUT_PITCH: f32 = 22.;
 const SURFACE: u32 = 0x0a0a0a;
 const SURFACE_HOVER: u32 = 0x1a1a1a;
 const BORDER: u32 = 0x303234;
-const SELECTED_FILL: u32 = 0x363535;
 const INK: u32 = 0xc8c8c8;
 const INK_STRONG: u32 = 0xf0f0f0;
 const TITLE: u32 = 0xf4f3ed;
@@ -77,6 +77,8 @@ pub(super) struct AutoLayout {
     pub(super) frames_track: RectPx,
     pub(super) stops: RectPx,
     pub(super) frames_note: RectPx,
+    /// Why the last run found nothing, above the call to action.
+    pub(super) miss: Option<RectPx>,
     pub(super) cta: RectPx,
 }
 
@@ -131,7 +133,8 @@ impl App {
         let s = self.processors.side_rect(self.vp);
         let (x, w) = (s.x + PAD_X, (s.w - 2. * PAD_X).max(1.));
         let y = s.y + PAD_TOP + 35. + GAP;
-        let half = row(x, y, w, 2, MODE_H);
+        // Two halves sharing one edge: a single picker, not two buttons.
+        let half = |i: usize| RectPx { x: x + i as f32 * (w / 2. - 0.5), y, w: w / 2. + 0.5, h: MODE_H };
         // A narrow column wraps the caption onto a second line.
         let caption = RectPx { x, y: y + MODE_H + 4., w, h: 26. };
         PanelTop { panel: s, x, w, modes: [half(0), half(1)], caption, body: caption.y + caption.h + GAP - 6. }
@@ -163,7 +166,7 @@ impl App {
         let top = self.panel_top();
         let (x, w, mut y) = (top.x, top.w, top.body);
         let constrain = RectPx { x, y, w, h: 45. };
-        let switch = RectPx { x, y, w: 32., h: 16. };
+        let switch = RectPx { x, y, w: 34., h: 18. };
         y += constrain.h + GAP;
         let range_head = RectPx { x, y, w, h: 29. };
         let radio = |i: usize| RectPx { x, y: y + 37. + i as f32 * 29., w, h: 26. };
@@ -175,8 +178,10 @@ impl App {
         let frames_track = RectPx { x: x + 6., y: y + 22., w: (w - 12.).max(1.), h: 14. };
         let stops = RectPx { x, y: y + 40., w, h: 10. };
         let frames_note = RectPx { x, y: y + 58., w, h: 26. };
-        let cta = RectPx { x, y: frames_note.y + frames_note.h + GAP, w, h: CTA_H };
-        AutoLayout { constrain, switch, range_head, radios, range_note, frames_row, frames_value, frames_track, stops, frames_note, cta }
+        let mut y = frames_note.y + frames_note.h + GAP;
+        let miss = self.detect.miss.as_ref().map(|_| { let r = RectPx { x, y, w, h: 39. }; y += r.h + 10.; r });
+        let cta = RectPx { x, y, w, h: CTA_H };
+        AutoLayout { constrain, switch, range_head, radios, range_note, frames_row, frames_value, frames_track, stops, frames_note, miss, cta }
     }
 
     /// The panel's controls, in the column; the bar's come first in
@@ -222,7 +227,7 @@ impl App {
                 vec![Control::new(half(0), "Discard", false, Action::DetectDiscard), Control::new(half(1), "Run again", false, Action::DetectRun)]
             }
             Some(Detection::Proposal(_)) => vec![Control::new(l.cta, "Run again", false, Action::DetectRun)],
-            Some(Detection::Nothing(_)) => vec![Control::new(l.cta, "Detect again", false, Action::DetectRun)],
+            None if self.detect.miss.is_some() => vec![Control::new(l.cta, "Detect again", false, Action::DetectRun)],
             None => vec![Control::new(l.cta, "Detect", false, Action::DetectRun)],
         }
     }
@@ -244,20 +249,12 @@ impl App {
             items.push(Item::Rect(RectItem::new(s, WORKSPACE_PANEL)));
             items.push(Item::Clip(Some(s)));
             let (x, w) = (top.x, top.w);
-            text(items, RectPx { x, y: s.y + PAD_TOP, w, h: 19. }, "Mask", MEDIUM, 16., 19., TITLE, Place::Start);
+            text(items, RectPx { x, y: s.y + PAD_TOP, w, h: 19. }, "Edit Mask", MEDIUM, 16., 19., TITLE, Place::Start);
             text(items, RectPx { x, y: s.y + PAD_TOP + 23., w, h: 12. }, &self.mask_owner_name(), REGULAR, 10., 12., CAPTION, Place::Start);
             let controls = self.mask_panel_controls();
-            // Automatic | Manual: one joined control, the chosen half filled.
-            for (i, c) in controls.iter().take(2).enumerate() {
-                let r = c.r;
-                let radii = if i == 0 { [5., 0., 0., 5.] } else { [0., 5., 5., 0.] };
-                let hovered = !c.selected && self.panel_hovered(r);
-                let fill = if c.selected { SELECTED_FILL } else if hovered { SURFACE_HOVER } else { SURFACE };
-                let mut shape = Shape::rect(fl(r)).radii(radii).fill(hex_color(fill));
-                if !c.selected { shape = shape.stroke(1., hex_color(BORDER), StrokeAlign::Inside); }
-                items.push(Item::Shape(shape));
-                text(items, r, &c.label, MEDIUM, 12., 16., if c.selected || hovered { INK_STRONG } else { INK }, Place::Center);
-            }
+            // Automatic | Manual: the app's joined picker, the chosen half filled.
+            let picker: Vec<_> = controls.iter().take(2).map(|c| (c.r, c.label.as_str(), c.selected, self.panel_hovered(c.r))).collect();
+            crate::canvas::segmented(items, &picker, true);
             caption(items, top.caption, if self.detect.panel { "Detects unchanging pixels within moving video." }
                 else { "Paint the pixels this processor should treat." }, CAPTION);
             if self.detect.panel { self.draw_auto(items, &controls[2..]); } else { self.draw_manual(items, &controls[2..]); }
@@ -296,14 +293,9 @@ impl App {
         let (title, note) = if idle { (TITLE, CAPTION) } else { (DISABLED, DISABLED) };
         // Constrain search area: a switch and its two lines.
         let on = self.detect.area.is_some();
-        let hovered = idle && self.panel_hovered(l.constrain);
-        let track = if !idle { 0x2a2a2a } else if on { SWITCH_ON } else if hovered { 0x4b4b4b } else { BORDER };
-        let mut switch = Shape::rect(fl(l.switch)).radius(8.).fill(hex_color(track));
-        if on && idle { switch = switch.stroke(1., hex_color(0xffffff), StrokeAlign::Inside); }
-        items.push(Item::Shape(switch));
-        let knob = RectPx { x: l.switch.x + if on { 18. } else { 2. }, y: l.switch.y + 2., w: 12., h: 12. };
-        items.push(Item::Shape(Shape::ellipse(fl(knob)).fill(hex_color(if idle { TITLE } else { DISABLED }))
-            .shadow(figleaf::Shadow::drop([0., 0., 0., 0.25], [0., 4.], 4.))));
+        // The app's standard pill switch, as on the processor cards.
+        crate::processor_gui::draw_rail_switch(items, l.switch, if on { 1. } else { 0. });
+        if !idle { items.push(Item::Shape(Shape::rect(fl(l.switch)).radius(9.).fill([0.02, 0.02, 0.024, 0.6]))); }
         let tx = l.switch.x + l.switch.w + 12.;
         let tw = (l.constrain.x + l.constrain.w - tx).max(1.);
         text(items, RectPx { x: tx, y: l.constrain.y, w: tw, h: 16. }, "Constrain Search Area", MEDIUM, 12., 16., title, Place::Start);
@@ -347,6 +339,10 @@ impl App {
             text(items, RectPx { x: rx, w: rw.max(1.), ..l.stops }, label, MONO, 8., 10., ink, align);
         }
         caption(items, l.frames_note, "More frames find fainter marks and take longer. All reads every frame.", note);
+        if let (Some(r), Some(miss)) = (l.miss, &self.detect.miss) {
+            items.push(Item::Shape(Shape::rect(fl(r)).radius(6.).fill(hex_color(0x241b0c)).stroke(1., hex_color(0x5a4219), StrokeAlign::Inside)));
+            caption(items, RectPx { x: r.x + 10., y: r.y + 6., w: (r.w - 20.).max(1.), h: 26. }, miss, 0xf0be6e);
+        }
         // The call to action, and Discard beside it when the bar is narrow.
         for c in controls.iter().filter(|c| matches!(c.action, Action::DetectRun | Action::DetectDiscard)) {
             let hovered = self.panel_hovered(c.r);
