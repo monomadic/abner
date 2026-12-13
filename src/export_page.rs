@@ -43,7 +43,7 @@ pub(crate) enum Container {
 }
 
 impl Container {
-    fn extension(self) -> &'static str {
+    pub(crate) fn extension(self) -> &'static str {
         match self {
             Self::Mp4 => "mp4",
             Self::Mov => "mov",
@@ -200,6 +200,8 @@ struct Job {
     cancel: Cancellation,
     active: Arc<Mutex<Vec<Cancellation>>>,
     copy_cancel: Arc<std::sync::atomic::AtomicBool>,
+    /// The part of the export already written as a playable file (`media_io::LiveExport`).
+    live: crate::media_io::LiveSlot,
 }
 pub(crate) struct Page {
     pub(crate) inputs:crate::spatial::JobInputs,
@@ -249,6 +251,14 @@ pub(crate) struct Page {
     review_pending: bool,
     review_fps: f64,
     review_codec: String,
+    /// An export finished on this page: open the file in the review player at the next
+    /// `poll` while this page is the one shown. Until then the pane holds only the live
+    /// preview frames, a short in-memory tail that cannot be scrubbed or replayed.
+    review_ready: bool,
+    /// The review player reads an export still rendering, up to this extent; `None` when it
+    /// reads a finished file. A transport action past it reopens the player on what has been
+    /// written since.
+    review_live: Option<crate::media_io::LiveExport>,
     /// The Render Log pane for this job: what rendering and encoding
     /// reported. Hidden until an export starts; closing it keeps the lines.
     log: RenderLog,
@@ -303,6 +313,8 @@ impl Default for Page {
             review_pending: false,
             review_fps: 30.,
             review_codec: String::new(),
+            review_ready: false,
+            review_live: None,
             log: RenderLog::default(),
             logged: Default::default(),
             failed: false,
@@ -499,6 +511,8 @@ impl Page {
         std::mem::swap(&mut self.review_pending, &mut other.review_pending);
         std::mem::swap(&mut self.review_codec, &mut other.review_codec);
         std::mem::swap(&mut self.review_fps, &mut other.review_fps);
+        std::mem::swap(&mut self.review_ready, &mut other.review_ready);
+        std::mem::swap(&mut self.review_live, &mut other.review_live);
         std::mem::swap(&mut self.job, &mut other.job);
         std::mem::swap(&mut self.frames, &mut other.frames);
         std::mem::swap(&mut self.selected, &mut other.selected);
@@ -585,6 +599,7 @@ impl Page {
         self.status = if warnings.is_empty() { format!("Exported {}", path.display()) }
             else { format!("Exported with warnings: {}", path.display()) };
         self.path = Some(path);
+        self.review_ready = true;
         self.take_as_source = self.path.clone();
         self.log_status(LogKind::Info);
     }
@@ -731,6 +746,25 @@ impl Page {
     /// A destination chosen up front (`--export-run OUT`): the container
     /// follows its extension and the Export press skips the save panel. The
     /// file must not exist yet — an export never overwrites.
+    /// The Export this page would queue for these inputs, without queueing it
+    /// (File > Save Pipeline…).
+    pub(crate) fn export_for(&self, keeps: Vec<(f64, f64)>, chapters: Option<Vec<crate::cut::Chapter>>,
+        inputs: crate::spatial::JobInputs, chain: Vec<(String, serde_json::Value)>) -> Export {
+        Export { keeps, chapters, inputs, chain, container: self.container, prores: self.prores, lossless: self.lossless,
+            bitrate_mbps: self.bitrate_mbps, crop: self.crop }
+    }
+
+    /// A restored pipeline's output settings (`App::apply_pipeline`).
+    pub(crate) fn restore_output(&mut self, e: &crate::encode_recovery::Export) {
+        self.container = e.container;
+        self.prores = e.prores;
+        self.lossless = e.lossless;
+        self.bitrate_mbps = e.bitrate_mbps;
+        self.bitrate_edit = None;
+        self.crop = e.crop;
+        self.dirty = true;
+    }
+
     pub fn set_destination(&mut self, path: PathBuf) -> Result<(), String> {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
         let container = match ext.as_str() {
@@ -860,6 +894,8 @@ impl Page {
             .any(|page| page.busy() && page.record.as_ref() == Some(&recipe.dest)), "Output is already queued");
         let record = Record::save(&recipe, previous)?;
         let recovered = previous.is_some();
+        // What the finished output records about how it was made (`pipeline`).
+        let snapshot = recipe.clone();
         let Recipe { dest, operation, .. } = recipe;
         self.archive();
         self.record = Some(dest.clone());
@@ -886,6 +922,9 @@ impl Page {
         self.count = 0;
         self.rendered_time = 0.;
         self.path = None;
+        self.review = None;
+        self.review_live = None;
+        self.review_ready = false;
         self.following = true;
         self.original = false;
         self.duration = match &operation {
@@ -902,6 +941,8 @@ impl Page {
         self.log_status(LogKind::Info);
         let cancel = Cancellation::default();
         let latest = Arc::new(Mutex::new(None));
+        let live: crate::media_io::LiveSlot = Arc::default();
+        let worker_live = live.clone();
         let (tx, done) = mpsc::sync_channel(1);
         let shared = latest.clone();
         let stage = Arc::new(Mutex::new(None));
@@ -987,7 +1028,8 @@ impl Page {
                     // A picture only once the page has taken the last one.
                     Some(&|| shared.lock().unwrap().as_ref().is_none_or(|f: &Rendered| !f.has_picture())),
                     Some(&|| worker_pause.wait()),
-                    |frame| {
+                    Some(&worker_live),
+                    |frame: Rendered| {
                         stop.check()?;
                         let mut slot = shared.lock().unwrap();
                         // A frame without a picture never displaces one the
@@ -1002,6 +1044,13 @@ impl Page {
                 Ok((dest, warnings))
             }))
             .unwrap_or_else(|_| Err("Export worker panicked".into()));
+            let result = result.map(|(dest, mut warnings)| {
+                let registry = registry.lock().ok();
+                if let Some(w) = crate::pipeline::stamp(&snapshot, &dest, Some(&info), registry.as_deref()) {
+                    warnings.push(w);
+                }
+                (dest, warnings)
+            });
             if (result.is_ok() || (!recovered && stop.check().is_ok())) && let Some(record) = record {
                 record.remove();
             }
@@ -1017,6 +1066,7 @@ impl Page {
             cancel,
             active,
             copy_cancel,
+            live,
         });
         Ok(())
     }
@@ -1034,9 +1084,17 @@ impl Page {
         }
         for page in &mut self.history { page.poll_current(&mut Vec::new(), slot); }
         self.poll_current(uploads, slot);
+        if self.review_ready {
+            // Reviewing the export as it rendered: carry on from the same frame in the file.
+            let at = self.review_live.as_ref().and_then(|_| self.current()).map(Self::frame_time);
+            self.open_output();
+            if let Some(t) = at { self.review_seek(t); }
+        }
         if self.review.is_some() || self.preview_source != self.source { self.seek = None; self.original = false; }
     }
     fn open_output(&mut self) {
+        self.review_ready = false;
+        self.review_live = None;
         let Some(path) = &self.path else { return; };
         match crate::probe::probe(path) {
             Ok(info) => {
@@ -1052,12 +1110,67 @@ impl Page {
             Err(e) => self.status = format!("Cannot open export: {e}"),
         }
     }
+    /// The extent written so far, when an export is running and has written a whole cluster.
+    fn live_extent(&self) -> Option<crate::media_io::LiveExport> {
+        let live = self.job.as_ref()?.live.lock().unwrap().clone()?;
+        (live.end_s > 0.).then_some(live)
+    }
+
+    fn live_grew(&self) -> bool {
+        self.live_extent().is_some_and(|l| self.review_live.as_ref().is_none_or(|r| l.bytes > r.bytes))
+    }
+
+    /// Review the export still rendering: a player over the part written so far, replacing
+    /// the live preview's short in-memory tail. False while nothing is written yet.
+    fn open_live(&mut self) -> bool {
+        let Some(live) = self.live_extent() else { return false; };
+        if self.review_live.as_ref().is_some_and(|r| r.bytes == live.bytes) { return true; }
+        let info = crate::probe::probe(&live.path).ok();
+        let dims = info.as_ref().map(|i| [i.width, i.height])
+            .or_else(|| self.frames.back().map(|f| f.dims)).filter(|d| d[0] > 0 && d[1] > 0);
+        let Some([w, h]) = dims else { return false; };
+        let Some(player) = crate::player::Player::spawn_prefix(&live.path, w, h, 128 * 1024 * 1024, live.bytes)
+            else { return false; };
+        if let Some(info) = info {
+            if info.fps > 0. { self.review_fps = info.fps; }
+            self.review_codec = info.codec;
+        }
+        self.review = Some(player);
+        self.review_pending = true;
+        self.review_live = Some(live);
+        self.following = false;
+        true
+    }
+
+    /// Back from reviewing a running export to its live preview.
+    fn close_live(&mut self) {
+        if self.review_live.take().is_some() {
+            self.review = None;
+            self.review_pending = false;
+            self.playback = None;
+            self.frames.clear();
+            self.held = None;
+            self.selected = 0;
+        }
+    }
+
+    /// Before a transport action while an export runs: review what is written, reaching
+    /// past the open extent when more has been written since.
+    fn prepare_live(&mut self) {
+        if self.job.is_some() && self.path.is_none() && (self.review.is_none() || self.live_grew()) {
+            let shown = self.current().map_or(0., Self::frame_time);
+            // The new player starts where the picture is; the action then moves it.
+            if self.open_live() { self.review_seek(shown); }
+        }
+    }
+
     fn review_seek(&mut self, time: f64) {
         if let Some(player) = &self.review {
+            let end = self.review_live.as_ref().map_or(self.duration, |l| l.end_s);
             let target = if self.path.as_deref().is_some_and(crate::animated_webp::is_webp) {
                 time.clamp(0., self.duration)
             } else {
-                time.clamp(0., (self.duration - 1./self.review_fps).max(0.))
+                time.clamp(0., (end - 1./self.review_fps).max(0.))
             };
             player.seek(target, true);
             self.review_pending = true;
@@ -1075,8 +1188,9 @@ impl Page {
             {
                 self.count = frame.count;
                 self.rendered_time = frame.output_time;
-                // A counted frame without a picture only moves the counters.
-                if frame.has_picture() {
+                // A counted frame without a picture only moves the counters, and so does
+                // every frame while the transport is reviewing what has been written.
+                if frame.has_picture() && self.review_live.is_none() {
                     self.frames.push_back(frame);
                     let mut bytes: usize = self.frames.iter().map(|f| f.pixels.len()).sum();
                     while bytes > 128 * 1024 * 1024 && self.frames.len() > 1 {
@@ -1144,7 +1258,8 @@ impl Page {
                 else { time.and_then(|t|player.take_upto(t)) };
             if let Some((pts, pixels)) = frame {
                 self.review_pending = false;
-                self.frames.clear(); self.held = None; self.selected = 0; self.following = true;
+                self.frames.clear(); self.held = None; self.selected = 0;
+                self.following = self.review_live.is_none();
                 let duration = player.animation_duration_us((pts * 1e6).round() as i64)
                     .map_or(1. / self.review_fps, |us| us as f64 * 1e-6);
                 self.frames.push_back(Rendered { pixels, dims:[player.w,player.h], source_pts:pts,
@@ -1153,6 +1268,14 @@ impl Page {
                 self.dirty = true;
             }
             if time.is_some_and(|t| t >= self.duration) { self.playback = None; }
+            // Playing into the edge of what was written: read on from the newer extent, or
+            // wait at the edge when nothing more has been written.
+            if let (Some(t), Some(edge)) = (time, self.review_live.as_ref().map(|l| l.end_s))
+                && !self.review_pending && t >= edge - 0.5 / self.review_fps
+            {
+                if self.live_grew() { self.open_live(); self.review_seek(t); self.playback = Some((Instant::now(), t)); }
+                else { self.playback = None; }
+            }
         }
         if self.review.is_none() && let Some((started, position)) = self.playback {
             let time = position + started.elapsed().as_secs_f64();
@@ -1320,9 +1443,9 @@ impl Page {
                 self.original = !self.original;
                 true
             }
-            Key::Space => { self.toggle_playback(); true }
+            Key::Space => { self.apply(Action::Play); true }
             Key::PreviousKeyframe | Key::NextKeyframe => { self.apply(Action::Keyframe(k == Key::NextKeyframe)); true }
-            Key::Left | Key::Right => { self.step_preview(k == Key::Right); true }
+            Key::Left | Key::Right => { self.apply(Action::Step(k == Key::Right)); true }
             _ => false,
         }
     }
@@ -1440,6 +1563,12 @@ impl Page {
     }
     pub fn apply(&mut self, a: Action) -> Option<PathBuf> {
         if !matches!(a, Action::EditFilename) && !self.finish_filename() { return None; }
+        if matches!(a, Action::Play | Action::Step(_) | Action::Keyframe(_) | Action::Seek(_)) {
+            self.prepare_live();
+            // While an export runs the transport plays what it has written, never the live
+            // preview's short in-memory tail; before the first cluster there is nothing yet.
+            if self.job.is_some() && self.review.is_none() { return None; }
+        }
         match a {
             Action::Selector(target) => {
                 let labels = target.choices().iter().map(|&(name, _)| name.to_owned()).collect();
@@ -1511,6 +1640,10 @@ impl Page {
             }
             Action::Play => self.toggle_playback(),
             Action::Step(forward) => self.step_preview(forward),
+            Action::Follow if self.review_live.is_some() => {
+                self.close_live();
+                self.following = true;
+            }
             Action::Follow => {
                 self.playback = None;
                 self.following = !self.following;
@@ -1728,6 +1861,11 @@ impl Page {
         export_label(items, RectPx { y: readout.y + 14., ..readout }, &format!("frame {frame} · 1.00×"), 10., dim, false, Align::Left);
         let fraction = (time / duration.max(0.001)).clamp(0., 1.) as f32;
         surface(items, l.seek, 0x646464, 2.);
+        // While an export runs, the part already written (what the transport can play).
+        if self.path.is_none() && let Some(live) = self.live_extent() {
+            let written = (live.end_s / duration.max(0.001)).clamp(0., 1.) as f32;
+            surface(items, RectPx { w: l.seek.w * written, ..l.seek }, 0x9a9a9a, 2.);
+        }
         surface(items, RectPx { w: l.seek.w * fraction, ..l.seek }, 0x1580de, 2.);
         surface(items, RectPx { x: l.seek.x + l.seek.w * fraction - 6., y: l.seek.y - 4., w: 12., h: 12. }, 0x1580de, 6.);
         crate::app::footer_bar(items, vp);
@@ -1996,7 +2134,7 @@ mod tests {
         p.record = Some(PathBuf::from("output.mp4"));
         let cancel = Cancellation::default();
         let (tx, done) = mpsc::channel();
-        p.job = Some(Job { pause: Arc::default(), launch: None, latest: Arc::default(), stage: Arc::default(), frame: Arc::default(), done,
+        p.job = Some(Job { live: Arc::default(), pause: Arc::default(), launch: None, latest: Arc::default(), stage: Arc::default(), frame: Arc::default(), done,
             cancel: cancel.clone(), active: Arc::default(), copy_cancel: Arc::default() });
         p.archive(); p.source = Some(PathBuf::from("new.mp4"));
         assert!(cancel.check().is_ok()); assert!(p.has_jobs());
@@ -2036,7 +2174,7 @@ mod tests {
         let mut p = Page::default();
         let (_tx, done) = mpsc::channel();
         let frame: Arc<Mutex<FrameState>> = Arc::default();
-        p.job = Some(Job { pause: Arc::default(), launch: None, latest: Arc::default(), stage: Arc::default(), frame: frame.clone(), done,
+        p.job = Some(Job { live: Arc::default(), pause: Arc::default(), launch: None, latest: Arc::default(), stage: Arc::default(), frame: frame.clone(), done,
             cancel: Cancellation::default(), active: Arc::default(), copy_cancel: Arc::default() });
         p.duration = 4.;
         p.review_fps = 1.;
@@ -2060,13 +2198,13 @@ mod tests {
     fn export_queue_runs_one_worker_at_a_time_and_can_cancel_waiting_job() {
         let mut p = Page::default();
         let (tx, done) = mpsc::channel();
-        p.job = Some(Job { pause: Arc::default(), launch: None, latest: Arc::default(), stage: Arc::default(), frame: Arc::default(), done,
+        p.job = Some(Job { live: Arc::default(), pause: Arc::default(), launch: None, latest: Arc::default(), stage: Arc::default(), frame: Arc::default(), done,
             cancel: Cancellation::default(), active: Arc::default(), copy_cancel: Arc::default() });
         p.archive();
         let (tx2, done) = mpsc::channel();
         let launched = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = launched.clone();
-        p.job = Some(Job { pause: Arc::default(), launch: Some(Box::new(move || { flag.store(true, std::sync::atomic::Ordering::SeqCst); let _ = tx2.send(Ok((PathBuf::from("second.mp4"), Vec::new()))); })),
+        p.job = Some(Job { live: Arc::default(), pause: Arc::default(), launch: Some(Box::new(move || { flag.store(true, std::sync::atomic::Ordering::SeqCst); let _ = tx2.send(Ok((PathBuf::from("second.mp4"), Vec::new()))); })),
             latest: Arc::default(), stage: Arc::default(), frame: Arc::default(), done, cancel: Cancellation::default(), active: Arc::default(), copy_cancel: Arc::default() });
         p.poll(&mut vec![], 3);
         assert!(!launched.load(std::sync::atomic::Ordering::SeqCst));
@@ -2088,7 +2226,7 @@ mod tests {
         let (_tx, done) = mpsc::channel();
         let cancel = Cancellation::default();
         p.record = Some(PathBuf::from("running.mp4"));
-        p.job = Some(Job { pause: Arc::default(), launch: None, latest: Arc::default(), stage: Arc::default(), frame: Arc::default(), done,
+        p.job = Some(Job { live: Arc::default(), pause: Arc::default(), launch: None, latest: Arc::default(), stage: Arc::default(), frame: Arc::default(), done,
             cancel: cancel.clone(), active: Arc::default(), copy_cancel: Arc::default() });
         p.archive();
         p.record = Some(PathBuf::from("shown.mp4")); p.path = p.record.clone();
@@ -2170,7 +2308,7 @@ mod tests {
         p.record = Some(PathBuf::from("export.mp4"));
         let latest = Arc::new(Mutex::new(Some(frame(1))));
         let (_tx, done) = mpsc::channel();
-        p.job = Some(Job { pause: Arc::default(),
+        p.job = Some(Job { live: Arc::default(), pause: Arc::default(),
             launch: None,
             latest: latest.clone(),
             stage: Arc::default(),
@@ -2194,10 +2332,13 @@ mod tests {
         let mut uploads = vec![];
         p.poll(&mut uploads, 3);
         assert_eq!(p.seek.take(), Some(1.));
+        // Nothing written yet: the seek bar has no file to move through.
         p.apply(Action::Seek(0.));
+        assert!(p.following);
+        p.apply(Action::Follow);
         *latest.lock().unwrap() = Some(frame(2));
         p.poll(&mut uploads, 3);
-        assert_eq!(p.frames[p.selected].source_pts, 1.);
+        assert_eq!(p.current().unwrap().source_pts, 1.);
         assert_eq!(p.count, 2);
         assert!(!p.following);
         p.apply(Action::Follow);
@@ -2206,14 +2347,8 @@ mod tests {
         p.apply(Action::Follow);
         assert!(!p.following);
         assert_eq!(p.current().unwrap().count, 2);
-        p.apply(Action::Seek(0.05));
-        assert_eq!(p.current().unwrap().count, 1, "seek uses output time");
         p.apply(Action::Play);
-        assert!(p.playing());
-        p.playback = Some((Instant::now(), 2.));
-        p.poll(&mut uploads, 3);
-        assert_eq!(p.current().unwrap().count, 2);
-        assert!(!p.playing(), "playback stops at the cached frontier");
+        assert!(!p.playing(), "the in-memory tail is not something to play");
         p.key(Key::Tab);
         assert!(p.original);
     }
@@ -2422,7 +2557,7 @@ mod tests {
         p.record = Some(PathBuf::from("/exports/out.mp4"));
         let cancel = Cancellation::default();
         let (_tx, done) = mpsc::channel();
-        p.job = Some(Job { pause: Arc::default(), launch: None, latest: Arc::default(), stage: Arc::default(), frame: Arc::default(), done,
+        p.job = Some(Job { live: Arc::default(), pause: Arc::default(), launch: None, latest: Arc::default(), stage: Arc::default(), frame: Arc::default(), done,
             cancel: cancel.clone(), active: Arc::default(), copy_cancel: Arc::default() });
         for vp in [(720.,480.),(1280.,800.)] {
             let viewport = PageViewport::new(vp, true);
@@ -2437,7 +2572,7 @@ mod tests {
         assert!(cancel.check().is_err(), "Cancel stops the running worker");
         // A job still waiting for the worker simply leaves.
         let (_tx, done) = mpsc::channel();
-        p.job = Some(Job { pause: Arc::default(), launch: Some(Box::new(|| {})), latest: Arc::default(), stage: Arc::default(),
+        p.job = Some(Job { live: Arc::default(), pause: Arc::default(), launch: Some(Box::new(|| {})), latest: Arc::default(), stage: Arc::default(),
             frame: Arc::default(), done, cancel: Cancellation::default(), active: Arc::default(), copy_cancel: Arc::default() });
         assert!(p.actions(PageViewport::new((1280.,800.), true)).iter().any(|c| c.action == Action::Cancel));
         p.apply(Action::Cancel);
@@ -2606,6 +2741,7 @@ mod tests {
                 Some(&report),
                 None,
                 None,
+                None,
                 |f| {
                     previews += 1;
                     assert_eq!(&f.pixels[..4], &[255, 0, 0, 255]);
@@ -2676,7 +2812,7 @@ mod tests {
             };
             crate::media_io::pipeline_export_with_inputs(&inputs, &info, &dest,
                 &[(0., 0.125), (0.125, 0.375), (0.375, 0.5)], &[], &registry, &[],
-                true, None, None, &Default::default(), &Mutex::default(), None, None, None, |_| Ok(())).unwrap();
+                true, None, None, &Default::default(), &Mutex::default(), None, None, None, None, |_| Ok(())).unwrap();
             let output = crate::fc::open(&dest).unwrap();
             for (pts, red) in [(0.05, false), (0.25, true), (0.45, false)] {
                 let pixels = output.video_frame(filmcraft_media::FrameRequest::full(
@@ -2693,7 +2829,7 @@ mod tests {
             let mut count = 0;
             crate::media_io::pipeline_export_with_inputs(&Default::default(), &info, &dest,
                 &[(0.,0.5)], &[], &registry, &[], false, Some(12_000), None,
-                &Cancellation::default(), &Mutex::default(), None, None, None, |_| { count += 1; Ok(()) }).unwrap();
+                &Cancellation::default(), &Mutex::default(), None, None, None, None, |_| { count += 1; Ok(()) }).unwrap();
             assert_eq!(count, 12, "explicit HEVC must encode even with no processing stages");
             assert!(crate::probe::probe(&dest).unwrap().codec.to_lowercase().contains("hevc"));
             let mut page = Page::default(); page.path = Some(dest.clone()); page.open = true;
@@ -2862,7 +2998,7 @@ mod tests {
             let mut frames = 0;
             crate::media_io::pipeline_export_with_inputs(&Default::default(), &info, &dest,
                 &[(0., 0.5)], &[], &registry, &[("test.held".into(), serde_json::json!({}))], true, None, None,
-                &Cancellation::default(), &Mutex::default(), report, None, None,
+                &Cancellation::default(), &Mutex::default(), report, None, None, None,
                 |_| { frames += 1; Ok(()) }).unwrap();
             assert_eq!(frames, 12, "{name}");
             assert!((crate::probe::probe(&dest).unwrap().duration - 0.5).abs() < 0.001, "{name}");
@@ -2938,11 +3074,120 @@ mod tests {
                     (v[0], v[1], v[2], v[3])
                 }),
                 &Cancellation::default(), &Mutex::default(), None,
-                std::env::var_os("ABNER_BENCH_NO_PICTURE").map(|_| &(|| false) as &(dyn Fn() -> bool + Sync)), None,
+                std::env::var_os("ABNER_BENCH_NO_PICTURE").map(|_| &(|| false) as &(dyn Fn() -> bool + Sync)), None, None,
                 |_| { frames += 1; Ok(()) }).unwrap();
             let s = start.elapsed().as_secs_f64();
             eprintln!("{size} {label}: {frames} frames in {s:.2}s = {:.1} fps", frames as f64 / s);
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    fn poll_for(page: &mut Page, ms: u64) -> Vec<f64> {
+        let end = Instant::now() + std::time::Duration::from_millis(ms);
+        let mut shown = vec![];
+        while Instant::now() < end {
+            page.poll(&mut vec![], 3);
+            if let Some(t) = page.current().map(Page::frame_time) && shown.last() != Some(&t) { shown.push(t); }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        shown
+    }
+
+    /// A finished export is reviewed from the file, not from the live preview's short
+    /// in-memory tail: a seek bar click after the render, then Play, plays the encode on.
+    #[test]
+    fn finished_export_scrubs_and_replays_the_encoded_file() {
+        let dir = std::env::temp_dir().join(format!("abner-review-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("export.mp4");
+        assert!(std::process::Command::new("ffmpeg")
+            .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=4:size=320x180:rate=30",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "30"])
+            .arg(&clip).status().expect("ffmpeg test fixture").success());
+        let mut page = Page::default();
+        page.open = true;
+        page.duration = 4.;
+        // The live preview kept only the last two rendered frames.
+        for count in [118, 119] {
+            let t = count as f64 / 30.;
+            page.frames.push_back(Rendered { pixels: Arc::new(vec![0; 4]), dims: [1, 1], source_pts: t,
+                output_time: t + 1. / 30., count, frame_duration: 1. / 30. });
+        }
+        page.completed_export(clip.clone(), vec![]);
+        page.poll(&mut vec![], 3);
+        assert!(page.review.is_some(), "the finished file opens for review");
+        page.apply(Action::Seek(0.25));
+        poll_for(&mut page, 400);
+        assert!(!page.review_pending, "the seek landed");
+        let landed = Page::frame_time(page.current().unwrap());
+        assert!((landed - 1.).abs() < 0.05, "{landed}");
+        page.apply(Action::Play);
+        let shown = poll_for(&mut page, 700);
+        assert!(page.playing());
+        assert!(shown.len() > 10 && *shown.last().unwrap() > landed + 0.4, "{shown:?}");
+        drop(page);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// While an export renders, the transport reviews the part already written: a seek
+    /// opens it, stops at its edge, and reads on once more has been written. Follow goes
+    /// back to the live preview.
+    #[test]
+    fn transport_reviews_a_running_export_up_to_what_is_written() {
+        let dir = std::env::temp_dir().join(format!("abner-live-review-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("export.partial.mkv");
+        assert!(std::process::Command::new("ffmpeg")
+            .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=duration=4:size=320x180:rate=30",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "30", "-cluster_time_limit", "1000"])
+            .arg(&clip).status().expect("ffmpeg test fixture").success());
+        let len = std::fs::metadata(&clip).unwrap().len();
+        let mut page = Page::default();
+        page.open = true;
+        page.duration = 4.;
+        page.review_fps = 30.;
+        let (_tx, done) = mpsc::channel();
+        let live: crate::media_io::LiveSlot = Arc::default();
+        page.job = Some(Job { live: live.clone(), pause: Arc::default(), launch: None, latest: Arc::default(),
+            stage: Arc::default(), frame: Arc::default(), done, cancel: Cancellation::default(),
+            active: Arc::default(), copy_cancel: Arc::default() });
+        page.frames.push_back(Rendered { pixels: Arc::new(vec![0; 4]), dims: [1, 1], source_pts: 1.4,
+            output_time: 1.4 + 1. / 30., count: 42, frame_duration: 1. / 30. });
+        // Nothing written yet: the transport has nothing to play.
+        page.apply(Action::Seek(0.25));
+        assert!(page.review.is_none() && page.following);
+        // The whole file stands in for "written so far", with a shorter declared edge.
+        *live.lock().unwrap() = Some(crate::media_io::LiveExport { path: clip.clone(), bytes: len, end_s: 2. });
+        page.apply(Action::Seek(0.25));
+        assert!(page.review.is_some() && !page.following);
+        poll_for(&mut page, 400);
+        let landed = Page::frame_time(page.current().unwrap());
+        assert!((landed - 1.).abs() < 0.05, "{landed}");
+        // Past the edge lands on the last written frame.
+        page.apply(Action::Seek(0.9));
+        poll_for(&mut page, 400);
+        let edge = Page::frame_time(page.current().unwrap());
+        assert!(edge < 2. && edge > 1.9, "{edge}");
+        // Playing into the edge waits there; more written, it plays on.
+        page.apply(Action::Seek(0.45));
+        poll_for(&mut page, 300);
+        *live.lock().unwrap() = Some(crate::media_io::LiveExport { path: clip.clone(), bytes: len, end_s: 2. });
+        page.apply(Action::Play);
+        poll_for(&mut page, 400);
+        assert!(!page.playing(), "stopped at the written edge");
+        *live.lock().unwrap() = Some(crate::media_io::LiveExport { path: clip.clone(), bytes: len + 1, end_s: 4. });
+        page.apply(Action::Play);
+        let shown = poll_for(&mut page, 700);
+        assert!(shown.iter().any(|&t| t > 2.2), "{shown:?}");
+        // Follow returns to the live preview.
+        page.apply(Action::Follow);
+        assert!(page.review.is_none() && page.following);
+        drop(page);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

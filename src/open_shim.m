@@ -55,7 +55,8 @@ void ab_register_document(void *raw_view, uint64_t owner) {
 // Menu action tags — mirrored by open.rs's MenuAction.
 enum { AB_MENU_OPEN = 1, AB_MENU_REVEAL = 2, AB_MENU_EXPORT = 3, AB_MENU_CLOSE = 4, AB_MENU_COPY_FRAME = 5, AB_MENU_COPY_PATHNAME = 6,
        AB_MENU_MASK_IMPORT = 7, AB_MENU_MASK_EXPORT = 8, AB_MENU_MASK_CLEAR = 9, AB_MENU_MASK_AUTODETECT = 10,
-       AB_MENU_COPY_FILE = 11, AB_MENU_UNDO = 12, AB_MENU_REDO = 13, AB_MENU_SAVE_IN_PLACE = 14 };
+       AB_MENU_COPY_FILE = 11, AB_MENU_UNDO = 12, AB_MENU_REDO = 13, AB_MENU_SAVE_IN_PLACE = 14,
+       AB_MENU_RESTORE_PIPELINE = 15, AB_MENU_SAVE_PIPELINE = 16 };
 
 static NSMenuItem *ab_item(NSMenu *menu, NSString *title, SEL action, NSString *key,
                            NSEventModifierFlags mods, NSInteger tag, id target) {
@@ -77,7 +78,7 @@ static void ab_add_menu(NSMenu *bar, NSMenu *menu, NSInteger at) {
 // call re-derives the enabled/checked state from the app, never from clicks.
 // `mask`: -1 hides the Mask menu (not painting a mask), otherwise bit 0 ticks
 // Autodetect and bit 1 says the items can act now.
-void ab_sync_menus(int mode, bool has_clips, bool can_export, bool can_save_in_place, bool can_undo, bool can_redo, int mask, AbViewCallback view_cb, AbMenuCallback menu_cb) {
+void ab_sync_menus(int mode, bool has_clips, bool can_export, bool can_save_in_place, bool can_restore_pipeline, bool can_undo, bool can_redo, int mask, AbViewCallback view_cb, AbMenuCallback menu_cb) {
     static NSMenu *file = nil, *edit = nil, *view = nil, *frame = nil, *mask_menu = nil;
     static NSMenuItem *mask_heading = nil;
     static AbMenuTarget *target = nil;
@@ -97,6 +98,10 @@ void ab_sync_menus(int mode, bool has_clips, bool can_export, bool can_save_in_p
         ab_item(file, @"Export", @selector(menuAction:), @"e", cmd, AB_MENU_EXPORT, target);
         // No shortcut on purpose: overwriting the source is only ever chosen.
         ab_item(file, @"Save In Place…", @selector(menuAction:), @"", 0, AB_MENU_SAVE_IN_PLACE, target);
+        [file addItem:[NSMenuItem separatorItem]];
+        // Shown only while the focused clip carries a pipeline Abner can read.
+        ab_item(file, @"Restore Original Pipeline…", @selector(menuAction:), @"", 0, AB_MENU_RESTORE_PIPELINE, target);
+        ab_item(file, @"Save Pipeline…", @selector(menuAction:), @"", 0, AB_MENU_SAVE_PIPELINE, target);
         [file addItem:[NSMenuItem separatorItem]];
         ab_item(file, @"Close", @selector(menuAction:), @"w", cmd, AB_MENU_CLOSE, target);
 
@@ -149,6 +154,7 @@ void ab_sync_menus(int mode, bool has_clips, bool can_export, bool can_save_in_p
             case AB_MENU_OPEN: item.enabled = YES; break;
             case AB_MENU_EXPORT: item.enabled = can_export; break;
             case AB_MENU_SAVE_IN_PLACE: item.enabled = can_save_in_place; break;
+            case AB_MENU_RESTORE_PIPELINE: item.hidden = !can_restore_pipeline; item.enabled = can_restore_pipeline; break;
             case AB_MENU_CLOSE: item.enabled = YES; break; // on the empty window it quits, like ⌘W
             default: item.enabled = has_clips; break;
         }
@@ -408,6 +414,16 @@ bool ab_confirm_save_in_place(const char *name) {
     [alert addButtonWithTitle:@"Save In Place"];
     [alert addButtonWithTitle:@"Cancel"];
     return [alert runModal] == NSAlertFirstButtonReturn;
+}
+
+// A modal warning with a list of lines: what a restored pipeline could not match.
+void ab_show_warnings(const char *title, const char *detail) {
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.alertStyle = NSAlertStyleWarning;
+    alert.messageText = [NSString stringWithUTF8String:title] ?: @"";
+    alert.informativeText = [NSString stringWithUTF8String:detail] ?: @"";
+    [alert addButtonWithTitle:@"OK"];
+    [alert runModal];
 }
 
 int ab_recover_encode(const char *detail, bool resume) {

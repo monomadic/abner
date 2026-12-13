@@ -132,6 +132,14 @@ pub enum Cmd {
     /// Mask > Export…: ask where (this path is the suggestion), then
     /// `App::export_mask_to`.
     ExportMask(std::path::PathBuf),
+    /// File > Restore Original Pipeline… (or an opened `.abner-pipeline`):
+    /// the runner finds the original, asking where it is if it has moved,
+    /// opens it and calls `App::apply_pipeline`. The path is where the
+    /// document came from, searched first for the original.
+    RestorePipeline(Box<crate::pipeline::Document>, Option<std::path::PathBuf>),
+    /// File > Save Pipeline…: ask where (this path is the suggestion), then
+    /// `App::save_pipeline_to`.
+    SavePipeline(std::path::PathBuf),
 }
 
 /// The pointer shape the crop marquee wants under the cursor; main.rs maps it
@@ -267,6 +275,8 @@ pub struct App {
     export_page: crate::export_page::Page,
     movie_warnings: (crate::encode_recovery::WarningSender, std::sync::mpsc::Receiver<crate::encode_recovery::PublishedMovie>),
     source_copy: Option<Job<Result<Cmd, String>>>,
+    /// Each clip's recorded pipeline and a Save Pipeline… in flight (`pipelines.rs`).
+    pipelines: pipelines::PipelineState,
     pub videos: Vec<Video>,
     active: usize,
     /// The sources rail's own state (`rail.rs`).
@@ -503,6 +513,7 @@ impl App {
             export_page: crate::export_page::Page::default(),
             movie_warnings: std::sync::mpsc::channel(),
             source_copy: None,
+            pipelines: Default::default(),
             masks: (0..videos.len()).map(|_| None).collect(),
             mask_mode: false,
             mask_page: MaskState::new(cfg.mask.brush_size),
@@ -1238,6 +1249,8 @@ impl App {
             M::SaveInPlace => if self.can_save_in_place() {
                 self.cmds.push(Cmd::ConfirmSaveInPlace(self.videos[self.active].info.path.clone()));
             },
+            M::RestorePipeline => if self.can_restore_pipeline() { self.restore_pipeline_menu(); },
+            M::SavePipeline => if self.ready() { self.save_pipeline_menu(); },
             M::Reveal => if self.ready() {
                 self.cmds.push(Cmd::Reveal(self.videos[self.active].info.path.clone()));
             },
@@ -3049,6 +3062,7 @@ impl App {
             self.export_page.log_editor_export(path, warnings);
         }
         self.poll_source_copy();
+        self.poll_pipelines();
         self.poll_watermark();
         self.keep_chapter_visible();
         self.tick_cut_thumbs(dt);
@@ -5246,6 +5260,7 @@ mod shell;
 mod header_bar;
 pub(crate) use shell::footer_bar;
 use shell::{draw_cut_footer_button, draw_sidebar_toggle, footer_button, header_key_art, Control, HeaderStyle, Workspace};
+mod pipelines;
 mod timeline;
 use timeline::{CutDrag, CutThumbs, SplitPreview, TimelineState};
 

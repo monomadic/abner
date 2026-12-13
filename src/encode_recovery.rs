@@ -11,14 +11,14 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Recipe {
     pub source: PathBuf,
     pub dest: PathBuf,
     pub operation: Operation,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum Operation {
     Export(Export),
     Crop {
@@ -39,7 +39,7 @@ pub(crate) enum Operation {
     },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Export {
     pub keeps: Vec<(f64, f64)>,
     pub chapters: Option<Vec<Chapter>>,
@@ -65,10 +65,13 @@ fn notify_warnings((path, warnings): PublishedMovie, sender: &WarningSender) -> 
 }
 
 impl Export {
+    pub(crate) fn container_extension(&self) -> &'static str { self.container.extension() }
+
     pub(crate) fn render_segments(self, info: &crate::probe::VideoInfo, dest: &Path,
         registry: &std::sync::Mutex<abner_processor_api::Registry>, sender: &WarningSender) -> Result<PathBuf> {
         let recipe = Recipe::new(&info.path, dest, Operation::Export(self))?;
         let record = Record::save(&recipe, None)?;
+        let snapshot = recipe.clone();
         let Operation::Export(export) = recipe.operation else { unreachable!() };
         let result = (|| {
             let chapters = match export.chapters {
@@ -78,7 +81,10 @@ impl Export {
             };
             let warnings = crate::media_io::pipeline_export_with_inputs(&export.inputs, info, dest, &export.keeps,
                 &crate::cut::output_chapters(&chapters, &export.keeps), registry, &[], true, None, None,
-                &Default::default(), &Default::default(), None, Some(&|| false), None, |_| Ok(()))?;
+                &Default::default(), &Default::default(), None, Some(&|| false), None, None, |_| Ok(()))?;
+            let mut warnings = warnings;
+            let registry = registry.lock().ok();
+            warnings.extend(crate::pipeline::stamp(&snapshot, dest, Some(info), registry.as_deref()));
             Ok(notify_warnings((dest.to_owned(), warnings), sender))
         })();
         if let Some(record) = record { record.remove(); }
@@ -111,6 +117,7 @@ pub(crate) struct NativeJob {
 
 impl NativeJob {
     pub fn run(self, cancel: &std::sync::atomic::AtomicBool, sender: &WarningSender) -> Result<PathBuf> {
+        let snapshot = self.recipe.clone();
         let Recipe {
             source,
             dest,
@@ -138,7 +145,11 @@ impl NativeJob {
         {
             record.remove();
         }
-        result.map(|movie| notify_warnings(movie, sender))
+        result.map(|(dest, mut warnings)| {
+            let info = crate::probe::probe(&snapshot.source).ok();
+            warnings.extend(crate::pipeline::stamp(&snapshot, &dest, info.as_ref(), None));
+            notify_warnings((dest, warnings), sender)
+        })
     }
 }
 

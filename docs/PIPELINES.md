@@ -1,0 +1,109 @@
+# Pipelines: how an output was made, and how to make it again
+
+Every Matroska (MKV/WebM) file Abner writes records the pipeline that made it
+and which file it was made from, so the original can be found again and the
+pipeline restored on it and run again. `src/pipeline.rs` is the format;
+`src/app/pipelines.rs` is the app's side.
+
+## The document
+
+One JSON document (`format: "abner-pipeline"`, `version: 1`):
+
+| Field | What it holds |
+|---|---|
+| `abner` | The build that wrote it (`0.1.0 · 4fd1bdf · 2026-12-13 11:20`). |
+| `created` | Unix seconds. |
+| `source` | The file the step read: `name`, `path`, `size`, `quick`, `blake3`, `duration`, `width`, `height`, `codec`. |
+| `output` | The output's file name, when there was one. |
+| `operation` | What ran: the same `Operation` the interrupted-encode recovery recipe stores (`Export` with keeps, chapters, chain and settings, masks, crops, container and codec settings; or `Cut`, `Timeline`, `Crop`, `Repair`). |
+| `processors` | Each processor's id, name and a 16-digit BLAKE3 of its settings schema. |
+| `parent` | The source's own document, when the source was itself an Abner output. |
+
+- **`quick`** is BLAKE3 of the size and the first and last MiB. It is cheap
+  enough to test every file of the right size in a folder, and it is what
+  finding and restoring use.
+- **`blake3`** is the whole file. It is the proof (`pipeline find --verify`).
+- **Masks** are run-length encoded (`"rle1:…"`, `processor-api`'s
+  `mask_codec`). A 4K mask that was 8 MB as a JSON array is a few KB, so a
+  pipeline with masks still fits in a tag. The old array form still reads.
+
+## Where it lives
+
+- **In the output.** It is the global Matroska tag `ABNER_PIPELINE`, with
+  `ABNER_SOURCE` (the first original's name) and `ABNER_SOURCE_BLAKE3` beside it
+  for tag viewers (`ffprobe -show_format`, `mkvinfo`). It is written through
+  fastmkv once the export has finished, so the clusters are not touched. If it
+  cannot be written, the export still succeeds and the Render Log says why.
+  MP4 and MOV outputs carry nothing yet.
+- **On its own.** A `.abner-pipeline` file is the same document, pretty-printed.
+  File > Save Pipeline… writes the current state without rendering anything.
+  `abner pipeline save OUT.mkv` writes a recorded one. The file is small and
+  carries the original's hashes, so it can be sent somewhere else, such as a
+  file server, and matched against the files there.
+- **The recovery recipe** (`~/.config/abner/interrupted-encodes/v1`) holds the
+  same `Operation`, so a document is that recipe plus identity and lineage. The
+  timeline's `<clip>.abner.json` sidecar remains the editable state of a clip
+  being worked on. Restoring a pipeline writes into that same timeline model.
+
+## Restoring
+
+File > **Restore Original Pipeline…** appears only while the focused clip
+carries a document Abner can read. Opening a `.abner-pipeline` file from Finder,
+a drop, File > Open or the command line does the same.
+
+1. **Flatten.** If the source was itself an Abner output, the steps are folded
+   into one step on the first original where they compose (see below).
+   Otherwise only the last step is restored, onto its own source, and the
+   warning says why.
+2. **Find the original.** Abner checks the recorded path, then a file with the
+   same name, then any file with the same size and quick hash, beside the
+   document and in the recorded folder. If none matches, an open panel asks
+   for it. A chosen file that does not match is used anyway, with a warning.
+3. **Open it and restore.** The original is opened, or focused if it is already
+   open. Abner restores the Process chain (order, settings and masks), the
+   timeline (kept ranges as clips, clip crops, segment pipelines and chapters,
+   as one undo step) and the Export page (container, ProRes, lossless, bitrate
+   and crop). Abner then opens Process if any processor runs, otherwise
+   Timeline or Export.
+4. **Warn.** A single alert lists everything that differs: missing processors,
+   processors whose settings schema changed, a different Abner build, a
+   different source duration and a source that did not match.
+
+The result is "reasonably similar" by design. GPU inference, VideoToolbox
+encoders and changed model weights all drift, so the document records what is
+needed to explain a difference, not to promise identical bytes.
+
+## Flattening a lineage
+
+The steps `A → B → C` flatten into one export of `A` when every later step can
+be moved back onto the original:
+
+- **Time always composes.** A later step's kept ranges are on the earlier
+  output's clock and map back through the earlier kept ranges (`map_keeps`). A
+  range that crosses an earlier join becomes two ranges.
+- **Chains concatenate.** `A`'s processors run first, then `B`'s.
+- **Crops compose** when nothing processed the frames in between. The later
+  crop is offset by the earlier one.
+- **Refused:** a later crop, mask, clip crop or segment pipeline that was drawn
+  on frames an earlier processor produced. A processor could have changed the
+  geometry, for example by upscaling, so the drawing no longer lines up with the
+  original. The same processor running in both steps with its own masks is
+  also refused.
+
+A refused lineage still restores its last step onto the intermediate file,
+which carries its own document, so it can be restored in turn.
+
+## Command line
+
+```sh
+abner pipeline show final.mkv            # the document, lineage included
+abner pipeline show final.mkv --flat     # folded onto the first original
+abner pipeline save final.mkv            # → final.mkv.abner-pipeline
+abner pipeline find final.abner-pipeline /Volumes/archive --verify
+abner pipeline check final.mkv           # what would differ running it here
+abner --restore-pipeline final.mkv       # open the app and restore (captures)
+```
+
+`find` walks the folders and lists every file of the original's size and quick
+hash. With `--verify`, it lists only files whose whole-file BLAKE3 also matches.
+It exits non-zero when it finds nothing.

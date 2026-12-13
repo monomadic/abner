@@ -420,7 +420,9 @@ fn mkv_track_meta(f: &filmcraft_matroska::MkvFile, meta: &mut SourceMeta) {
             // Preserve languages, binary values, repeated keys and nested tags.
             // A map of global strings cannot represent these.
             let mut tag = tag.clone();
-            tag.simple.retain(|s| s.name != "ENCODER");
+            // Nor is the source's pipeline this output's: `pipeline::stamp`
+            // writes the output's own, with the source's as its parent.
+            tag.simple.retain(|s| s.name != "ENCODER" && !crate::pipeline::is_pipeline_tag(&s.name));
             if !tag.simple.is_empty() { meta.tags.push(tag); }
             continue;
         }
@@ -459,7 +461,7 @@ fn source_meta(input: &Input, path: &Path) -> SourceMeta {
                 Err(e) => { log::warn!("{}: Matroska tags not read: {e}", path.display()); return meta }
             };
             let mkv: Vec<(String, String)> = file.global()
-                .filter(|(n, _)| *n != "ENCODER")
+                .filter(|(n, _)| *n != "ENCODER" && !crate::pipeline::is_pipeline_tag(n))
                 .map(|(n, v)| (n.to_owned(), v.to_owned())).collect();
             let title = file.title().or_else(|| mkv.iter().find(|(n, _)| n == "TITLE").map(|(_, v)| v.clone()));
             let mut mp4: Vec<(String, String)> = mkv.iter().filter_map(|(n, v)| {
@@ -2443,6 +2445,113 @@ fn mkv_track(
         .map(|a| (a.sample_rate, a.channels as u64, Some(a.sample_size as u64)));
     Ok(spec)
 }
+/// The part of an export in progress that is already a playable Matroska file: the file, the
+/// bytes through the last whole cluster written, and the media time those clusters reach.
+/// The Matroska writer leaves the segment size unknown and writes each cluster whole, starting
+/// a new one at a video keyframe, so every published length ends on a GOP boundary and the
+/// prefix reads as a complete file (no Cues or Duration until the writer finishes).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LiveExport {
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub end_s: f64,
+}
+pub(crate) type LiveSlot = Arc<Mutex<Option<LiveExport>>>;
+
+/// The Matroska writer's file, publishing each whole element it writes to a [`LiveSlot`].
+/// `next` is the pts (seconds, f64 bits) of the video frame being written: a cluster is
+/// flushed when that frame starts the next one, so the flushed media ends there. Publishing
+/// stops at the first real seek, which is the writer back-patching its header in `finish`.
+struct LiveFile {
+    file: std::fs::File,
+    pos: u64,
+    path: PathBuf,
+    live: Option<LiveSlot>,
+    next: Arc<std::sync::atomic::AtomicU64>,
+    finishing: bool,
+}
+impl LiveFile {
+    fn new(file: std::fs::File, path: PathBuf, live: Option<LiveSlot>) -> Self {
+        Self { file, pos: 0, path, live, next: Arc::new(0f64.to_bits().into()), finishing: false }
+    }
+}
+impl std::io::Write for LiveFile {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.file.write(buf)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        self.file.write_all(buf)?;
+        self.pos += buf.len() as u64;
+        if !self.finishing && let Some(live) = &self.live {
+            let end_s = f64::from_bits(self.next.load(Ordering::Relaxed));
+            *live.lock().unwrap() = Some(LiveExport { path: self.path.clone(), bytes: self.pos, end_s });
+        }
+        Ok(())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+impl std::io::Seek for LiveFile {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        if to != std::io::SeekFrom::Current(0) {
+            self.finishing = true;
+        }
+        self.pos = self.file.seek(to)?;
+        Ok(self.pos)
+    }
+}
+
+/// Packets to the export's own muxer and, best effort, to a scratch Matroska file that
+/// shows the export while it renders (an MP4/MOV target is unreadable until its `moov` is
+/// written). The scratch file is a packet copy: nothing is encoded twice, and the export
+/// itself stays a plain, unfragmented movie. A failure of the scratch file only ends it.
+struct LiveTee<'a, S> {
+    main: S,
+    live: Option<MkvSink<'a>>,
+    /// The scratch file's track for each of the main muxer's.
+    tracks: Vec<Option<usize>>,
+}
+impl<S: PacketSink> PacketSink for LiveTee<'_, S> {
+    fn add_track(&mut self, config: mp4::TrackConfig) -> Result<usize> {
+        let live = self.live.as_mut().map(|l| l.add_track(config.clone()));
+        let track = self.main.add_track(config)?;
+        let live = match live {
+            Some(Ok(t)) => Some(t),
+            Some(Err(e)) => {
+                log::warn!("live export view: {e:#}");
+                self.live = None;
+                None
+            }
+            None => None,
+        };
+        if self.tracks.len() <= track { self.tracks.resize(track + 1, None); }
+        self.tracks[track] = live;
+        Ok(track)
+    }
+    fn write_sample(&mut self, track: usize, sample: mp4::WriteSample) -> Result<()> {
+        self.main.write_sample(track, sample)?;
+        if let (Some(live), Some(Some(t))) = (self.live.as_mut(), self.tracks.get(track))
+            && let Err(e) = live.write_sample(*t, sample)
+        {
+            log::warn!("live export view: {e:#}");
+            self.live = None;
+        }
+        Ok(())
+    }
+}
+
+/// The scratch file behind an MP4/MOV export's live view, removed with the export job. A
+/// player still reading it keeps its open file.
+struct LiveScratch(PathBuf);
+impl Drop for LiveScratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// A Matroska export written directly, instead of muxed as MP4 and remuxed
 /// (which wrote the file twice: 2.35 s for 1.5 GB, 2026-11-22). Tracks are
 /// collected until the first packet, when the writer starts with the
@@ -2450,7 +2559,9 @@ fn mkv_track(
 /// Timing is the MP4 writer's: per-track timescale ticks, `media_start` as
 /// the codec delay (AAC priming), as [`remux_mkv`] reads the MP4 back.
 struct MkvSink<'a> {
-    file: Option<std::fs::File>,
+    file: Option<LiveFile>,
+    /// `LiveFile::next` of the file: the pts of the video frame being written.
+    next: Arc<std::sync::atomic::AtomicU64>,
     title: Option<String>,
     specs: Vec<filmcraft_matroska::TrackSpec>,
     /// Per track: timescale, next decode time and start, in ticks.
@@ -2460,11 +2571,12 @@ struct MkvSink<'a> {
     subs: &'a [SubTrack],
     /// The next cue of each subtitle track.
     cue: Vec<usize>,
-    writer: Option<filmcraft_matroska::MkvWriter<std::fs::File>>,
+    writer: Option<filmcraft_matroska::MkvWriter<LiveFile>>,
 }
 impl<'a> MkvSink<'a> {
-    fn new(file: std::fs::File, meta: &'a SourceMeta, subs: &'a [SubTrack]) -> Self {
+    fn new(file: LiveFile, meta: &'a SourceMeta, subs: &'a [SubTrack]) -> Self {
         Self {
+            next: file.next.clone(),
             file: Some(file),
             title: meta.title.clone(),
             specs: Vec::new(),
@@ -2476,7 +2588,7 @@ impl<'a> MkvSink<'a> {
             writer: None,
         }
     }
-    fn writer(&mut self) -> Result<&mut filmcraft_matroska::MkvWriter<std::fs::File>> {
+    fn writer(&mut self) -> Result<&mut filmcraft_matroska::MkvWriter<LiveFile>> {
         if self.writer.is_none() {
             let mut specs = std::mem::take(&mut self.specs);
             for sub in self.subs {
@@ -2524,7 +2636,7 @@ impl<'a> MkvSink<'a> {
     fn finish(mut self) -> Result<(std::fs::File, Vec<Slot>)> {
         self.writer()?;
         self.cues(None)?;
-        let file = self.writer.take().unwrap().finish()?;
+        let file = self.writer.take().unwrap().finish()?.file;
         Ok((file, self.slots))
     }
 }
@@ -2551,6 +2663,9 @@ impl PacketSink for MkvSink<'_> {
         let pts = ns(dts + sample.composition_offset as i64 - start, scale);
         let duration = ns(sample.duration as i64, scale) as u64;
         self.timing[track].1 += sample.duration as i64;
+        if self.slots[track] == Slot::Video {
+            self.next.store((pts as f64 * 1e-9).to_bits(), Ordering::Relaxed);
+        }
         self.writer()?;
         self.cues(Some(pts))?;
         self.writer
@@ -3297,7 +3412,7 @@ pub(crate) fn pipeline_export(
     chain:&[(String,serde_json::Value)],prores:bool,crop:Option<(u32,u32,u32,u32)>,
     cancel:&abner_processor_api::Cancellation,active:&Mutex<Vec<abner_processor_api::Cancellation>>,
     emit:impl FnMut(crate::export_page::Rendered)->Result<(),String>+Send,
-)->Result<()> {pipeline_export_with_inputs(&Default::default(),info,dest,keeps,&[],registry,chain,prores,None,crop,cancel,active,None,None,None,emit).map(drop)}
+)->Result<()> {pipeline_export_with_inputs(&Default::default(),info,dest,keeps,&[],registry,chain,prores,None,crop,cancel,active,None,None,None,None,emit).map(drop)}
 
 // Keep the explicit geometry/pipeline inputs at this boundary.
 #[allow(clippy::too_many_arguments)]
@@ -3324,6 +3439,8 @@ pub(crate) fn pipeline_export_with_inputs(
     want_picture: Option<&(dyn Fn() -> bool + Sync)>,
     // The page can hold the writer at frame boundaries and before publication.
     checkpoint: Option<&(dyn Fn() + Sync)>,
+    // Where the page reads the export while it renders (`LiveExport`).
+    live: Option<&LiveSlot>,
     emit: impl FnMut(crate::export_page::Rendered) -> Result<(), String> + Send,
 ) -> Result<Vec<String>> {
     use abner_processor_api::{VideoFrame, InputRequirement, Role};
@@ -3401,13 +3518,24 @@ pub(crate) fn pipeline_export_with_inputs(
     });
     options.metadata = meta.mp4.clone();
     let mkv = extension == "mkv";
+    // An MP4/MOV target is unreadable until it is finished: its live view is a scratch
+    // Matroska copy of the same packets, beside the working file.
+    let no_meta = SourceMeta::default();
+    let scratch = live.filter(|_| !mkv && !webp).and_then(|live| {
+        let path = temp.0.with_extension("live.mkv");
+        match std::fs::File::create(&path) {
+            Ok(file) => Some((LiveScratch(path.clone()), MkvSink::new(LiveFile::new(file, path, Some(live.clone())), &no_meta, &[]))),
+            Err(e) => { log::warn!("live export view: {e}"); None }
+        }
+    });
+    let (_scratch, scratch_sink) = scratch.map_or((None, None), |(guard, sink)| (Some(guard), Some(sink)));
     let mut mp4_out = None;
     let mut mkv_out = None;
     let mut webp_out = None;
     if webp {
         webp_out = Some(file);
     } else if mkv {
-        mkv_out = Some(MkvSink::new(file, &meta, &subs));
+        mkv_out = Some(MkvSink::new(LiveFile::new(file, temp.0.clone(), live.cloned()), &meta, &subs));
     } else {
         mp4_out = Some(mp4::Mp4Writer::new(file, options)?);
     }
@@ -3446,8 +3574,9 @@ pub(crate) fn pipeline_export_with_inputs(
         let writer = scope.spawn(move || match (mp4_out, mkv_out, webp_out, audio) {
             (_, _, Some(file), _) => write_webp(from_chain, file, &wait, want_picture, emit)
                 .map(|()| (None, None)),
-            (Some(mux), _, _, Some(audio)) => write_frames(from_chain, mux, audio, prores, bitrate_kbps, &wait, want_picture, emit)
-                .map(|m| (Some(m), None)),
+            (Some(mux), _, _, Some(audio)) => write_frames(from_chain, LiveTee { main: mux, live: scratch_sink, tracks: Vec::new() },
+                audio, prores, bitrate_kbps, &wait, want_picture, emit)
+                .map(|m| (Some(m.main), None)),
             (_, Some(mux), _, Some(audio)) => write_frames(from_chain, mux, audio, prores, bitrate_kbps, &wait, want_picture, emit)
                 .map(|m| (None, Some(m))),
             _ => unreachable!(),
@@ -4303,7 +4432,7 @@ mod tests {
         pipeline_export_with_inputs(
             &Default::default(), &info, &dest, &[(0., info.duration)], &[],
             &abner_processor_api::Registry::default(), &[], false, None, Some((1, 0, 2, 2)),
-            &Default::default(), &Mutex::default(), None, None, None, |_| Ok(()),
+            &Default::default(), &Mutex::default(), None, None, None, None, |_| Ok(()),
         ).unwrap();
         let mut decoder = image_webp::WebPDecoder::new(std::io::BufReader::new(std::fs::File::open(dest).unwrap())).unwrap();
         assert_eq!(decoder.dimensions(), (2, 2));
@@ -4326,7 +4455,7 @@ mod tests {
         pipeline_export_with_inputs(
             &inputs, &info, &dest, &[(0., info.duration)], &[],
             &abner_processor_api::Registry::default(), &[], false, None, None,
-            &Default::default(), &Mutex::default(), None, None, None, |_| Ok(()),
+            &Default::default(), &Mutex::default(), None, None, None, None, |_| Ok(()),
         ).unwrap();
         let animation = crate::animated_webp::Animation::open(&dest).unwrap().unwrap();
         assert_eq!(animation.at(0.).unwrap().to_rgba8(), colors[0].repeat(6));
@@ -4334,6 +4463,57 @@ mod tests {
             &[0, 0, 0, 0, 0, 255, 0, 128, 0, 0, 0, 0]);
         assert_eq!(animation.at(0.16).unwrap().to_rgba8(), colors[2].repeat(6));
 
+    }
+
+    /// While an export renders, what it has written reads as a playable Matroska file up to
+    /// its last whole cluster: the export itself for MKV, a packet-copy scratch file for an
+    /// MP4/MOV target (removed when the export ends).
+    #[test]
+    fn a_running_export_is_playable_up_to_its_last_cluster() {
+        let dir = Dir::new("live-export");
+        let source = dir.0.join("source.mp4");
+        fixture(&source);
+        let info = crate::probe::probe(&source).unwrap();
+        for ext in ["mkv", "mov"] {
+            let dest = dir.0.join(format!("out.{ext}"));
+            let live = LiveSlot::default();
+            let mut seen = None;
+            let mut frames = 0;
+            pipeline_export_with_inputs(
+                &Default::default(), &info, &dest, &[(0., 2.)], &[],
+                &abner_processor_api::Registry::default(), &[], true, None, None,
+                &Default::default(), &Mutex::default(), None, None, None, Some(&live),
+                |_| {
+                    frames += 1;
+                    // Frame 20 of 24 at 12 fps: the first one-second cluster is long flushed.
+                    if frames == 20 {
+                        let extent = live.lock().unwrap().clone().expect("a cluster was published");
+                        assert!(extent.end_s >= 1. - 1e-6 && extent.end_s < 20. / 12., "{extent:?}");
+                        assert_eq!(extent.path.extension().unwrap(), "mkv");
+                        let player = crate::player::Player::spawn_prefix(&extent.path, 96, 64, 16 << 20, extent.bytes).unwrap();
+                        player.seek(0.5, true);
+                        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                        let mut got = None;
+                        while got.is_none() && std::time::Instant::now() < deadline {
+                            got = player.take_next();
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                        }
+                        let (pts, _) = got.expect("the written part decodes");
+                        assert!((pts - 0.5).abs() < 1e-3, "{pts}");
+                        seen = Some(extent);
+                    }
+                    Ok(())
+                },
+            ).unwrap();
+            let extent = seen.unwrap();
+            if ext == "mkv" {
+                assert_ne!(extent.path, dest, "the working file, not the destination");
+            } else {
+                assert!(!extent.path.exists(), "the scratch file goes with the export");
+            }
+            let out = crate::probe::probe(&dest).unwrap();
+            assert!((out.duration - 2.).abs() < 0.1, "{ext}: {}", out.duration);
+        }
     }
 
     #[test]
@@ -4347,7 +4527,7 @@ mod tests {
         pipeline_export_with_inputs(
             &Default::default(), &info, &dest, &[(0., 0.5)], &[],
             &abner_processor_api::Registry::default(), &[], false, None, None,
-            &Default::default(), &Mutex::default(), None, None, None,
+            &Default::default(), &Mutex::default(), None, None, None, None,
             |_| { preview_count += 1; Ok(()) },
         ).unwrap();
         let animation = crate::animated_webp::Animation::open(&dest).unwrap().unwrap();
@@ -4404,7 +4584,7 @@ mod tests {
                 let info = crate::probe::probe(&source).unwrap();
                 pipeline_export_with_inputs(&Default::default(), &info, &dest, &[(0., 2.)], &chapters,
                     &abner_processor_api::Registry::default(), &[], true, None, None, &Default::default(),
-                    &Mutex::default(), None, None, Some(&corrupt), |_| Ok(()))
+                    &Mutex::default(), None, None, Some(&corrupt), None, |_| Ok(()))
             } else {
                 export_with_checkpoint(&source, &dest, &[(0., 2.)], true, &chapters, None,
                     &AtomicBool::new(false), &corrupt, None)
@@ -5261,7 +5441,7 @@ mod tests {
         let run = |name: &str| {
             let dest = dir.0.join(name);
             pipeline_export_with_inputs(&Default::default(), &info, &dest, &keeps, &chapters, &registry, &[],
-                true, None, None, &Default::default(), &Mutex::default(), None, None, None, |_| Ok(())).unwrap();
+                true, None, None, &Default::default(), &Mutex::default(), None, None, None, None, |_| Ok(())).unwrap();
             dest
         };
         let (mkv, mov) = (run("out.mkv"), run("out.mov"));
@@ -5406,7 +5586,7 @@ mod tests {
             let info = crate::probe::probe(&src).unwrap();
             let dest = dir.0.join(format!("out-{name}"));
             pipeline_export_with_inputs(&Default::default(), &info, &dest, &[(0., 1.)], &[], &registry, &[],
-                false, Some(40_000), None, &Default::default(), &Mutex::default(), None, None, None, |_| Ok(())).unwrap();
+                false, Some(40_000), None, &Default::default(), &Mutex::default(), None, None, None, None, |_| Ok(())).unwrap();
             validate_movie(&dest);
             (src, dest)
         };

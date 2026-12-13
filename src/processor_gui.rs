@@ -2136,6 +2136,39 @@ impl Panel {
         }
     }
     pub(crate) fn job_inputs(&self)->crate::spatial::JobInputs {self.inputs.clone()}
+    /// A restored pipeline (`App::apply_pipeline`): exactly these stages, in
+    /// this order, enabled with these settings, and their masks for the
+    /// current input owner. Returns the stage ids this registry lacks.
+    pub(crate) fn restore_chain(&mut self, chain: &[(String, Value)],
+        bindings: abner_processor_api::ChainBindings) -> Vec<String> {
+        self.saved[self.selected] = self.settings.clone();
+        self.added.fill(false);
+        self.enabled.fill(false);
+        self.reorder(&chain.iter().map(|s| s.0.clone()).collect::<Vec<_>>());
+        let mut missing = Vec::new();
+        let mut first = None;
+        for (id, settings) in chain {
+            let Some(i) = self.descriptors.iter().position(|d| d.id == *id) else {
+                missing.push(id.clone());
+                continue;
+            };
+            first.get_or_insert(i);
+            self.added[i] = true;
+            self.enabled[i] = true;
+            self.switch_slides[i] = None;
+            self.saved[i] = settings.clone();
+        }
+        let at = first.unwrap_or(self.selected);
+        if !self.visible().contains(&at) {
+            self.filter = picker::CatalogFilter::All;
+            self.list_scroll = 0.0;
+        }
+        self.select(at);
+        self.inputs.bindings = bindings;
+        self.current = None;
+        self.changed();
+        missing
+    }
     pub(crate) fn set_crops(&mut self,crops:Vec<crate::spatial::ClipCrop>) {
         if self.inputs.crops!=crops {self.inputs.crops=crops;self.changed();}
     }

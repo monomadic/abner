@@ -1,5 +1,45 @@
 # abner — history
 
+## 2026-12-13 — Outputs record their pipeline; restore it on the original
+
+Asked for: every file Abner writes should say how it was made and from what, so
+the original can be found and the pipeline re-run.
+
+- **Embedded.** MKV/WebM exports carry `ABNER_PIPELINE` (JSON), `ABNER_SOURCE` and
+  `ABNER_SOURCE_BLAKE3`. The document is the recovery recipe's `Operation` plus the
+  source's identity (name, size, BLAKE3 quick and full), processor schema
+  fingerprints, the build, and the source's own document as `parent`, so a lineage
+  reaches back to the camera original. Masks are run-length encoded so they fit.
+- **Standalone.** `.abner-pipeline` files (File > Save Pipeline…, no render; or
+  `abner pipeline save`) can travel without the media; `abner pipeline find`
+  locates the original under folders by hash.
+- **Restore.** File > Restore Original Pipeline… (shown only when the focused clip
+  carries one; opening a `.abner-pipeline` does the same) flattens the lineage
+  where the steps compose, finds or asks for the original, opens it, restores
+  chain, masks, timeline and Export settings, and lists every mismatch in one alert.
+- **Not yet.** MP4/MOV outputs carry nothing (no ilst writer for a custom key).
+
+## 2026-12-13 — Export: play the encode, while it renders and after
+
+The Export page's transport moved through the live preview's in-memory tail
+(128 MB of rendered frames, about five at 4K), so the seek head snapped between
+those few frames and Play stopped at their end; the encoded file opened only from
+its queue entry.
+
+- **Finished export.** It opens in the review player as soon as it is published,
+  at the frame being reviewed.
+- **Running export.** The Matroska writer leaves the segment size open and writes
+  each cluster whole, starting one at a video keyframe after 1 s, so the written
+  prefix reads as a complete file up to its last GOP. `LiveFile` publishes the bytes
+  through each whole element and the media time they reach (`media_io::LiveExport`);
+  the page's transport opens `Player::spawn_prefix` over that prefix, clamps seeks
+  to it, draws it on the seek bar, and reopens on a longer prefix when a seek or
+  playback reaches the edge (playback waits there otherwise). Follow returns to the
+  live preview. Nothing written yet: the transport does nothing.
+- **MP4/MOV targets** stay plain, unfragmented movies: a scratch Matroska packet
+  copy (`LiveTee`, no second encode) beside the working file is the live view,
+  deleted with the job.
+
 ## 2026-12-13 — Pick B, read the delta, see the cuts, save without overwriting
 
 From the same UI review (items 5–10).
