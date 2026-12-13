@@ -122,6 +122,23 @@ pub(crate) fn tab_key(page: WorkspacePage) -> Option<&'static str> {
     }
 }
 
+/// Every table as plain text, for `--help`.
+pub(crate) fn help_text() -> String {
+    let mut out = String::new();
+    let mut table = |title: &str, rows: &[Row]| {
+        out.push_str(&format!("\n{title}:\n"));
+        for (keys, what) in rows {
+            out.push_str(&format!("  {keys:<12}  {what}\n"));
+        }
+    };
+    table("every page", GLOBAL);
+    for p in [WorkspacePage::Sources, WorkspacePage::Timeline, WorkspacePage::Process,
+        WorkspacePage::Export, WorkspacePage::Mask, WorkspacePage::Crop] {
+        table(p.label(), page(p));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,5 +155,6 @@ mod tests {
                 }
             }
         }
+        assert!(help_text().contains("Play / pause") && help_text().contains("Save Cut beside the source"));
     }
 }
