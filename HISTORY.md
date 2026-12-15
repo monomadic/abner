@@ -1,5 +1,21 @@
 # abner — history
 
+## 2026-12-14 — Edit Mask: opens on Automatic, sidecar masks, no dead end
+
+Asked for after the first pass at the panel:
+
+- **Automatic first.** The mask tile and Autodetect open the editor on Automatic;
+  Paint mask (M) opens Manual. The title reads "Edit Mask".
+- **One picker.** Automatic | Manual is the app's joined `segmented` control (one
+  frame, shared edge, the chosen half blue); the constrain switch is the processor
+  cards' pill (`draw_rail_switch`). Autodetect left the button bar (D still flips).
+- **Nothing found** is a message in the column and on the bar, with what to widen;
+  the setup stays live and Detect reads "Detect again". The retry buttons and the
+  `Detection::Nothing` state are gone. In Automatic, Esc stops a run or drops a
+  proposal, else leaves the editor as in Manual.
+- **Sidecar.** A `<name>.mask.png` beside the video (what Export writes) is the
+  editor's starting mask when the processor has none, and the plain mask editor's too.
+
 ## 2026-12-13 — Mask editor panel: Automatic | Manual
 
 Asked for: a clearer mask selection panel, from Rob's Abner v2 mockups

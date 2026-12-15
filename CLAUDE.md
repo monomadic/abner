@@ -733,8 +733,10 @@ captures, `--processor-mask-ask` with that question up. Autodetect there is a su
 (`autodetect_setup`): the setup in the column, the range on the Process transport, the
 run on the bar and the column's Detect, and the result held as an orange proposal until Add to mask
 (`Detection`); `--processor-autodetect[-run]` reach it. The panel is `app/mask_panel.rs`
-(Figma Abner v2 876:7536 / 876:7770): an Automatic | Manual switch (`Action::MaskMode`)
-over the brush or the autodetect setup, one layout (`manual_layout`, `auto_layout`) for
+(Figma Abner v2 876:7536 / 876:7770), titled Edit Mask: an Automatic | Manual picker (`Action::MaskMode`,
+the joined `segmented` control; the tile and Autodetect open Automatic, Paint mask / M Manual)
+over the brush or the autodetect setup; a miss is `detect.miss`, a message that leaves the setup live;
+a `<name>.mask.png` sidecar is the starting mask (`sidecar_mask`), one layout (`manual_layout`, `auto_layout`) for
 drawing and hits. Scrubbing in the editor seeks to KEYFRAMES unless the target is cached
 (one mask on every frame: the picture only needs to be near), and the clock adopts the
 keyframe so Done renders what is shown. Later stages can edit source-based inputs, but

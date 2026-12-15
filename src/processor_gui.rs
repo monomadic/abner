@@ -1423,6 +1423,8 @@ pub struct Panel {
     pub editor_request: Option<(String,String,bool)>,
     /// The pending `editor_request` wants the mask editor's Autodetect panel up.
     pub editor_autodetect: bool,
+    /// The request came from Paint mask (M): the editor opens on Manual.
+    pub editor_paint: bool,
     pub active_editor: Option<(String,String,bool)>,
     /// The app's embedded mask/crop editor is up: its bar covers the
     /// viewer's top strip, so the picture fits below it (`picture_area`).
@@ -1570,7 +1572,7 @@ pub struct Panel {
 impl Default for Panel {
     fn default() -> Self {
         Self {
-            input_owner:usize::MAX, declarations: BTreeMap::new(), inputs: Default::default(), source_bindings: BTreeMap::new(), editor_request: None, editor_autodetect:false, active_editor:None, editor_bar:false,
+            input_owner:usize::MAX, declarations: BTreeMap::new(), inputs: Default::default(), source_bindings: BTreeMap::new(), editor_request: None, editor_autodetect:false, editor_paint:false, active_editor:None, editor_bar:false,
             preset_dir: None,
             user_presets: BTreeMap::new(),
             preset_name: None,
@@ -3673,7 +3675,7 @@ impl Panel {
         if !self.open || self.picker.is_some() || self.preset_name.is_some() || self.editing.is_some() { return false; }
         let Some(key)=self.fields.iter().find_map(|f| match &f.kind { Kind::Spatial{key,crop:false}=>Some(key.clone()), _=>None }) else { return false; };
         let Some(d)=self.descriptors.get(self.selected) else { return false; };
-        self.editor_request=Some((d.id.clone(),key,false));self.editor_autodetect=autodetect;
+        self.editor_request=Some((d.id.clone(),key,false));self.editor_autodetect=autodetect;self.editor_paint=!autodetect;
         true
     }
     #[cfg(test)]
@@ -3976,6 +3978,7 @@ impl Panel {
                         if !pressed {return true;}
                         if let Some(p) = self.picker.as_mut() { p.message="Add this processor, then choose its spatial inputs.".into(); return true; }
                         self.editor_autodetect=autodetect;
+                        self.editor_paint = !*crop && hit(mask_buttons(row)[0],x,y);
                         self.editor_request=Some((self.descriptors[self.selected].id.clone(),key.clone(),*crop));return true;
                     }
                     Kind::Unsupported => {
@@ -4786,7 +4789,7 @@ impl Drop for Panel {
 /// placed inside the allocated bounds; a 12px white thumb 2px in, with a drop shadow (Y 4,
 /// blur 4, black 25%) that the pill clips. Figma only draws the on state;
 /// off keeps the grey track and outline the rail had, and the thumb slides.
-fn draw_rail_switch(items: &mut Vec<Item>, r: RectPx, position: f32) {
+pub(crate) fn draw_rail_switch(items: &mut Vec<Item>, r: RectPx, position: f32) {
     use figleaf::{Rect, Shadow, Shape, StrokeAlign};
     let frame = Rect::new(r.x, r.y, r.w, r.h);
     items.push(Item::Shape(Shape::rect(frame).radius(17.0)

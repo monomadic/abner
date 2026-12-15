@@ -14,6 +14,9 @@ pub(super) struct DetectState {
     pub(super) area_visible: bool,
     /// What the last in-place detection returned, held for review.
     pub(super) result: Option<Detection>,
+    /// The last run found nothing: said in the column and on the bar, while
+    /// the setup stays open for another try.
+    pub(super) miss: Option<String>,
     pub(super) watermark_task: Option<crate::watermark::Task>,
 }
 
@@ -30,6 +33,7 @@ impl DetectState {
             area: None,
             area_visible: false,
             result: None,
+            miss: None,
             watermark_task: None,
         }
     }
@@ -38,7 +42,6 @@ impl DetectState {
 /// An in-place detection's outcome, waiting on the user.
 pub(super) enum Detection {
     Proposal(DetectionReview),
-    Nothing(String),
 }
 
 pub(super) struct DetectionReview {
@@ -128,11 +131,11 @@ impl App {
     pub(super) fn set_detection_samples(&mut self,x:f32) {
         let r=self.detection_samples_track();
         let index=(((x-r.x)/r.w).clamp(0.,1.)*7.).round() as usize;
-        if index!=self.detect.samples {self.detect.watermark_task=None;self.mask_page.status.clear();self.detect.samples=index;}
+        if index!=self.detect.samples {self.detect.watermark_task=None;self.mask_page.status.clear();self.detect.miss=None;self.detect.samples=index;}
     }
 
     pub(super) fn toggle_detection_panel(&mut self) {
-        self.detect.panel= !self.detect.panel;self.detect.result=None;self.detect.sensitivity_drag=false;
+        self.detect.panel= !self.detect.panel;self.detect.result=None;self.detect.miss=None;self.detect.sensitivity_drag=false;
         if !self.detect.panel {self.detect.area_visible=false;self.crop_page.drag=None;}
     }
 
@@ -151,13 +154,13 @@ impl App {
             let start=t.x+t.w*(range.start/duration) as f32;let end=t.x+t.w*(range.end/duration) as f32;
             let (near_start,near_end)=((x-start).abs()<=8.,(x-end).abs()<=8.);
             if y>=t.y-10.&&y<=t.y+t.h+12.&&(near_start||near_end) {
-                self.mask_page.status.clear();self.detect.drag=Some(near_end&&(!near_start||(x-end).abs()<(x-start).abs()));self.playing=false;return true;
+                self.mask_page.status.clear();self.detect.miss=None;self.detect.drag=Some(near_end&&(!near_start||(x-end).abs()<(x-start).abs()));self.playing=false;return true;
             }
             return false;
         }
         let duration=self.videos[self.active].info.duration;
         if contains(self.detection_whole(),x,y) {
-            self.detect.watermark_task=None;self.mask_page.status.clear();self.detect.range=Some(crate::watermark::Range{start:0.,end:duration});return true;
+            self.detect.watermark_task=None;self.mask_page.status.clear();self.detect.miss=None;self.detect.range=Some(crate::watermark::Range{start:0.,end:duration});return true;
         }
         if contains(self.detection_run(),x,y) {self.detect_watermark();return true;}
         if contains(self.detection_area_button(),x,y) {self.activate(Action::DetectionArea);return true;}
@@ -168,7 +171,7 @@ impl App {
         let t=self.detection_track();
         let start=t.x+t.w*(range.start/duration) as f32;let end=t.x+t.w*(range.end/duration) as f32;
         if y>=t.y-8.&&y<=t.y+t.h+8. && x>=t.x-9.&&x<=t.x+t.w+9. {
-            self.detect.watermark_task=None;self.mask_page.status.clear();self.detect.drag=Some((x-end).abs()<(x-start).abs());self.playing=false;return true;
+            self.detect.watermark_task=None;self.mask_page.status.clear();self.detect.miss=None;self.detect.drag=Some((x-end).abs()<(x-start).abs());self.playing=false;return true;
         }
         contains(self.detection_panel_rect(),x,y)
     }
@@ -202,8 +205,21 @@ impl App {
         items.push(Item::Rect(RectItem{radius:5.,..RectItem::new(RectPx{x:t.x+t.w*self.detect.samples as f32/7.-5.,y:t.y-3.,w:10.,h:18.},color)}));
     }
 
+    /// What to change for another try, from the settings that can widen.
+    pub(super) fn detection_hint(&self) -> String {
+        let mut ways = Vec::new();
+        if self.detect.samples < 7 { ways.push("more frames"); }
+        if !self.detection_range_whole() { ways.push("the entire clip"); }
+        if self.detect.area.is_some() { ways.push("a larger area"); }
+        match ways.as_slice() {
+            [] => "Try another clip range or paint it in Manual.".into(),
+            [one] => format!("Try {one}."),
+            [rest @ .., last] => format!("Try {} or {last}.", rest.join(", ")),
+        }
+    }
+
     pub(super) fn detect_watermark(&mut self) {
-        self.detect.result=None;
+        self.detect.result=None;self.detect.miss=None;
         if self.detect.watermark_task.take().is_some() {
             self.mask_page.status="Watermark detection stopped".into();return;
         }
@@ -278,7 +294,7 @@ impl App {
                 };
                 (text, hex_color(0xff9d3a), None)
             }
-            Some(Detection::Nothing(why)) => (why.clone(), WARNING, None),
+            None if let Some(miss) = &self.detect.miss => (miss.clone(), WARNING, None),
             None if !self.mask_page.status.is_empty() => (self.mask_page.status.clone(), WORKSPACE_TEXT, None),
             None => (format!("Autodetect · {}", self.detection_summary()), WORKSPACE_TEXT, None),
         }
@@ -349,13 +365,6 @@ impl App {
                 trailing(&mut out, &mut x, "+", step, Action::DetectOffset(1));
                 x -= value + ButtonBar::GAP;
                 trailing(&mut out, &mut x, "−", step, Action::DetectOffset(-1));
-            }
-            Some(Detection::Nothing(_)) => {
-                // Each one widens the search by a single setting and runs.
-                trailing(&mut out, &mut x, "Back", 56., Action::DetectDiscard);
-                if self.detect.area.is_some() { trailing(&mut out, &mut x, "Whole frame", 100., Action::DetectRetry(2)); }
-                if !self.detection_range_whole() { trailing(&mut out, &mut x, "Whole clip", 92., Action::DetectRetry(1)); }
-                if self.detect.samples < 7 { trailing(&mut out, &mut x, "More frames", 100., Action::DetectRetry(0)); }
             }
             None => trailing(&mut out, &mut x, "Detect", 84., Action::DetectRun),
         } }
