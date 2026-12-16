@@ -36,6 +36,7 @@ mod native_decode_tests;
 mod probe;
 mod media_metadata;
 mod media_packets;
+mod front_index;
 mod media_io;
 mod animated_webp;
 mod recent;

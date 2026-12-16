@@ -828,7 +828,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-aac"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-bitstream",
  "thiserror 2.0.20",
@@ -837,7 +837,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-ac3"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "thiserror 2.0.20",
 ]
@@ -845,7 +845,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-apv"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-bitstream",
  "rayon",
@@ -855,12 +855,12 @@ dependencies = [
 [[package]]
 name = "filmcraft-audio-dsp"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 
 [[package]]
 name = "filmcraft-av1"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-bitstream",
  "rayon",
@@ -870,17 +870,17 @@ dependencies = [
 [[package]]
 name = "filmcraft-avi"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 
 [[package]]
 name = "filmcraft-bitstream"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 
 [[package]]
 name = "filmcraft-captions"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-color",
  "filmcraft-project",
@@ -893,7 +893,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-codecs"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-aac",
  "filmcraft-ac3",
@@ -930,7 +930,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-color"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "serde",
 ]
@@ -938,7 +938,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-dng"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "rayon",
  "thiserror 2.0.20",
@@ -947,7 +947,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-dnx"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-bitstream",
  "rayon",
@@ -957,7 +957,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-export"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-aac",
  "filmcraft-apv",
@@ -987,7 +987,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-flac"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-bitstream",
  "thiserror 2.0.20",
@@ -996,7 +996,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-frame"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-color",
  "filmcraft-time",
@@ -1007,7 +1007,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-geom"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "serde",
 ]
@@ -1015,7 +1015,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-h264"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-bitstream",
  "rayon",
@@ -1025,7 +1025,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-h264enc"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-bitstream",
  "rayon",
@@ -1035,7 +1035,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-hevc"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-bitstream",
  "rayon",
@@ -1045,7 +1045,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-isobmff"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-bitstream",
  "thiserror 2.0.20",
@@ -1054,12 +1054,12 @@ dependencies = [
 [[package]]
 name = "filmcraft-matroska"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 
 [[package]]
 name = "filmcraft-media"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-color",
  "filmcraft-dng",
@@ -1074,7 +1074,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-mpa"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-bitstream",
  "thiserror 2.0.20",
@@ -1083,7 +1083,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-mpeg2v"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "rayon",
  "thiserror 2.0.20",
@@ -1092,7 +1092,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-mpegts"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "thiserror 2.0.20",
 ]
@@ -1100,22 +1100,22 @@ dependencies = [
 [[package]]
 name = "filmcraft-mxf"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 
 [[package]]
 name = "filmcraft-ogg"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 
 [[package]]
 name = "filmcraft-opus"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 
 [[package]]
 name = "filmcraft-platform"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-bitstream",
  "filmcraft-codecs",
@@ -1138,7 +1138,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-project"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-color",
  "filmcraft-geom",
@@ -1152,7 +1152,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-prores"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-bitstream",
  "rayon",
@@ -1162,7 +1162,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-render"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-audio-dsp",
  "filmcraft-captions",
@@ -1181,7 +1181,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-text"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-color",
  "harfrust",
@@ -1194,7 +1194,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-time"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "serde",
 ]
@@ -1202,7 +1202,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-vp8"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "thiserror 2.0.20",
 ]
@@ -1210,7 +1210,7 @@ dependencies = [
 [[package]]
 name = "filmcraft-vp9"
 version = "0.8.0"
-source = "git+https://github.com/monomadic/filmcraft?rev=ad7a14868dd2c8c7ad2780127c5da7305407d897#ad7a14868dd2c8c7ad2780127c5da7305407d897"
+source = "git+https://github.com/monomadic/filmcraft?rev=85543e2399c2ee67bff985ab083a9856209287b1#85543e2399c2ee67bff985ab083a9856209287b1"
 dependencies = [
  "filmcraft-bitstream",
  "rayon",

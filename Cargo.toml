@@ -49,25 +49,25 @@ fastmkv = { git = "https://github.com/monomadic/fastmkv", rev = "dbcd85c93e14ad5
 # Main 10 encoding (branch `abner-hevc-main10`) and one for `MediaSource::video_times`, the frame
 # start times the player's grid is built from (branch `abner-video-times`), until they merge upstream. Metadata, playback, thumbnails and waveforms run
 # in-process, including timeline packet metadata; no FFmpeg/FFprobe runtime helper.
-filmcraft-codecs = { git = "https://github.com/monomadic/filmcraft", rev = "ad7a14868dd2c8c7ad2780127c5da7305407d897" }
-filmcraft-media = { git = "https://github.com/monomadic/filmcraft", rev = "ad7a14868dd2c8c7ad2780127c5da7305407d897" }
-filmcraft-frame = { git = "https://github.com/monomadic/filmcraft", rev = "ad7a14868dd2c8c7ad2780127c5da7305407d897" }
-filmcraft-color = { git = "https://github.com/monomadic/filmcraft", rev = "ad7a14868dd2c8c7ad2780127c5da7305407d897" }
-filmcraft-time = { git = "https://github.com/monomadic/filmcraft", rev = "ad7a14868dd2c8c7ad2780127c5da7305407d897" }
-filmcraft-isobmff = { git = "https://github.com/monomadic/filmcraft", rev = "ad7a14868dd2c8c7ad2780127c5da7305407d897" }
-filmcraft-matroska = { git = "https://github.com/monomadic/filmcraft", rev = "ad7a14868dd2c8c7ad2780127c5da7305407d897" }
-filmcraft-h264 = { git = "https://github.com/monomadic/filmcraft", rev = "ad7a14868dd2c8c7ad2780127c5da7305407d897" }
-filmcraft-hevc = { git = "https://github.com/monomadic/filmcraft", rev = "ad7a14868dd2c8c7ad2780127c5da7305407d897" }
-filmcraft-av1 = { git = "https://github.com/monomadic/filmcraft", rev = "ad7a14868dd2c8c7ad2780127c5da7305407d897" }
-filmcraft-bitstream = { git = "https://github.com/monomadic/filmcraft", rev = "ad7a14868dd2c8c7ad2780127c5da7305407d897" }
-filmcraft-export = { git = "https://github.com/monomadic/filmcraft", rev = "ad7a14868dd2c8c7ad2780127c5da7305407d897" }
-filmcraft-h264enc = { git = "https://github.com/monomadic/filmcraft", rev = "ad7a14868dd2c8c7ad2780127c5da7305407d897" }
-filmcraft-prores = { git = "https://github.com/monomadic/filmcraft", rev = "ad7a14868dd2c8c7ad2780127c5da7305407d897" }
-filmcraft-aac = { git = "https://github.com/monomadic/filmcraft", rev = "ad7a14868dd2c8c7ad2780127c5da7305407d897" }
-filmcraft-avi = { git = "https://github.com/monomadic/filmcraft", rev = "ad7a14868dd2c8c7ad2780127c5da7305407d897" }
-filmcraft-mxf = { git = "https://github.com/monomadic/filmcraft", rev = "ad7a14868dd2c8c7ad2780127c5da7305407d897" }
-filmcraft-mpegts = { git = "https://github.com/monomadic/filmcraft", rev = "ad7a14868dd2c8c7ad2780127c5da7305407d897" }
-filmcraft-mpeg2v = { git = "https://github.com/monomadic/filmcraft", rev = "ad7a14868dd2c8c7ad2780127c5da7305407d897" }
+filmcraft-codecs = { git = "https://github.com/monomadic/filmcraft", rev = "85543e2399c2ee67bff985ab083a9856209287b1" }
+filmcraft-media = { git = "https://github.com/monomadic/filmcraft", rev = "85543e2399c2ee67bff985ab083a9856209287b1" }
+filmcraft-frame = { git = "https://github.com/monomadic/filmcraft", rev = "85543e2399c2ee67bff985ab083a9856209287b1" }
+filmcraft-color = { git = "https://github.com/monomadic/filmcraft", rev = "85543e2399c2ee67bff985ab083a9856209287b1" }
+filmcraft-time = { git = "https://github.com/monomadic/filmcraft", rev = "85543e2399c2ee67bff985ab083a9856209287b1" }
+filmcraft-isobmff = { git = "https://github.com/monomadic/filmcraft", rev = "85543e2399c2ee67bff985ab083a9856209287b1" }
+filmcraft-matroska = { git = "https://github.com/monomadic/filmcraft", rev = "85543e2399c2ee67bff985ab083a9856209287b1" }
+filmcraft-h264 = { git = "https://github.com/monomadic/filmcraft", rev = "85543e2399c2ee67bff985ab083a9856209287b1" }
+filmcraft-hevc = { git = "https://github.com/monomadic/filmcraft", rev = "85543e2399c2ee67bff985ab083a9856209287b1" }
+filmcraft-av1 = { git = "https://github.com/monomadic/filmcraft", rev = "85543e2399c2ee67bff985ab083a9856209287b1" }
+filmcraft-bitstream = { git = "https://github.com/monomadic/filmcraft", rev = "85543e2399c2ee67bff985ab083a9856209287b1" }
+filmcraft-export = { git = "https://github.com/monomadic/filmcraft", rev = "85543e2399c2ee67bff985ab083a9856209287b1" }
+filmcraft-h264enc = { git = "https://github.com/monomadic/filmcraft", rev = "85543e2399c2ee67bff985ab083a9856209287b1" }
+filmcraft-prores = { git = "https://github.com/monomadic/filmcraft", rev = "85543e2399c2ee67bff985ab083a9856209287b1" }
+filmcraft-aac = { git = "https://github.com/monomadic/filmcraft", rev = "85543e2399c2ee67bff985ab083a9856209287b1" }
+filmcraft-avi = { git = "https://github.com/monomadic/filmcraft", rev = "85543e2399c2ee67bff985ab083a9856209287b1" }
+filmcraft-mxf = { git = "https://github.com/monomadic/filmcraft", rev = "85543e2399c2ee67bff985ab083a9856209287b1" }
+filmcraft-mpegts = { git = "https://github.com/monomadic/filmcraft", rev = "85543e2399c2ee67bff985ab083a9856209287b1" }
+filmcraft-mpeg2v = { git = "https://github.com/monomadic/filmcraft", rev = "85543e2399c2ee67bff985ab083a9856209287b1" }
 rayon = "1"
 resvg = { version = "0.45", default-features = false }
 
@@ -76,7 +76,7 @@ resvg = { version = "0.45", default-features = false }
 # need setHasShadow(false)), and the embedded Dock icon.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer"] }
-filmcraft-platform = { git = "https://github.com/monomadic/filmcraft", rev = "ad7a14868dd2c8c7ad2780127c5da7305407d897" }
+filmcraft-platform = { git = "https://github.com/monomadic/filmcraft", rev = "85543e2399c2ee67bff985ab083a9856209287b1" }
 objc2-app-kit = { version = "0.2", features = [
     "NSResponder",
     "NSView",
