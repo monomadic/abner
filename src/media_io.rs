@@ -2447,9 +2447,10 @@ fn mkv_track(
 }
 /// The part of an export in progress that is already a playable Matroska file: the file, the
 /// bytes through the last whole cluster written, and the media time those clusters reach.
-/// The Matroska writer leaves the segment size unknown and writes each cluster whole, starting
-/// a new one at a video keyframe, so every published length ends on a GOP boundary and the
-/// prefix reads as a complete file (no Cues or Duration until the writer finishes).
+/// The Matroska writer leaves the segment size unknown and writes each cluster whole, so every
+/// published length ends on a cluster boundary and the prefix reads as a complete file. It has
+/// no Cues until the writer finishes; its `Info/Duration` is kept at the media written so far
+/// (see [`LiveFile`]).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LiveExport {
     pub path: PathBuf,
@@ -2462,17 +2463,89 @@ pub(crate) type LiveSlot = Arc<Mutex<Option<LiveExport>>>;
 /// `next` is the pts (seconds, f64 bits) of the video frame being written: a cluster is
 /// flushed when that frame starts the next one, so the flushed media ends there. Publishing
 /// stops at the first real seek, which is the writer back-patching its header in `finish`.
+///
+/// The writer puts `Info/Duration = 0` in the header and back-patches it only in `finish`, so
+/// an export that is still running, or that stopped, would claim to last no time at all
+/// (RFC 9559 requires a Duration above zero, and players that believe it show one frame and
+/// stall: Switchblade, 2026-12-16). After each element, the Duration is rewritten in place to
+/// `end`, the end (ns) of every frame handed to the writer before the one being written: a
+/// cluster is flushed when a frame starts the next one, so that is exactly what the file holds.
 struct LiveFile {
     file: std::fs::File,
     pos: u64,
     path: PathBuf,
     live: Option<LiveSlot>,
     next: Arc<std::sync::atomic::AtomicU64>,
+    end: Arc<std::sync::atomic::AtomicU64>,
+    /// File offset of the header's 8-byte `Info/Duration` float.
+    duration_at: Option<u64>,
+    /// The last end written there.
+    patched: u64,
     finishing: bool,
 }
 impl LiveFile {
     fn new(file: std::fs::File, path: PathBuf, live: Option<LiveSlot>) -> Self {
-        Self { file, pos: 0, path, live, next: Arc::new(0f64.to_bits().into()), finishing: false }
+        Self {
+            file,
+            pos: 0,
+            path,
+            live,
+            next: Arc::new(0f64.to_bits().into()),
+            end: Arc::new(0.into()),
+            duration_at: None,
+            patched: 0,
+            finishing: false,
+        }
+    }
+    /// Keep `Info/Duration` at the media the file holds so far.
+    fn patch_duration(&mut self) -> std::io::Result<()> {
+        let end = self.end.load(Ordering::Relaxed);
+        if let Some(at) = self.duration_at
+            && end > self.patched
+        {
+            let ticks = end as f64 / MKV_TIMESTAMP_SCALE as f64;
+            std::os::unix::fs::FileExt::write_all_at(&self.file, &ticks.to_be_bytes(), at)?;
+            self.patched = end;
+        }
+        Ok(())
+    }
+}
+/// Nanoseconds per Matroska tick in Abner's exports: microseconds, the timeline's own unit.
+const MKV_TIMESTAMP_SCALE: u64 = 1000;
+
+/// Offset of the 8-byte `Info/Duration` value in a Matroska header (EBML header, then the
+/// Segment's first children up to `Info`), as `MkvWriter::new` writes it in one piece.
+fn mkv_duration_offset(header: &[u8]) -> Option<usize> {
+    use filmcraft_matroska::{ebml, element_ids as id};
+    let element = |at: usize| -> Option<(u32, usize, Option<u64>)> {
+        let (eid, il) = ebml::read_id(header.get(at..)?)?;
+        let (size, sl) = ebml::read_size(header.get(at + il..)?)?;
+        Some((eid, at + il + sl, size.known()))
+    };
+    let (eid, data, size) = element(0)?;
+    if eid != id::EBML {
+        return None;
+    }
+    let (eid, mut at, _) = element(data + size? as usize)?;
+    if eid != id::SEGMENT {
+        return None;
+    }
+    loop {
+        let (eid, data, size) = element(at)?;
+        let size = size? as usize;
+        if eid == id::INFO {
+            let mut child = data;
+            while child < data + size {
+                let (cid, cdata, csize) = element(child)?;
+                let csize = csize? as usize;
+                if cid == id::DURATION && csize == 8 {
+                    return Some(cdata);
+                }
+                child = cdata + csize;
+            }
+            return None;
+        }
+        at = data + size;
     }
 }
 impl std::io::Write for LiveFile {
@@ -2482,8 +2555,14 @@ impl std::io::Write for LiveFile {
         Ok(n)
     }
     fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        if self.pos == 0 {
+            self.duration_at = mkv_duration_offset(buf).map(|at| at as u64);
+        }
         self.file.write_all(buf)?;
         self.pos += buf.len() as u64;
+        if !self.finishing {
+            self.patch_duration()?;
+        }
         if !self.finishing && let Some(live) = &self.live {
             let end_s = f64::from_bits(self.next.load(Ordering::Relaxed));
             *live.lock().unwrap() = Some(LiveExport { path: self.path.clone(), bytes: self.pos, end_s });
@@ -2562,6 +2641,11 @@ struct MkvSink<'a> {
     file: Option<LiveFile>,
     /// `LiveFile::next` of the file: the pts of the video frame being written.
     next: Arc<std::sync::atomic::AtomicU64>,
+    /// `LiveFile::end` of the file: the end (ns) of the frames written before this one.
+    end: Arc<std::sync::atomic::AtomicU64>,
+    /// The video track's frame duration (ns): its `DefaultDuration`, the frame rate a
+    /// reader gets from the track header instead of from the blocks.
+    frame_ns: Option<u64>,
     title: Option<String>,
     specs: Vec<filmcraft_matroska::TrackSpec>,
     /// Per track: timescale, next decode time and start, in ticks.
@@ -2577,6 +2661,8 @@ impl<'a> MkvSink<'a> {
     fn new(file: LiveFile, meta: &'a SourceMeta, subs: &'a [SubTrack]) -> Self {
         Self {
             next: file.next.clone(),
+            end: file.end.clone(),
+            frame_ns: None,
             file: Some(file),
             title: meta.title.clone(),
             specs: Vec::new(),
@@ -2587,6 +2673,11 @@ impl<'a> MkvSink<'a> {
             cue: vec![0; subs.len()],
             writer: None,
         }
+    }
+    /// Give the video track a `DefaultDuration` of one frame at `fps`.
+    fn frame_rate(mut self, fps: f64) -> Self {
+        self.frame_ns = (fps.is_finite() && fps > 0.).then(|| (1e9 / fps).round() as u64);
+        self
     }
     fn writer(&mut self) -> Result<&mut filmcraft_matroska::MkvWriter<LiveFile>> {
         if self.writer.is_none() {
@@ -2601,7 +2692,7 @@ impl<'a> MkvSink<'a> {
                 self.file.take().context("Matroska writer already finished")?,
                 specs,
                 filmcraft_matroska::MuxOptions {
-                    timestamp_scale: 1000,
+                    timestamp_scale: MKV_TIMESTAMP_SCALE,
                     title: self.title.clone(),
                     ..Default::default()
                 },
@@ -2652,6 +2743,9 @@ impl PacketSink for MkvSink<'_> {
         let mut spec = mkv_track(video, &config.entry, &config.language, self.name(slot))?;
         let start = config.media_start.unwrap_or(0);
         spec.codec_delay_ns = (start as f64 / config.timescale as f64 * 1e9).round() as u64;
+        if video {
+            spec.default_duration_ns = self.frame_ns;
+        }
         self.specs.push(spec);
         self.timing.push((config.timescale, 0, start));
         self.slots.push(slot);
@@ -2672,6 +2766,8 @@ impl PacketSink for MkvSink<'_> {
             .as_mut()
             .unwrap()
             .write_frame(track, pts, sample.is_sync, sample.data, Some(duration))?;
+        let end = (pts.max(0) as u64).saturating_add(duration);
+        self.end.fetch_max(end, Ordering::Relaxed);
         Ok(())
     }
 }
@@ -3524,7 +3620,7 @@ pub(crate) fn pipeline_export_with_inputs(
     let scratch = live.filter(|_| !mkv && !webp).and_then(|live| {
         let path = temp.0.with_extension("live.mkv");
         match std::fs::File::create(&path) {
-            Ok(file) => Some((LiveScratch(path.clone()), MkvSink::new(LiveFile::new(file, path, Some(live.clone())), &no_meta, &[]))),
+            Ok(file) => Some((LiveScratch(path.clone()), MkvSink::new(LiveFile::new(file, path, Some(live.clone())), &no_meta, &[]).frame_rate(info.fps))),
             Err(e) => { log::warn!("live export view: {e}"); None }
         }
     });
@@ -3535,7 +3631,7 @@ pub(crate) fn pipeline_export_with_inputs(
     if webp {
         webp_out = Some(file);
     } else if mkv {
-        mkv_out = Some(MkvSink::new(LiveFile::new(file, temp.0.clone(), live.cloned()), &meta, &subs));
+        mkv_out = Some(MkvSink::new(LiveFile::new(file, temp.0.clone(), live.cloned()), &meta, &subs).frame_rate(info.fps));
     } else {
         mp4_out = Some(mp4::Mp4Writer::new(file, options)?);
     }
@@ -4490,6 +4586,15 @@ mod tests {
                         let extent = live.lock().unwrap().clone().expect("a cluster was published");
                         assert!(extent.end_s >= 1. - 1e-6 && extent.end_s < 20. / 12., "{extent:?}");
                         assert_eq!(extent.path.extension().unwrap(), "mkv");
+                        // The unfinished file states how long it is, and the video's frame
+                        // rate, in its header: a reader that trusts them plays it through.
+                        let file = filmcraft_matroska::open(std::fs::File::open(&extent.path).unwrap()).unwrap();
+                        let held = file.info.duration.unwrap() * file.info.timestamp_scale as f64 / 1e9;
+                        // The clusters end where the next video frame starts; their last frames (video and
+                        // the audio written beside it) last a little past that.
+                        assert!(held >= extent.end_s - 1e-6 && held < extent.end_s + 0.25, "{held} for {extent:?}");
+                        let video = file.tracks.iter().find(|t| t.kind == filmcraft_matroska::TrackKind::Video).unwrap();
+                        assert!(video.default_duration_ns.is_some_and(|ns| ns.abs_diff(83_333_333) < 1000), "{:?}", video.default_duration_ns);
                         let player = crate::player::Player::spawn_prefix(&extent.path, 96, 64, 16 << 20, extent.bytes).unwrap();
                         player.seek(0.5, true);
                         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -5505,7 +5610,7 @@ mod tests {
         let (mut frames, mut pictures) = (0, 0);
         pipeline_export_with_inputs(&Default::default(), &info, &dest, &[(0., 1.)], &[], &registry, &[],
             false, Some(20_000), None, &Default::default(), &Mutex::default(), None,
-            Some(&|| false), None, |f| {
+            Some(&|| false), None, None, |f| {
                 frames += 1;
                 pictures += usize::from(f.has_picture());
                 Ok(())

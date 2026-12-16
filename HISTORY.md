@@ -1,5 +1,20 @@
 # abner — history
 
+## 2026-12-16 — An unfinished MKV export states its length
+
+A `*.export.partial.*.mkv` left by a stopped export showed a thumbnail in Switchblade, no
+metadata, and stalled. The writer put `Info/Duration = 0` in the header and back-patched it
+only in `finish` (RFC 9559 requires a Duration above zero). ffprobe and mpv treat 0 as
+unknown and guess; FilmCraft and fastmkv believe it, so Switchblade computed a one-frame clip.
+
+- **Duration in place.** `LiveFile` finds the header's Duration and rewrites it after every
+  cluster to the end of the frames that cluster closes, so a running or abandoned export says
+  how much it holds. `finish` still writes the final value.
+- **Frame rate.** The video track carries `DefaultDuration` (one frame at the export rate), so
+  a reader gets the rate from the header (fastmkv needs it for Switchblade's fast probe).
+- Test: `a_running_export_is_playable_up_to_its_last_cluster` reads the unfinished file's
+  Duration and DefaultDuration.
+
 ## 2026-12-14 — Edit Mask: opens on Automatic, sidecar masks, no dead end
 
 Asked for after the first pass at the panel:
