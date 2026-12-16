@@ -537,6 +537,27 @@ struct Runner {
     /// loop idles like a paused one: a Poll loop that is presenting 4K
     /// frames answers the OS slowly when it is cmd-tabbed back to.
     focused: bool,
+    /// What the last settled frame put on screen, so an idle beat that
+    /// rebuilds the same picture skips the GPU entirely (`PresentGate`).
+    present_gate: schedule::PresentGate<Look>,
+}
+
+/// Everything in a frame that decides the picture, apart from texture
+/// uploads (which present on their own account). Two equal `Look`s draw
+/// the same pixels, so the second needn't be presented.
+#[derive(PartialEq)]
+struct Look {
+    items: Vec<render::Item>,
+    clear: [f32; 4],
+    badge_pointer: Option<(f32, f32)>,
+    viewport: (f32, f32),
+    scale: f32,
+}
+
+impl Look {
+    fn of(desc: &render::FrameDesc, viewport: (f32, f32), scale: f32) -> Self {
+        Self { items: desc.items.clone(), clear: desc.clear, badge_pointer: desc.badge_pointer, viewport, scale }
+    }
 }
 
 impl Runner {
@@ -566,6 +587,7 @@ impl Runner {
             redraw_at: None,
             occluded: false,
             focused: true,
+            present_gate: schedule::PresentGate::default(),
             header_click: HeaderClick::default(),
         }
     }
@@ -1052,6 +1074,9 @@ impl Runner {
             }
             WindowEvent::Occluded(occluded) => {
                 self.occluded = occluded;
+                // Whatever the screen held across a hide, the first frame
+                // back presents in full rather than trusting it.
+                self.present_gate.invalidate();
                 self.app.set_hidden(occluded);
                 if !occluded {
                     self.animating = true;
@@ -1337,7 +1362,21 @@ impl Runner {
                     Some(app::CropCursor::Text) => CursorIcon::Text,
                     None => CursorIcon::Default,
                 });
+                // An idle beat that rebuilt the picture already on screen
+                // stops here: no encode, no drawable, no present (TASKS.md
+                // item 32). While animating nothing is compared or cloned;
+                // the first frame at rest is remembered.
+                let look = (!desc.animating).then(|| Look::of(&desc, vp, scale));
+                if let Some(look) = &look
+                    && !self.present_gate.must_present(look, desc.has_uploads(), gpu.settled())
+                {
+                    self.animating = false;
+                    self.redraw_at = desc.redraw_at;
+                    self.apply_cmds(event_loop);
+                    return;
+                }
                 gpu.render(&desc, vp);
+                self.present_gate.presented(look);
                 self.animating = desc.animating;
                 self.redraw_at = desc.redraw_at;
                 // The frame laid the focused field out: a click that was
