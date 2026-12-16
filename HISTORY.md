@@ -1,5 +1,25 @@
 # abner — history
 
+## 2026-12-16 — Index and metadata at the front of every export
+
+Rob's rule (CLAUDE.md, "Container layout"): fast seeking on slow drives and in-place metadata
+edits are worth a few KB to a few MB per file, whatever ffmpeg and mkvmerge do by default.
+
+- **Matroska:** the muxer reserves a Void after `Tracks` (FilmCraft `MuxOptions::reserve_bytes`,
+  sized by `front_index::mkv_reserve`); the Cues go there, then `mkv_append` puts Chapters and
+  Tags in the room left (`mkv_place_front`). Attachments still follow the clusters.
+- **MP4/MOV:** the muxer reserves a `free` box after `ftyp` (`reserve_moov`, 64 KiB + 16 bytes a
+  sample); after the chapter/tag passes `front_index::seat_moov` puts the `moov` there with
+  padding after it. A `moov` that outgrows the reserve is seated by shifting the media and
+  patching the chunk offsets.
+- Measured on a 10-minute 60 fps H.264/AAC copy export: `moov` 250 KB in front of a 1.8 MB
+  `free`; the MKV's Cues in front with a 67 KB Void after them; ffmpeg seeks both.
+- `index_appended` read an 8-byte Void size with a `u8` shift that overflowed; the larger
+  SeekHead space made that path live.
+- Tests: `mp4_exports_start_with_their_moov`, `front_index::tests`, and
+  `matroska_track_tags_attachments_and_chapters_are_indexed` checks Cues, Chapters and Tags sit
+  before the first cluster.
+
 ## 2026-12-16 — An unfinished MKV export states its length
 
 A `*.export.partial.*.mkv` left by a stopped export showed a thumbnail in Switchblade, no

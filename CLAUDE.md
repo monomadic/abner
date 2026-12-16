@@ -627,6 +627,40 @@ shadow, a gradient, round-capped lines, a text effect.
   `ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=30 -t 6 -g 30 a.mp4` makes a clip
   (vary `eq=brightness` for a B that actually differs).
 
+## Container layout: index and metadata up front (firm rule)
+
+Rob's decision, 2026-12-16. Every file Abner writes keeps its index and metadata at the
+**front**, in space reserved for them, even where common muxers (ffmpeg, mkvmerge) put them at
+the end by default. A few KB to a few MB per file is a price worth paying for:
+
+- **Fast seeking on slow drives.** A reader must find the seek index in the file's first bytes.
+  An index at the tail costs a far seek before the first real one, which on a network share or
+  a spinning disk is the same stall as an MP4 without faststart.
+- **Fast metadata edits on large files.** A tag, title or chapter edit must fit in padding left
+  for it, so it rewrites a few KB in place, never the whole file.
+
+How each container does it:
+
+- **Matroska:** `MuxOptions::reserve_bytes` reserves a Void after `Tracks`; `finish` writes the
+  Cues there, and `mkv_append` puts Chapters and Tags in the Void left after them
+  (`front_index::mkv_place_front`); what is left over stays as room for edits. Sized by
+  `front_index::mkv_reserve`: 64 KiB plus 24 bytes a cue point (a keyframe every half second, or
+  every frame for all-intra video like ProRes). Only what does not fit (and attachments, which are
+  streamed from the source) goes after the last Cluster.
+- **MP4/MOV:** `WriterOptions::reserve_moov` reserves a `free` box after `ftyp` (ffmpeg's
+  `-moov_size`), sized by `front_index::moov_reserve`: 64 KiB plus 16 bytes a sample (a 10-minute
+  H.264/AAC export measured 3.9). The chapter and tag passes (`finish_mp4`) rebuild the `moov`
+  after the media, then `front_index::seat_moov` moves it into the reserve with a `free` box after
+  it, moving no media. If it does not fit, `seat_moov` shifts the media forward and patches the
+  chunk offsets: the fallback, never the plan.
+- A **partial** file (an export still running or stopped) has no index yet. It must still be
+  valid up to its last whole cluster, with a true `Info/Duration` (see `LiveFile`). MKV is the
+  format that can be read while exporting; MP4/MOV cannot be read until finished (fragmented MP4
+  is ruled out).
+
+Do not "save" the reserve, move the index to the end, or drop the padding to match another
+tool's output. A new container writer follows the same rule.
+
 ## External processor boundary (firm rule)
 
 Committed Abner files must not name, depend on, document, or contain implementation

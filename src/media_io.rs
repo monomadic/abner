@@ -1234,11 +1234,26 @@ fn finish_mp4(path: &Path, chapters: &[ExportChapter], qt_track: bool, tags: &[(
         .write(true)
         .open(path)?;
     let end = file.seek(SeekFrom::End(0))?;
-    let mut moov = vec![0; usize::try_from(end - f.moov_offset)?];
+    let mut head = [0; 8];
+    file.seek(SeekFrom::Start(f.moov_offset))?;
+    file.read_exact(&mut head)?;
+    let moov_len = u32::from_be_bytes(head[..4].try_into()?) as u64;
+    ensure!(&head[4..] == b"moov" && moov_len >= 8 && f.moov_offset + moov_len <= end, "unsupported moov box");
+    let mut moov = vec![0; usize::try_from(moov_len)?];
     file.seek(SeekFrom::Start(f.moov_offset))?;
     file.read_exact(&mut moov)?;
+    // The rebuilt moov (and the chapter samples) go where the moov ends the file, or after
+    // the media when it sits in front: its old place becomes padding, and `seat_moov` puts
+    // it back in front once every pass is done.
+    let rewrite_at = if f.moov_offset + moov_len == end {
+        f.moov_offset
+    } else {
+        file.seek(SeekFrom::Start(f.moov_offset + 4))?;
+        file.write_all(b"free")?;
+        end
+    };
     let boxes = child_boxes(&moov)?;
-    ensure!(boxes.len() == 1 && &boxes[0].0 == b"moov", "moov must end the file");
+    ensure!(boxes.len() == 1 && &boxes[0].0 == b"moov", "malformed moov");
     let children = child_boxes(&boxes[0].1[8..])?;
     let mvhd = children.iter().find(|(k, _)| k == b"mvhd").context("missing mvhd")?.1;
     let movie_ts = u32::from_be_bytes(mvhd[if mvhd[8] == 1 { 28..32 } else { 20..24 }].try_into()?);
@@ -1247,7 +1262,7 @@ fn finish_mp4(path: &Path, chapters: &[ExportChapter], qt_track: bool, tags: &[(
         .filter(|t| matches!(t.kind, mp4::TrackKind::Video | mp4::TrackKind::Audio))
         .map(|t| t.id).collect();
     let (trak, mdat) = if qt_track && !chapters.is_empty() {
-        let (trak, mdat) = chapter_trak(chapters, id, movie_ts, f.moov_offset)?;
+        let (trak, mdat) = chapter_trak(chapters, id, movie_ts, rewrite_at)?;
         (Some(trak), mdat)
     } else { (None, Vec::new()) };
     let mut body = Vec::new();
@@ -1313,7 +1328,7 @@ fn finish_mp4(path: &Path, chapters: &[ExportChapter], qt_track: bool, tags: &[(
     } else if !udta { chpl.extend(&meta_box); }
     if !udta && !chpl.is_empty() { body.extend(box_bytes(b"udta", &chpl)); }
     ensure!(body.len() + 8 < u32::MAX as usize, "chapter metadata exceeds MP4 box size");
-    file.seek(SeekFrom::Start(f.moov_offset))?;
+    file.seek(SeekFrom::Start(rewrite_at))?;
     file.write_all(&mdat)?;
     file.write_all(&box_bytes(b"moov", &body))?;
     let len = file.stream_position()?;
@@ -1446,7 +1461,15 @@ fn text_handlers(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn new_mux(meta: &SourceMeta, path: &Path, dest: &Path) -> Result<mp4::Mp4Writer<std::fs::File>> {
+/// Room for the `moov` of a packet copy of `input`'s samples inside `keeps` (every sample
+/// with `None`): the sample count is known, so the reserve is too.
+fn copy_moov_reserve(input: &Input, keeps: Option<&[(f64, f64)]>) -> u64 {
+    let samples = input.tracks.iter().flat_map(|t| &t.samples)
+        .filter(|s| keeps.is_none_or(|k| k.iter().any(|&(a, b)| s.pts >= a - 1e-6 && s.pts < b + 1e-6)))
+        .count();
+    crate::front_index::moov_reserve_samples(samples as u64)
+}
+fn new_mux(meta: &SourceMeta, path: &Path, dest: &Path, reserve_moov: u64) -> Result<mp4::Mp4Writer<std::fs::File>> {
     let brand = if dest
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("mov"))
@@ -1457,6 +1480,7 @@ fn new_mux(meta: &SourceMeta, path: &Path, dest: &Path) -> Result<mp4::Mp4Writer
     };
     let mut options = mp4::WriterOptions::new(brand);
     options.metadata = meta.mp4.clone();
+    options.reserve_moov = reserve_moov;
     Ok(mp4::Mp4Writer::new(
         std::fs::OpenOptions::new()
             .read(true)
@@ -2351,7 +2375,9 @@ fn export_input(input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], co
     let input = if let Some(work) = &repaired { Input::open(&work.0)? } else { input };
     let copy = crop.is_none();
     let temp = ExportOutput::new(dest)?;
-    let mut mux = new_mux(&meta, &temp.0, dest)?;
+    // The Matroska path remuxes this movie and reserves its own room.
+    let reserve = if mkv { 0 } else { copy_moov_reserve(&input, Some(&spans)) };
+    let mut mux = new_mux(&meta, &temp.0, dest, reserve)?;
     if copy {
         copy_ranges(&input, &mut mux, keeps, &check, false, metadata_edit)?;
     } else {
@@ -2371,6 +2397,9 @@ fn export_input(input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], co
     }
     let tags: &[(String, String)] = if mp4_brand(dest) { &meta.mp4 } else { &[] };
     finish_mp4(&temp.0, chapters, !mkv, tags, native)?;
+    if !mkv {
+        crate::front_index::seat_moov(&temp.0)?;
+    }
     if mkv && let Some(record) = record && let Err(error) = record.mark_movie(path, &temp.0) {
         log::warn!("Could not save remux checkpoint: {error:#}");
     }
@@ -2646,6 +2675,8 @@ struct MkvSink<'a> {
     /// The video track's frame duration (ns): its `DefaultDuration`, the frame rate a
     /// reader gets from the track header instead of from the blocks.
     frame_ns: Option<u64>,
+    /// Bytes reserved after `Tracks` for the Cues and metadata (`MuxOptions::reserve_bytes`).
+    reserve: u64,
     title: Option<String>,
     specs: Vec<filmcraft_matroska::TrackSpec>,
     /// Per track: timescale, next decode time and start, in ticks.
@@ -2663,6 +2694,7 @@ impl<'a> MkvSink<'a> {
             next: file.next.clone(),
             end: file.end.clone(),
             frame_ns: None,
+            reserve: 0,
             file: Some(file),
             title: meta.title.clone(),
             specs: Vec::new(),
@@ -2673,6 +2705,11 @@ impl<'a> MkvSink<'a> {
             cue: vec![0; subs.len()],
             writer: None,
         }
+    }
+    /// Reserve `bytes` after `Tracks` for the index and metadata.
+    fn reserve(mut self, bytes: u64) -> Self {
+        self.reserve = bytes;
+        self
     }
     /// Give the video track a `DefaultDuration` of one frame at `fps`.
     fn frame_rate(mut self, fps: f64) -> Self {
@@ -2694,6 +2731,7 @@ impl<'a> MkvSink<'a> {
                 filmcraft_matroska::MuxOptions {
                     timestamp_scale: MKV_TIMESTAMP_SCALE,
                     title: self.title.clone(),
+                    reserve_bytes: self.reserve,
                     ..Default::default()
                 },
             )?);
@@ -2844,8 +2882,12 @@ fn remux_mkv(
         file,
         tracks,
         filmcraft_matroska::MuxOptions {
-            timestamp_scale: 1000,
+            timestamp_scale: MKV_TIMESTAMP_SCALE,
             title: meta.title.clone(),
+            // A cue point a video keyframe, plus room for chapters, tags and edits.
+            reserve_bytes: crate::front_index::mkv_reserve_points(
+                input.tracks.iter().filter(|t| t.kind == Kind::Video).flat_map(|t| &t.samples).filter(|s| s.key).count() as u64,
+            ),
             ..Default::default()
         },
     )?;
@@ -2964,17 +3006,6 @@ fn mkv_append(
     }
     if !parts.is_empty() || attach {
         use std::io::{Read, Seek, SeekFrom, Write};
-        let mut index = Vec::new();
-        let at = file.seek(SeekFrom::End(0))?;
-        if attach {
-            index.push((id::ATTACHMENTS, at));
-            write_attachments(&mut file, meta.path.as_deref().unwrap(), &meta.attachments)?;
-        }
-        for (element, body) in &parts {
-            index.push((*element, file.stream_position()?));
-            file.write_all(&ebml(*element, body))?;
-        }
-        // The muxer's Segment size must include what was appended.
         file.seek(SeekFrom::Start(0))?;
         let mut head = [0; 128];
         file.read_exact(&mut head)?;
@@ -2983,12 +3014,35 @@ fn mkv_append(
             .position(|b| b == [0x18, 0x53, 0x80, 0x67])
             .context("missing Segment")?
             + 4;
-        let end = file.seek(SeekFrom::End(0))?;
-        let mut size = Vec::new();
-        filmcraft_matroska::ebml::write_size(&mut size, end - (p + 8) as u64, 8);
-        file.seek(SeekFrom::Start(p as u64))?;
-        file.write_all(&size)?;
-        index_appended(&mut file, (p + 8) as u64, &index)?;
+        let data_start = (p + 8) as u64;
+        let mut index = Vec::new();
+        let mut appended = false;
+        // Chapters and Tags go in the room the muxer left after the Cues (CLAUDE.md,
+        // "Container layout"); only what does not fit follows the clusters.
+        for (element, body) in &parts {
+            let bytes = ebml(*element, body);
+            if let Some(at) = crate::front_index::mkv_place_front(&mut file, data_start, &bytes)? {
+                index.push((*element, at));
+            } else {
+                index.push((*element, file.seek(SeekFrom::End(0))?));
+                file.write_all(&bytes)?;
+                appended = true;
+            }
+        }
+        if attach {
+            index.push((id::ATTACHMENTS, file.seek(SeekFrom::End(0))?));
+            write_attachments(&mut file, meta.path.as_deref().unwrap(), &meta.attachments)?;
+            appended = true;
+        }
+        if appended {
+            // The muxer's Segment size must include what was appended.
+            let end = file.seek(SeekFrom::End(0))?;
+            let mut size = Vec::new();
+            filmcraft_matroska::ebml::write_size(&mut size, end - data_start, 8);
+            file.seek(SeekFrom::Start(p as u64))?;
+            file.write_all(&size)?;
+        }
+        index_appended(&mut file, data_start, &index)?;
     }
     Ok(())
 }
@@ -3116,7 +3170,7 @@ fn index_appended(file: &mut std::fs::File, data_start: u64, entries: &[(u32, u6
         let first = *b.first()?;
         let w = first.leading_zeros() as usize + 1;
         let bytes = b.get(..w.min(9))?;
-        (w <= 8).then(|| (bytes[1..].iter().fold((first & (0xff >> w)) as usize, |v, &x| v << 8 | x as usize), w))
+        (w <= 8).then(|| (bytes[1..].iter().fold((first as usize) & (0xff >> w), |v, &x| v << 8 | x as usize), w))
     }
     let len = file.seek(SeekFrom::End(0))?;
     let mut head = vec![0; (len - data_start).min(4096) as usize];
@@ -3266,7 +3320,8 @@ pub(crate) fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: 
     }
     let dest = match target { Some(path) => path.to_owned(), None => repair_destination(path)? };
     let (mut temp, _) = MovieScratch::new(&dest)?;
-    let mut mux = new_mux(&source_meta(&input, path), temp.path(), &dest)?;
+    let reserve = if final_movie { copy_moov_reserve(&input, None) } else { 0 };
+    let mut mux = new_mux(&source_meta(&input, path), temp.path(), &dest, reserve)?;
     let scale = match &input.container {
         Container::Mp4(f) => f.tracks[vi].timescale,
         _ => SCALE,
@@ -3470,6 +3525,9 @@ pub(crate) fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: 
         .map(|(i, c)| ExportChapter::new(c.start, chapters.get(i + 1).map_or(duration, |n| n.start), c.title.clone()))
         .collect();
     add_mp4_chapters(temp.path(), &chapters, false)?;
+    if final_movie {
+        crate::front_index::seat_moov(temp.path())?;
+    }
     let warnings = if final_movie {
         // Internal GOP-repair movies feed another muxer; validate the final export.
         temp.validate().map_err(anyhow::Error::msg)?
@@ -3590,17 +3648,26 @@ pub(crate) fn pipeline_export_with_inputs(
         return reencode_webp(&animation, info, dest, keeps, crop, &inputs.crops, cancel, checkpoint, want_picture, emit).map(|()| Vec::new());
     }
     // WebP has no audio, subtitles or chapters. Video outputs retain available metadata.
-    let (subs, meta) = if webp {
-        (Vec::new(), SourceMeta::default())
+    let (subs, meta, audio_streams) = if webp {
+        (Vec::new(), SourceMeta::default(), 0)
     } else {
         match Input::open(&info.path) {
-            Ok(original) => (subtitle_tracks(&original, keeps, extension == "mkv")?, source_meta(&original, &info.path)),
+            Ok(original) => (
+                subtitle_tracks(&original, keeps, extension == "mkv")?,
+                source_meta(&original, &info.path),
+                original.tracks.iter().filter(|t| t.kind == Kind::Audio).count(),
+            ),
             Err(e) => {
                 log::warn!("{}: subtitles and tags not carried: {e}", info.path.display());
-                (Vec::new(), SourceMeta::default())
+                (Vec::new(), SourceMeta::default(), 1)
             }
         }
     };
+    // Room up front for the index (CLAUDE.md, "Container layout"): one sample per frame,
+    // and an audio packet per 20 ms (AAC's 21.3, Opus's 20) per stream.
+    let seconds: f64 = keeps.iter().map(|(a, b)| b - a).sum();
+    let mut rates = vec![info.fps];
+    rates.extend(std::iter::repeat_n(50., audio_streams));
     let temp = ExportOutput::new(dest)?;
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -3613,6 +3680,7 @@ pub(crate) fn pipeline_export_with_inputs(
         mp4::Brand::Mp4
     });
     options.metadata = meta.mp4.clone();
+    options.reserve_moov = crate::front_index::moov_reserve(seconds, &rates);
     let mkv = extension == "mkv";
     // An MP4/MOV target is unreadable until it is finished: its live view is a scratch
     // Matroska copy of the same packets, beside the working file.
@@ -3620,7 +3688,8 @@ pub(crate) fn pipeline_export_with_inputs(
     let scratch = live.filter(|_| !mkv && !webp).and_then(|live| {
         let path = temp.0.with_extension("live.mkv");
         match std::fs::File::create(&path) {
-            Ok(file) => Some((LiveScratch(path.clone()), MkvSink::new(LiveFile::new(file, path, Some(live.clone())), &no_meta, &[]).frame_rate(info.fps))),
+            Ok(file) => Some((LiveScratch(path.clone()), MkvSink::new(LiveFile::new(file, path, Some(live.clone())), &no_meta, &[]).frame_rate(info.fps)
+                .reserve(crate::front_index::mkv_reserve(seconds, info.fps, prores)))),
             Err(e) => { log::warn!("live export view: {e}"); None }
         }
     });
@@ -3631,7 +3700,8 @@ pub(crate) fn pipeline_export_with_inputs(
     if webp {
         webp_out = Some(file);
     } else if mkv {
-        mkv_out = Some(MkvSink::new(LiveFile::new(file, temp.0.clone(), live.cloned()), &meta, &subs).frame_rate(info.fps));
+        mkv_out = Some(MkvSink::new(LiveFile::new(file, temp.0.clone(), live.cloned()), &meta, &subs).frame_rate(info.fps)
+            .reserve(crate::front_index::mkv_reserve(seconds, info.fps, prores)));
     } else {
         mp4_out = Some(mp4::Mp4Writer::new(file, options)?);
     }
@@ -3882,6 +3952,7 @@ pub(crate) fn pipeline_export_with_inputs(
     text_handlers(&temp.0)?;
     let tags: &[(String, String)] = if mp4_brand(dest) { &meta.mp4 } else { &[] };
     finish_mp4(&temp.0, chapters, true, tags, None)?;
+    crate::front_index::seat_moov(&temp.0)?;
     wait()?;
     let warnings = temp.validate_movie()?;
     temp.publish(dest, None)?;
@@ -4912,6 +4983,32 @@ mod tests {
         let r = fastmkv::read(&rotated).unwrap();
         assert_eq!(r.video().unwrap().video.unwrap().rotation, Some(90.));
     }
+    /// An MP4/MOV export's `moov` comes before its media, with padding after it for edits,
+    /// chapters and tags included (CLAUDE.md, "Container layout").
+    #[test]
+    fn mp4_exports_start_with_their_moov() {
+        let dir = Dir::new("front-moov");
+        let source = dir.0.join("source.mov");
+        fixture(&source);
+        for name in ["copy.mp4", "copy.mov"] {
+            let dest = dir.0.join(name);
+            export(&source, &dest, &[(0., 2.)], true, &[ExportChapter::new(0., 1., "A"), ExportChapter::new(1., 2., "B")], None).unwrap();
+            let bytes = std::fs::read(&dest).unwrap();
+            let mut kinds = Vec::new();
+            let mut at = 0;
+            while at + 8 <= bytes.len() {
+                let size = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+                kinds.push(String::from_utf8_lossy(&bytes[at + 4..at + 8]).into_owned());
+                at += size.max(8);
+            }
+            assert_eq!(&kinds[..3], ["ftyp", "moov", "free"], "{name}: {kinds:?}");
+            assert!(kinds.iter().rposition(|k| k == "moov") == Some(1), "{name}: {kinds:?}");
+            moover::verify::validate_output(&dest).unwrap();
+            let titles = crate::media_metadata::timeline(&dest).unwrap().unwrap().chapters;
+            assert_eq!(titles.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+        }
+    }
+
     #[test]
     fn matroska_track_tags_attachments_and_chapters_are_indexed() {
         let dir = Dir::new("mkvmeta");
@@ -4934,6 +5031,19 @@ mod tests {
         let reader = crate::fc::reader(&out).unwrap();
         let f = filmcraft_matroska::open_with(&reader, &filmcraft_matroska::OpenOptions { index: false, verify_crc: false }).unwrap();
         assert_eq!(f.chapters.iter().flat_map(|e| &e.chapters).filter_map(|c| c.title()).collect::<Vec<_>>(), ["One", "Two"]);
+        // The index and the metadata sit before the media (CLAUDE.md, "Container layout");
+        // the attachment, streamed from the source, follows it.
+        {
+            use filmcraft_matroska::element_ids as id;
+            let bytes = std::fs::read(&out).unwrap();
+            let segment = bytes.windows(4).position(|w| w == [0x18, 0x53, 0x80, 0x67]).unwrap() + 12;
+            let cluster = (bytes.windows(4).position(|w| w == [0x1F, 0x43, 0xB6, 0x75]).unwrap() - segment) as u64;
+            let at = |element| f.seek_head.iter().find(|e| e.id == element).map(|e| e.position).unwrap();
+            for element in [id::CUES, id::CHAPTERS, id::TAGS] {
+                assert!(at(element) < cluster, "{element:x} at {} after the first cluster at {cluster}", at(element));
+            }
+            assert!(at(id::ATTACHMENTS) > cluster);
+        }
         assert_eq!(f.attachments.len(), 1);
         let a = &f.attachments[0];
         assert_eq!((a.name.as_str(), a.media_type.as_str()), ("font.ttf", "application/x-truetype-font"));
