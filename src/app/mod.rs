@@ -3630,10 +3630,16 @@ impl App {
             } else if live_scrub && self.queued_seek.is_some() {
                 Some(self.processor_scrub_changed + PROCESSOR_SCRUB_DWELL)
             } else {
-                let idle = Instant::now() + std::time::Duration::from_millis(
-                    if self.split_preview.as_ref().is_some_and(|p| p.waiting) { 16 } else { 100 });
+                // Housekeeping needs no deadline of its own: the loop's
+                // IDLE_TICK already runs `tick` every 100 ms, and a beat that
+                // changes nothing presents nothing (`schedule::PresentGate`).
+                let split = self.split_preview.as_ref().is_some_and(|p| p.waiting)
+                    .then(|| Instant::now() + std::time::Duration::from_millis(16));
                 // A focused field's caret changes on the half second.
-                Some(self.next_blink().map_or(idle, |blink| blink.min(idle)))
+                match (split, self.next_blink()) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }
             },
         }
     }

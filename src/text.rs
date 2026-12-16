@@ -161,6 +161,12 @@ impl TextCtx {
     /// the renderer the whole texture needs re-uploading. Returns true on
     /// a reset. Only a pathological glyph-size churn ever gets here; a
     /// stream of these in the log is the signature to look for.
+    /// A glyph was refused since the last `begin_frame`: the frame drawn
+    /// with it is missing text, and the next one (after the reset) is not.
+    pub fn refused(&self) -> bool {
+        self.full
+    }
+
     pub fn begin_frame(&mut self) -> bool {
         if !self.full {
             return false;

@@ -1,16 +1,18 @@
 //! The redraw-cadence policy, factored out of the winit event loop so it
-//! is unit-testable. Lifted verbatim from switchblade's `sb-window`
-//! (where a headless benchmark runner drives the same function); abner's
-//! `about_to_wait` is its only caller. The rules are load-bearing — the
-//! occlusion guard is a pegged-core bug — and the tests below pin them.
+//! is unit-testable. Lifted from switchblade's `sb-window`, `PresentGate`
+//! included (where a headless benchmark runner drives the same function);
+//! abner's `about_to_wait` is its only caller. The rules are load-bearing —
+//! the occlusion guard is a pegged-core bug — and the tests below pin them.
 //!
 //! The policy is pure — `Instant`, `Duration`, and three bits of window
 //! state in, a [`NextFrame`] verdict out. No winit, no wgpu, no I/O.
 
 use std::time::{Duration, Instant};
 
-/// Redraw cadence while idle — housekeeping (decoder health, hover
-/// timeouts) without burning CPU on a paused frame.
+/// Housekeeping cadence while idle (decoder health, hover timeouts,
+/// worker results). The beat runs `App::tick`, but a frame that would draw
+/// exactly what is already on screen is never presented ([`PresentGate`]),
+/// so a paused window costs no GPU work and no present.
 pub const IDLE_TICK: Duration = Duration::from_millis(100);
 
 /// Floor on the continuous-redraw interval. Pacing normally comes from
@@ -73,9 +75,139 @@ pub fn next_frame(
     }
 }
 
+/// Decides whether a built frame goes to the GPU, so an idle window stops
+/// re-presenting the same picture ten times a second.
+///
+/// The [`IDLE_TICK`] beat has to run `App::tick` — that is where ingest,
+/// config reload and worker results drain — but until 2026-12-16 every
+/// beat also encoded and presented a full frame, which is what a paused
+/// window's 3–4% CPU went on (TASKS.md item 32). The verdict is read off the frame itself, never
+/// off why the loop woke: a frame presents when it carries uploads, when
+/// its look (item list, clear, viewport, scale) differs from the last one
+/// presented, or when the renderer says the screen isn't settled yet (a
+/// skipped present, a glyph the atlas refused). So housekeeping that changed
+/// nothing on screen costs no present, and any change — however it
+/// arrived — presents on the same beat as before.
+///
+/// Only a settled frame is remembered: a frame built while animating is
+/// recorded with [`PresentGate::presented`]`(None)`, which costs no clone
+/// on the hot path and makes the next frame present unconditionally. The
+/// first frame after motion stops is therefore always presented, and is
+/// the one compared against from then on.
+#[derive(Debug)]
+pub struct PresentGate<T> {
+    last: Option<T>,
+}
+
+impl<T> Default for PresentGate<T> {
+    fn default() -> Self {
+        Self { last: None }
+    }
+}
+
+impl<T: PartialEq> PresentGate<T> {
+    /// Whether a frame with this look must present. `uploads` is any
+    /// texture data the frame carries (thumbnails, a video frame): those
+    /// change what is drawn without changing the list. `settled` is the
+    /// renderer's word that the last present is complete.
+    pub fn must_present(&self, look: &T, uploads: bool, settled: bool) -> bool {
+        uploads || !settled || self.last.as_ref() != Some(look)
+    }
+
+    /// Record what was just presented: `Some(look)` for a settled frame
+    /// that later frames may match, `None` while animating.
+    pub fn presented(&mut self, look: Option<T>) {
+        self.last = look;
+    }
+
+    /// Forget the last look, so the next frame presents whatever it is.
+    pub fn invalidate(&mut self) {
+        self.last = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unchanged_idle_frame_is_not_presented_again() {
+        let mut gate = PresentGate::default();
+        // Nothing presented yet: the first frame always goes out.
+        assert!(gate.must_present(&1, false, true));
+        gate.presented(Some(1));
+        // The idle beat rebuilds the same picture: no present.
+        assert!(!gate.must_present(&1, false, true));
+        assert!(!gate.must_present(&1, false, true));
+        // A different picture presents on the same beat.
+        assert!(gate.must_present(&2, false, true));
+    }
+
+    #[test]
+    fn uploads_present_even_when_the_list_is_unchanged() {
+        // A live video frame or a landing thumbnail changes a texture
+        // the same list samples.
+        let mut gate = PresentGate::default();
+        gate.presented(Some(1));
+        assert!(gate.must_present(&1, true, true));
+    }
+
+    #[test]
+    fn an_unsettled_renderer_presents_the_same_list_again() {
+        // The last present was skipped (occluded) or left text for later.
+        let mut gate = PresentGate::default();
+        gate.presented(Some(1));
+        assert!(gate.must_present(&1, false, false));
+    }
+
+    #[test]
+    fn a_frame_after_animation_always_presents() {
+        // Animating frames are recorded as `None` (no clone on the hot
+        // path), so the frame that comes to rest presents even if it
+        // happens to match the last settled look from before the motion.
+        let mut gate = PresentGate::default();
+        gate.presented(Some(1));
+        gate.presented(None);
+        assert!(gate.must_present(&1, false, true));
+        gate.presented(Some(1));
+        assert!(!gate.must_present(&1, false, true));
+    }
+
+    #[test]
+    fn invalidate_forces_the_next_present() {
+        let mut gate = PresentGate::default();
+        gate.presented(Some(1));
+        gate.invalidate();
+        assert!(gate.must_present(&1, false, true));
+    }
+
+    #[test]
+    fn idle_ticks_cost_no_presents_once_settled() {
+        // Ten seconds of idle beats over a static picture: one present
+        // (the first), not a hundred.
+        let mut gate = PresentGate::default();
+        let t0 = Instant::now();
+        let mut last = t0;
+        let mut now = t0;
+        let mut presents = 0;
+        let mut beats = 0;
+        while now <= t0 + Duration::from_secs(10) {
+            match next_frame(false, false, None, last, now) {
+                NextFrame::Now { poll } => {
+                    assert!(!poll, "idle must not re-arm Poll");
+                    beats += 1;
+                    last = now;
+                    if gate.must_present(&"static", false, true) {
+                        presents += 1;
+                        gate.presented(Some("static"));
+                    }
+                }
+                NextFrame::At(t) => now = t,
+            }
+        }
+        assert_eq!(beats, 100, "housekeeping still runs at IDLE_TICK");
+        assert_eq!(presents, 1);
+    }
 
     #[test]
     fn animating_visible_redraws_continuously_once_min_frame_elapses() {

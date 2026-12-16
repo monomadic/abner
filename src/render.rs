@@ -307,7 +307,7 @@ pub struct Upload {
     pub buf: crate::player::Rgba,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RectPx {
     pub x: f32,
     pub y: f32,
@@ -317,7 +317,7 @@ pub struct RectPx {
 
 /// A filled rect: optionally rounded, optionally outlined, optionally
 /// faded out toward its top edge (the transport scrim).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RectItem {
     pub r: RectPx,
     pub color: [f32; 4],
@@ -376,7 +376,7 @@ pub enum VAlign {
 
 /// Chip drawn behind a text run. Sized from the run's real measured
 /// width, so keycaps and pills fit their label exactly.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextBg {
     pub color: [f32; 4],
     pub radius: f32,
@@ -400,7 +400,7 @@ impl TextBg {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TextItem {
     /// Proportional SF Compact Rounded for interface labels.
     pub interface: bool,
@@ -463,6 +463,7 @@ impl TextItem {
     }
 }
 
+#[derive(Clone, PartialEq)]
 pub enum Item {
     /// Scissor subsequent items to this logical rectangle; None restores the surface.
     Clip(Option<RectPx>),
@@ -559,6 +560,14 @@ pub struct FrameDesc {
     pub redraw_at: Option<Instant>,
 }
 
+impl FrameDesc {
+    /// Whether the frame carries texture data: it changes what the items
+    /// sample, so such a frame presents even if the list is unchanged.
+    pub fn has_uploads(&self) -> bool {
+        !self.uploads.is_empty() || self.plate.is_some() || !self.thumbs.is_empty()
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Uniforms {
@@ -620,6 +629,10 @@ struct VideoTex {
 const SELECTION: [f32; 4] = [0.0, 0.349, 1.0, 1.0];
 
 pub struct Gpu {
+    /// The last `render` put a complete picture on screen: it presented,
+    /// and the glyph atlas refused nothing. Until it has, an unchanged
+    /// item list is not a reason to skip a frame (`Gpu::settled`).
+    settled: bool,
     /// The focused field as laid out by the last `render`; empty without one.
     field: FieldLayout,
     /// That field's anchor and horizontal scroll, kept between frames.
@@ -998,6 +1011,7 @@ impl Gpu {
         let mut gpu = Self {
             field: FieldLayout::default(),
             field_scroll: None,
+            settled: false,
             surface,
             device,
             queue,
@@ -1210,6 +1224,7 @@ impl Gpu {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
+        self.settled = false;
     }
 
     pub fn set_scale(&mut self, scale: f32) {
@@ -1358,7 +1373,16 @@ impl Gpu {
         std::mem::take(&mut self.field)
     }
 
+    /// Whether the screen already shows everything the last frame asked
+    /// for, so drawing the same list again would change nothing. False
+    /// after a frame that could not present (occluded, lost surface) or
+    /// whose text the glyph atlas refused, and after a resize.
+    pub fn settled(&self) -> bool {
+        self.settled
+    }
+
     pub fn render(&mut self, desc: &FrameDesc, viewport: (f32, f32)) {
+        self.settled = false;
         self.field = FieldLayout::default();
         let kept_scroll = self.field_scroll.take();
         for up in &desc.uploads {
@@ -2128,6 +2152,7 @@ impl Gpu {
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(surface_tex);
+        self.settled = !self.text.refused();
     }
 }
 
