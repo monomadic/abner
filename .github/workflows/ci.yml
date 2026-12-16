@@ -1,0 +1,59 @@
+# Build and test on every push to main and every pull request.
+#
+# macOS only: rendering uses Metal through wgpu, text uses CoreText, and
+# decoding uses VideoToolbox. `figleaf` is a path dependency on a sibling
+# checkout (`../figleaf`), so both repositories are checked out side by side
+# and the commands run from `abner/`. Private git dependencies (moover) are
+# fetched with the DEPS_TOKEN secret, a fine-grained token with read access
+# to those repositories.
+#
+# Format and clippy are not gated yet: main is not rustfmt-clean and
+# `clippy -D warnings` fails on current stable. Add them once it is clean.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  RUST_BACKTRACE: 1
+
+jobs:
+  check:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: abner
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: abner
+      - uses: actions/checkout@v4
+        with:
+          repository: monomadic/figleaf
+          ref: main
+          path: figleaf
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: abner
+      - name: Authenticate private git dependencies
+        env:
+          DEPS_TOKEN: ${{ secrets.DEPS_TOKEN }}
+        if: env.DEPS_TOKEN != ''
+        run: git config --global url."https://x-access-token:${DEPS_TOKEN}@github.com/monomadic/".insteadOf "https://github.com/monomadic/"
+      # The test suite makes its fixture clips with the ffmpeg CLI.
+      - name: Install ffmpeg
+        run: brew install ffmpeg
+      - name: Build
+        run: cargo build --locked --all-targets
+      - name: Test
+        run: cargo test --locked
