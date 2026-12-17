@@ -124,20 +124,8 @@ capture flags:
 Keys follow, page by page (`?` in the app shows the same table).
 ";
 
-/// Start the host with built-in and externally composed processor factories.
+/// Start the host with the externally composed processor factories.
 pub fn run(registry: abner_processor_api::Registry) -> anyhow::Result<()> {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    let registry = {
-        let mut registry = registry;
-        let defaults = abner_builtin_rife_metal::factories();
-        for factory in defaults {
-            // Older composed launchers may still supply these adapters.
-            if registry.get(&factory.descriptor().id).is_err() {
-                registry.register(factory).map_err(anyhow::Error::msg)?;
-            }
-        }
-        registry
-    };
     if processor_cli::handle(&registry)? { return Ok(()); }
     if pipeline::cli(&registry)? { return Ok(()); }
     env_logger::init();

@@ -1,6 +1,5 @@
 /target
 .DS_Store
 .claude/settings.local.json
-# Track Abner's built-ins, but leave local providers and the launcher untracked.
+# Local providers and the generated launchers stay untracked.
 /plugins/*
-!/plugins/defaults/

@@ -337,22 +337,18 @@ MIT
 
 ## Build-time composition
 
-The library entry point `abner::run(registry)` adds built-in processors to the
-supplied registry. On Apple silicon Macs, standard builds include
-[RIFE Metal](plugins/defaults/rife-metal/README.md).
-RIFE Metal loads its separately installed runtime when selected for
-processing. The experimental API is in `crates/processor-api`, with a
+The library entry point `abner::run(registry)` runs the host with the
+supplied registry; standard builds register no processors. The experimental API is in `crates/processor-api`, with a
 pass-through [Identity example](examples/identity/) for plugin developers.
 A generated launcher can register additional processor crates before calling
 `run`.
 
 Keep that generated project outside the committed tree. Committed host files must
-not identify, document or depend on external processors (generic examples and
-builtins excepted).
+not identify, document or depend on external processors (generic examples
+excepted).
 
 The quick way is **`cargo build-with-plugins [cargo build flags]`**, run from the
-repository root. Abner owns the crates under `plugins/defaults/`. Place any
-additional processor crates or links directly under `plugins/`. Git ignores
+repository root. Place processor crates or links directly under `plugins/`. Git ignores
 these local entries, and `ABNER_PLUGINS` can point elsewhere. The command
 generates a launcher under `plugins/.launcher` that registers every one of them,
 then builds it into `target/<profile>/abner-with-plugins` with the flags you

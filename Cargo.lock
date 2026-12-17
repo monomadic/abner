@@ -23,7 +23,6 @@ name = "abner"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
- "abner-builtin-rife-metal",
  "abner-processing",
  "abner-processor-api",
  "anyhow",
@@ -74,16 +73,6 @@ dependencies = [
  "wgpu",
  "winit",
  "zip",
-]
-
-[[package]]
-name = "abner-builtin-rife-metal"
-version = "0.1.0"
-dependencies = [
- "abner-processor-api",
- "libloading",
- "serde",
- "serde_json",
 ]
 
 [[package]]
