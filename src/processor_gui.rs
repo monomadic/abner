@@ -181,6 +181,9 @@ struct CardDrag {
 
 /// What one Render press covers from the playhead: the button's label, its
 /// name in sentences, and the length as source frames or whole seconds.
+/// Below this canvas width the bar takes a second row: the lengths on the
+/// first, the loop switch and Preview on the second.
+pub(crate) const TWO_ROW_BAR_W: f32 = 440.;
 const LENGTHS: [(&str, &str, u32, u32); 4] = [
     ("1f", "frame", 1, 0),
     ("5f", "5 frames", 5, 0),
@@ -3010,7 +3013,7 @@ impl Panel {
         let mut layout = Canvas::layout(RectPx{x,y:HEADER_H,w:width,h:(Self::bottom(vp)-HEADER_H).max(0.)}, Some(BarPosition::Below),
             Some(TimelineAttachment{x,width,lanes_height:0.,
                 transport_height:75.+if self.log.shown {PROGRESS_H+12.} else {0.}}));
-        if width < 316. && !self.editor_bar && self.active_editor.is_none() {
+        if width < TWO_ROW_BAR_W && !self.editor_bar && self.active_editor.is_none() {
             let extra = 30_f32.min(layout.r.h);
             layout.r.h -= extra;
             let bar = layout.button_bar.as_mut().unwrap();
@@ -3072,17 +3075,30 @@ impl Panel {
         self.log.wheel(dy, panel, self.busy);
         true
     }
+    /// The page's call to action ends the bar: Preview (P), which becomes
+    /// Cancel while a render runs and Redo after one failed.
+    fn preview_button(&self, viewport: PageViewport) -> RectPx {
+        let bar = self.tool_bar(viewport);
+        let c = bar.content();
+        let width = c.w.min(96.);
+        RectPx { x: c.x + c.w - width, y: bar.r.y + bar.r.h - 35., w: width, h: 30. }
+    }
     fn loop_button(&self, viewport: PageViewport) -> RectPx {
         let bar = self.tool_bar(viewport);
         let c = bar.content();
-        let width = c.w.min(154.);
-        RectPx { x: c.x + c.w - width, y: bar.r.y + bar.r.h - 32., w: width, h: 24. }
+        let end = self.preview_button(viewport).x - ButtonBar::GROUP_GAP;
+        let width = (end - c.x).clamp(0., 154.);
+        RectPx { x: end - width, y: bar.r.y + bar.r.h - 32., w: width, h: 24. }
     }
     fn length_button(&self, viewport: PageViewport, i: usize) -> RectPx {
         let bar = self.tool_bar(viewport);
         let c = bar.content();
         let w = ((c.w + 3.) / LENGTHS.len() as f32).min(33.75);
         RectPx { x: c.x + i as f32 * (w - 1.), y: bar.r.y + 8., w, h: 18. }
+    }
+    /// The bar's button: the length is the segmented control beside it.
+    fn bar_preview_label(&self) -> &'static str {
+        if self.busy { "Cancel" } else if self.render_error.is_some() { "Redo" } else { "Preview" }
     }
     fn preview_label(&self) -> &'static str {
         if self.busy { return "Cancel"; }
@@ -3787,6 +3803,10 @@ impl Panel {
         }
         if hit(Self::footer(vp), x, y) { return true; }
         if !self.editor_bar && self.active_editor.is_none() {
+            if hit(self.preview_button(viewport), x, y) {
+                self.activate_preview();
+                return true;
+            }
             if hit(self.loop_button(viewport), x, y) {
                 self.loop_preview = !self.loop_preview;
                 if !self.loop_preview { self.autoplay = None; }
@@ -4644,6 +4664,9 @@ impl Panel {
             ui_label(items, toggle.x, toggle.y + 12., 12., hex_color(0xf4f3ed),
                 "Loop On Previews", Align::Left, switch.x - toggle.x - 4.);
             draw_rail_switch(items, switch, if self.loop_preview { 1. } else { 0. });
+            let preview = self.preview_button(viewport);
+            crate::canvas::ButtonBar::action(items, preview, crate::canvas::BarAction::Preview,
+                self.bar_preview_label(), self.hovered(preview), !self.busy && !self.modifies_video());
         }
         self.draw_progress(items, viewport, r);
         if !self.added.iter().any(|v| *v) { items.push(Item::Rect(RectItem::new(self.progress_panel(viewport), [0.0, 0.0, 0.0, 0.72]))); }
@@ -7646,6 +7669,28 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn bar_preview_ends_the_bar_and_previews_the_frame() {
+        let mut p = populated(registry());
+        p.enter();
+        p.toggle_enabled(0);
+        for (vp, sidebar) in [((1280., 800.), 220.), ((720., 480.), 220.), ((720., 480.), 324.)] {
+            let viewport = PageViewport { sidebar_width: sidebar, ..PageViewport::new(vp, true) };
+            let c = p.tool_bar(viewport).content();
+            let preview = p.preview_button(viewport);
+            assert_eq!(preview.x + preview.w, c.x + c.w, "Preview is the bar's last control");
+            let looped = p.loop_button(viewport);
+            assert!(looped.x + looped.w <= preview.x, "the loop switch sits left of Preview");
+            for i in 0..LENGTHS.len() {
+                let r = p.length_button(viewport, i);
+                let same_row = r.y < looped.y + looped.h && looped.y < r.y + r.h;
+                assert!(!same_row || r.x + r.w <= looped.x, "lengths and loop never overlap at {vp:?}");
+            }
+            assert!(p.click(preview.x + preview.w / 2., preview.y + preview.h / 2., viewport));
+            assert_eq!(p.pending_preview.take(), Some((1, "frame")));
+        }
+    }
+
     #[test]
     fn preview_buttons_leave_room_to_seek_between_wide_sidebars() {
         let p = populated(registry());

@@ -1788,7 +1788,7 @@
             let picture = process.viewer(viewport);
             let bar = process.tool_bar(viewport);
             assert_eq!(bar.r.y, picture.y + picture.h);
-            assert_eq!(bar.r.h, if picture.w < 316. { 70. } else { 40. });
+            assert_eq!(bar.r.h, if picture.w < crate::processor_gui::TWO_ROW_BAR_W { 70. } else { 40. });
         }
     }
 

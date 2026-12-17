@@ -10,7 +10,7 @@ pub(crate) struct ButtonBar {
     pub r: RectPx,
 }
 
-pub(crate) enum BarAction { Crop, Mask, Pipeline, Render, Export, StartExport, AddProcessor }
+pub(crate) enum BarAction { Crop, Mask, Pipeline, Preview, Render, Export, StartExport, AddProcessor }
 
 pub(crate) enum CapStyle { Canvas, Footer, Join, Delete }
 
@@ -402,6 +402,7 @@ impl ButtonBar {
         use crate::render::toolbar_icon_image;
 
         let (key, cap_width, has_icon) = match action {
+            BarAction::Preview => ("P", 22., false),
             BarAction::Render => ("⌘R", 28., false),
             BarAction::Crop => ("C", 22., true),
             BarAction::Mask => ("M", 22., true),
@@ -409,7 +410,7 @@ impl ButtonBar {
             BarAction::Export | BarAction::StartExport => ("⌘E", 28., false),
             BarAction::AddProcessor => ("A", 22., false),
         };
-        let primary = matches!(action, BarAction::StartExport | BarAction::AddProcessor) && !disabled;
+        let primary = matches!(action, BarAction::Preview | BarAction::StartExport | BarAction::AddProcessor) && !disabled;
         let ink = hex_color(if disabled { 0x888482 } else { 0xf4f3ed });
         let fill = if primary {
             if hovered { 0x2874ff } else { 0x0059ff }
