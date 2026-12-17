@@ -212,6 +212,9 @@ fn rasterize_icon(tree: &resvg::usvg::Tree, width: u32, height: u32) -> Vec<u8> 
 const FIGLEAF: usize = usize::MAX;
 
 pub(crate) const SOURCE_NAME_FONT: usize = 4;
+/// The narrowest the clip card's name is squeezed before its transfer badge
+/// (COPY / ENCODE) gives way to it.
+const SOURCE_NAME_MIN_W: f32 = 48.;
 /// SF Pro Rounded Medium (wght 510): the header tabs' labels.
 pub(crate) const HEADER_TAB_FONT: usize = 8;
 const SOURCE_TAG_FONT: usize = 5;
@@ -1779,10 +1782,13 @@ impl Gpu {
                             y = bounds.y + 17.;
                         }
                         if label.is_empty() && !title_row { continue; }
-                        let width = if label.is_empty() { 0. } else {
+                        let mut width = if label.is_empty() { 0. } else {
                             let Ok(metrics) = self.labels.measure(label, style) else { continue };
                             metrics.advance.ceil() as f32 + 6.
                         };
+                        // A narrow card keeps the name: the badge beside it
+                        // goes before the name is ellided to nothing.
+                        if title_row && width + 5. + SOURCE_NAME_MIN_W > bounds.w { width = 0.; }
                         if title_row && let Some(title) = card_title {
                             let offset = if width > 0. { width + 5. } else { 0. };
                             let name = figleaf::Rect::new(x + offset, y, (bounds.w - offset).max(0.), 13.);

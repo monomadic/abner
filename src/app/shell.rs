@@ -467,7 +467,7 @@ impl App {
             out.push(Control::new(
                 l.grip,
                 "",
-                self.rail.show_detail,
+                self.detail_shown(),
                 Action::ToggleDetail,
             ));
         }
