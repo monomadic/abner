@@ -1,0 +1,13 @@
+[package]
+name = "abner-dylib-plugins"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Finds, loads and reloads processor plugin libraries for the Abner host."
+
+[dependencies]
+abner-processor-api = { path = "../processor-api" }
+libloading = "0.8"
+
+[dev-dependencies]
+serde_json = "1"

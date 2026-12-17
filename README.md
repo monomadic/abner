@@ -366,6 +366,14 @@ dependency using `https://github.com/monomadic/abner` and pin a compatible
 revision. The generated launcher patches that SDK dependency to the host's
 local SDK so the registry and plugin share the same Rust types.
 
+**Plugin libraries.** `cargo build-with-plugins --dylib <name>` (or `--dylib all`)
+builds a plugin as a dynamic library instead of linking it in, with no change to
+the plugin. Abner loads libraries from `ABNER_PLUGIN_PATH` (or `plugins/` beside
+its binary) at launch and, in debug builds, reloads one when it changes:
+`--dylibs-only` rebuilds just the libraries for a running Abner to pick up. A
+library and the host must share a toolchain and processor API; a mismatch is
+refused at load with the reason. See [docs/DYLIB-PLUGINS.md](docs/DYLIB-PLUGINS.md).
+
 The launcher is its own package with its own lockfile, so a run changes nothing
 git tracks — not even the root `Cargo.lock` — and the build stamp keeps the real
 commit hash. Plain `cargo build` includes the built-in processors.

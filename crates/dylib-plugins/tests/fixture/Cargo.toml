@@ -1,0 +1,16 @@
+# Built by tests/load.rs into a dynamic library, the way `cargo build-with-plugins
+# --dylib` builds a plugin's generated shim.
+[package]
+name = "abner-dylib-fixture"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+abner-processor-api = { path = "../../../processor-api" }
+serde_json = "1"
+
+[workspace]

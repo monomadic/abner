@@ -1,0 +1,119 @@
+# Plugin libraries
+
+Processors can be loaded from dynamic libraries (`.dylib` on macOS) as well as
+linked in by `cargo build-with-plugins`. The two run side by side: a library
+whose processor ID matches a linked-in one replaces it while the library is
+loaded, and the linked-in one comes back when the library goes.
+
+## Quick start
+
+```sh
+# Link everything as before, but build one plugin as a library:
+cargo build-with-plugins --dylib my-plugin
+./target/debug/abner-with-plugins          # loads target/debug/plugins/*.dylib
+
+# Edit the plugin, then rebuild only its library. A running debug Abner
+# picks it up within about two seconds; the next render uses the new code.
+cargo build-with-plugins --dylib my-plugin --dylibs-only
+
+# Every plugin as a library, so the plain binary needs no composition:
+cargo build-with-plugins --dylib all
+```
+
+`--dylib` takes a plugin's package name (or its crate name), and repeats. No
+change to the plugin is needed: the helper writes a `cdylib` shim under
+`plugins/.launcher/dylibs/<name>` that exports the crate's `factories()`.
+
+## Where Abner looks
+
+| Setting | Effect |
+| --- | --- |
+| `ABNER_PLUGIN_PATH` | Folders to search, separated like `PATH`. First folder wins on an ID clash. When unset, Abner searches `plugins/` beside its executable, which is where `--dylib` builds go. `cargo build-with-plugins` copies into the first folder of this variable when it is set. |
+| `Contents/PlugIns` | Searched last when Abner runs from an app bundle. |
+| `ABNER_PLUGIN_RELOAD` | `1` reloads changed libraries while Abner runs, `0` never does. Default: on in debug builds, off in release builds and inside a bundle. |
+
+Every library loaded, reloaded, refused or overriding a linked-in processor is
+reported on stderr with an `abner:` prefix. `abner --list-processors` shows the
+result.
+
+## Reloading
+
+- A poll thread stats the search folders once a second, which costs nothing
+  measurable. A changed file loads once it looks the same on two polls, so a
+  build still writing it is never opened.
+- Each version is opened from a private copy under `$TMPDIR/abner-plugins/<pid>`.
+  The dynamic loader returns the image it already has for a path, so loading the
+  same path again would give the old code back.
+- Libraries are never unloaded. A session already running keeps the code it was
+  made with; the Process page releases its kept sessions and drops cached
+  previews, so the next render creates new ones from the new library. New
+  processors join the end of the catalog; a removed one stays listed and fails
+  when it runs.
+- Leaking each old version is the price: fine for a development session, and the
+  reason release builds do not reload.
+- A plugin that registers Objective-C classes logs "Class X is implemented in
+  both" on reload. Its classes keep resolving to the first version.
+
+## The boundary, and why it is safe
+
+The library and Abner exchange ordinary Rust trait objects (`Box<dyn Factory>`,
+`Box<dyn Session>`, frames, `serde_json::Value`). A call costs one indirect jump,
+exactly as in a linked build: no copies, no serialisation, no C wrapper types. The
+only costs over static linking are a few milliseconds of `dlopen` per library at
+launch and no inlining or LTO across the boundary, which does not matter for a
+frame-per-call API.
+
+Rust has no stable ABI, so that is only sound between builds that lay the types
+out the same way. `abner_processor_api::dylib` makes it checkable:
+
+- **Fingerprint.** Each library exports `abner_plugin_abi`: compiler version,
+  target, a hash of the processor API's source, and the size and alignment of the
+  types that cross. Abner compares it with its own before calling anything else,
+  and refuses a mismatch with the field that differs ("compiler differs: host
+  rustc 1.97.0, library rustc 1.96.0"). Rebuild the library to fix it.
+- **Panics stay inside the library.** The library has its own copy of `std`, so a
+  panic unwinding into Abner would abort the process. `export_plugin!` wraps every
+  factory and session in `dylib::Guarded`, which runs each call in
+  `catch_unwind`: a panic becomes an `Err`, and a session that panicked refuses
+  every later call.
+- **One allocator.** Memory crosses both ways (a host frame dropped in the plugin,
+  a plugin's `Vec` dropped by the host). Both sides use the system allocator,
+  Rust's default; a plugin library must not set `#[global_allocator]`.
+
+`--dylib` shims are members of the launcher's workspace, so they resolve the same
+dependency versions as the launcher and always match it. A library built some
+other way matches as long as it uses the same toolchain and the same
+`abner-processor-api` source.
+
+This is a same-toolchain contract, right for plugins built from source next to
+Abner. Distributing prebuilt plugins to other people's Abner builds would need a
+stable C ABI (`#[repr(C)]` types, or `stabby`/`abi_stable`) instead; the
+fingerprint check is the point where that would plug in.
+
+## App bundles
+
+`packaging/build-app.sh --with-plugin-libraries` copies every `.dylib` from
+`ABNER_PLUGIN_PATH` (or `target/<profile>/plugins`) into `Contents/PlugIns` before
+signing, and signs each one with the app. Build the libraries with the same
+toolchain first. A library's own non-system dependencies are not rewritten; a
+plugin that needs one bundles it through its `abner-bundle.sh` hook.
+
+For distribution beyond your own machine, the usual macOS rules apply: sign each
+library with the app's Developer ID and hardened runtime, and note that library
+validation refuses a library signed by another team unless the app carries
+`com.apple.security.cs.disable-library-validation`.
+
+## Writing a library by hand
+
+```toml
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+abner-processor-api = { path = "../abner/crates/processor-api" }
+my-plugin = { path = "../my-plugin" }
+```
+
+```rust
+abner_processor_api::export_plugin!(my_plugin::factories);
+```

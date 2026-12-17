@@ -1,5 +1,36 @@
 # abner — history
 
+## 2026-12-17 — Plugin libraries beside build-time composition
+
+Rob asked for dylibs as a near-zero-cost addition to the existing plugin
+infrastructure, both systems running in parallel, starting with one plugin.
+
+- **No plugin changes.** `cargo build-with-plugins --dylib <name>` generates a
+  `cdylib` shim per plugin (`export_plugin!(crate::factories)`) as a member of the
+  launcher's workspace, so it resolves exactly what the launcher does, and copies
+  the library to `ABNER_PLUGIN_PATH` or `target/<profile>/plugins`.
+  `--dylibs-only` skips the launcher.
+- **Rust ABI, checked.** Trait objects cross as in a static build (one indirect
+  call, no copies). `abi_fingerprint` (rustc, target, API source hash, layouts of
+  the crossing types) must match or the library is refused with the differing
+  field. Chosen over `abi_stable`/`stabby` or a C ABI because every plugin is built
+  from source beside Abner; those stay the route to prebuilt third-party plugins.
+- **Panics stay in the library** (`dylib::Guarded`, `catch_unwind` on the library
+  side, sessions poisoned after a panic), since a second `std` cannot unwind into
+  the host.
+- **Reload** (debug builds, `ABNER_PLUGIN_RELOAD`): a 1 s stat poll, a change loads
+  after two identical looks, from a private copy (dyld hands back the old image
+  for a known path). Libraries are never unloaded. `Panel::sync_catalog` updates
+  the Process catalog in place, releases kept sessions, and `chain_key` carries
+  the generation so cached previews of the old code are not reused.
+- **Bundles**: `build-app.sh --with-plugin-libraries` copies them into
+  `Contents/PlugIns` before signing; Abner searches there last.
+
+Tests: `crates/dylib-plugins/tests/load.rs` builds a real library and covers
+load, a call across, a panic, reload under a new ID, and the built-in factory
+restored; guard and fingerprint unit tests in the API; `sync_catalog`; the
+helper's shim generation. Linux only so far: not yet run on the Mac.
+
 ## 2026-12-16 — 32. A paused window stops re-presenting the same frame
 
 TASKS.md item 32: a paused `--mask` window on a 720p clip used 3 to 4% CPU, the

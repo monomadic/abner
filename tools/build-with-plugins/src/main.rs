@@ -31,6 +31,16 @@
 //! already set wins wherever the hook writes `${VAR:-default}`.
 //!
 //! `ABNER_PLUGINS` overrides the plugin directory.
+//!
+//! `--dylib <name>` (repeatable; `all` for every plugin) builds that plugin as a
+//! dynamic library instead of linking it in: a generated `cdylib` shim under
+//! `plugins/.launcher/dylibs/<name>` calls `export_plugin!` on the crate's
+//! `factories`, in the launcher's own workspace, so it resolves the same
+//! dependency versions and processor API as the launcher. The library is copied
+//! to the first folder of `ABNER_PLUGIN_PATH`, or to `plugins/` beside the binary,
+//! where Abner loads it at start and, in a debug build, reloads it when it
+//! changes. `--dylibs-only` rebuilds just the libraries, for a running Abner to
+//! pick up (docs/DYLIB-PLUGINS.md).
 
 use anyhow::{Context, Result, bail, ensure};
 use std::path::{Path, PathBuf};
@@ -47,11 +57,12 @@ fn main() -> Result<()> {
         .to_path_buf();
     let configured = std::env::var_os("ABNER_PLUGINS").map(PathBuf::from);
     let plugins = plugin_directory(&root, &std::env::current_dir()?, configured.as_deref());
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let cli = args.iter().any(|a| a == "--cli");
-    args.retain(|a| a != "--cli");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Options { cli, dylibs: wanted, dylibs_only, cargo: args } = parse_options(args)?;
 
     let crates = discover(&plugins, configured.is_none())?;
+    let (dylibs, linked) = split_dylibs(crates.iter().collect(), &wanted)?;
+    ensure!(!dylibs_only || !dylibs.is_empty(), "--dylibs-only needs at least one --dylib");
     if crates.is_empty() {
         eprintln!(
             "build-with-plugins: no external plugin crates in {}",
@@ -69,7 +80,7 @@ fn main() -> Result<()> {
     }
 
     let launcher = plugins.join(if cli { ".cli-launcher" } else { ".launcher" });
-    write_launcher_mode(&root, &launcher, &crates, cli)?;
+    write_launcher_full(&root, &launcher, &linked, &dylibs, cli)?;
 
     let hook_env = build_hook_env(&plugins)?;
 
@@ -83,6 +94,7 @@ fn main() -> Result<()> {
         .arg(launcher.join("Cargo.toml"))
         .arg("--target-dir")
         .arg(&target_dir)
+        .args(package_selection(&dylibs, dylibs_only))
         .args(&args)
         .status()
         .context("failed to run cargo")?;
@@ -91,6 +103,28 @@ fn main() -> Result<()> {
     }
 
     let bin = output_binary(&target_dir, &args);
+    if !dylibs.is_empty() {
+        let dest = match std::env::var_os("ABNER_PLUGIN_PATH")
+            .and_then(|v| std::env::split_paths(&v).find(|p| !p.as_os_str().is_empty()))
+        {
+            Some(dir) => std::env::current_dir()?.join(dir),
+            None => bin.with_file_name("plugins"),
+        };
+        std::fs::create_dir_all(&dest).with_context(|| format!("creating {}", dest.display()))?;
+        for plugin in &dylibs {
+            let file = dylib_file(plugin);
+            let built = bin.with_file_name(&file);
+            ensure!(built.is_file(), "cargo succeeded but no library at {}", built.display());
+            install(&built, &dest.join(&file))?;
+            eprintln!("build-with-plugins: {} -> {}", plugin.name, dest.join(&file).display());
+        }
+        if std::env::var_os("ABNER_PLUGIN_PATH").is_none() {
+            eprintln!("build-with-plugins: Abner finds these beside its binary; set ABNER_PLUGIN_PATH to keep them elsewhere");
+        }
+    }
+    if dylibs_only {
+        return Ok(());
+    }
     let bin = if cli {
         bin.with_file_name("abner-process")
     } else {
@@ -355,7 +389,11 @@ fn build_hook_env(plugins: &Path) -> Result<Vec<(std::ffi::OsString, std::ffi::O
 fn write_launcher(root: &Path, launcher: &Path, crates: &[Plugin]) -> Result<()> {
     write_launcher_mode(root, launcher, crates, false)
 }
+#[cfg(test)]
 fn write_launcher_mode(root: &Path, launcher: &Path, crates: &[Plugin], cli: bool) -> Result<()> {
+    write_launcher_full(root, launcher, &crates.iter().collect::<Vec<_>>(), &[], cli)
+}
+fn write_launcher_full(root: &Path, launcher: &Path, crates: &[&Plugin], dylibs: &[&Plugin], cli: bool) -> Result<()> {
     let version = std::fs::read_to_string(root.join("Cargo.toml"))?
         .parse::<toml::Table>()?
         .get("package")
@@ -378,6 +416,10 @@ fn write_launcher_mode(root: &Path, launcher: &Path, crates: &[Plugin], cli: boo
             "abner-processing".into(),
             path_dep(&root.join("crates/processing")),
         );
+        deps.insert(
+            "abner-dylib-plugins".into(),
+            path_dep(&root.join("crates/dylib-plugins")),
+        );
     } else {
         deps.insert("abner".into(), path_dep(root));
     }
@@ -394,15 +436,22 @@ fn write_launcher_mode(root: &Path, launcher: &Path, crates: &[Plugin], cli: boo
         "name".into(),
         toml::Value::String(if cli { "abner-process" } else { LAUNCHER_NAME }.into()),
     );
-    package.insert("version".into(), toml::Value::String(version));
+    package.insert("version".into(), toml::Value::String(version.clone()));
     package.insert("edition".into(), toml::Value::String("2024".into()));
     package.insert("publish".into(), toml::Value::Boolean(false));
     let mut manifest = toml::Table::new();
     manifest.insert("package".into(), toml::Value::Table(package));
     // Its own workspace: never a member of a parent, so its lockfile stays here.
-    manifest.insert("workspace".into(), toml::Value::Table(toml::Table::new()));
+    // Dynamic-library shims are members, so they resolve exactly what the
+    // launcher does: the fingerprint Abner checks at load then matches.
+    let mut workspace = toml::Table::new();
+    if !dylibs.is_empty() {
+        let members = dylibs.iter().map(|p| toml::Value::String(format!("dylibs/{}", p.name))).collect();
+        workspace.insert("members".into(), toml::Value::Array(members));
+    }
+    manifest.insert("workspace".into(), toml::Value::Table(workspace));
     manifest.insert("dependencies".into(), toml::Value::Table(deps));
-    if crates.iter().any(|plugin| plugin.uses_git_sdk) {
+    if crates.iter().chain(dylibs).any(|plugin| plugin.uses_git_sdk) {
         let sdk = toml::Table::from_iter([(
             "abner-processor-api".into(),
             path_dep(&root.join("crates/processor-api")),
@@ -443,7 +492,9 @@ fn write_launcher_mode(root: &Path, launcher: &Path, crates: &[Plugin], cli: boo
         ));
     }
     main.push_str(if cli {
-        "    abner_processing::cli::run(&registry).map_err(anyhow::Error::msg)\n}\n"
+        "    let mut registry = registry;\n    \
+         abner_dylib_plugins::Loader::from_env(false).load(&mut registry);\n    \
+         abner_processing::cli::run(&registry).map_err(anyhow::Error::msg)\n}\n"
     } else {
         "    abner::run(registry)\n}\n"
     });
@@ -451,7 +502,124 @@ fn write_launcher_mode(root: &Path, launcher: &Path, crates: &[Plugin], cli: boo
     std::fs::create_dir_all(launcher.join("src"))?;
     write_if_changed(&launcher.join("Cargo.toml"), &manifest_text)?;
     write_if_changed(&launcher.join("src/main.rs"), &main)?;
+    for plugin in dylibs {
+        write_dylib_shim(root, &launcher.join("dylibs").join(&plugin.name), plugin, &version)?;
+    }
     Ok(())
+}
+
+/// The `cdylib` that exports one plugin's factories.
+fn write_dylib_shim(root: &Path, dir: &Path, plugin: &Plugin, version: &str) -> Result<()> {
+    let path_dep = |p: &Path| toml::Value::Table(toml::Table::from_iter([(
+        "path".to_string(),
+        toml::Value::String(p.to_string_lossy().into_owned()),
+    )]));
+    let manifest: toml::Table = toml::Table::from_iter([
+        (
+            "package".to_string(),
+            toml::Value::Table(toml::Table::from_iter([
+                ("name".to_string(), toml::Value::String(format!("abner-plugin-{}", plugin.name))),
+                ("version".to_string(), toml::Value::String(version.into())),
+                ("edition".to_string(), toml::Value::String("2024".into())),
+                ("publish".to_string(), toml::Value::Boolean(false)),
+            ])),
+        ),
+        (
+            "lib".to_string(),
+            toml::Value::Table(toml::Table::from_iter([(
+                "crate-type".to_string(),
+                toml::Value::Array(vec![toml::Value::String("cdylib".into())]),
+            )])),
+        ),
+        (
+            "dependencies".to_string(),
+            toml::Value::Table(toml::Table::from_iter([
+                ("abner-processor-api".to_string(), path_dep(&root.join("crates/processor-api"))),
+                (plugin.name.clone(), path_dep(&plugin.path)),
+            ])),
+        ),
+    ]);
+    std::fs::create_dir_all(dir.join("src"))?;
+    write_if_changed(
+        &dir.join("Cargo.toml"),
+        &format!("# Generated by `cargo build-with-plugins --dylib`; edits are overwritten.\n{}", toml::to_string(&manifest)?),
+    )?;
+    write_if_changed(
+        &dir.join("src/lib.rs"),
+        &format!(
+            "//! Generated by `cargo build-with-plugins --dylib`; edits are overwritten.\n\
+             abner_processor_api::export_plugin!({}::factories);\n",
+            plugin.ident()
+        ),
+    )
+}
+
+/// The file name cargo gives a plugin's shim library on this platform.
+fn dylib_file(plugin: &Plugin) -> String {
+    format!(
+        "{}abner_plugin_{}.{}",
+        std::env::consts::DLL_PREFIX,
+        plugin.ident(),
+        std::env::consts::DLL_EXTENSION
+    )
+}
+
+/// Copies through a temporary name and renames over `dest`: a running Abner
+/// never sees a half-written library, and the file it may have mapped is left
+/// alone instead of rewritten in place.
+fn install(built: &Path, dest: &Path) -> Result<()> {
+    let tmp = dest.with_extension("partial");
+    std::fs::copy(built, &tmp).with_context(|| format!("copying {} to {}", built.display(), tmp.display()))?;
+    std::fs::rename(&tmp, dest).with_context(|| format!("installing {}", dest.display()))
+}
+
+struct Options {
+    cli: bool,
+    dylibs: Vec<String>,
+    dylibs_only: bool,
+    /// Everything else, passed to `cargo build`.
+    cargo: Vec<String>,
+}
+
+fn parse_options(args: Vec<String>) -> Result<Options> {
+    let mut o = Options { cli: false, dylibs: Vec::new(), dylibs_only: false, cargo: Vec::new() };
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--cli" => o.cli = true,
+            "--dylibs-only" => o.dylibs_only = true,
+            "--dylib" => o.dylibs.push(it.next().context("--dylib needs a plugin name, or all")?),
+            _ => match a.strip_prefix("--dylib=") {
+                Some(name) => o.dylibs.push(name.to_owned()),
+                None => o.cargo.push(a),
+            },
+        }
+    }
+    ensure!(!(o.cli && o.dylibs_only), "--dylibs-only builds no launcher; drop --cli");
+    Ok(o)
+}
+
+/// Splits the plugins into those built as libraries (`wanted`, by package or
+/// crate name, or `all`) and those linked into the launcher.
+fn split_dylibs<'a>(crates: Vec<&'a Plugin>, wanted: &[String]) -> Result<(Vec<&'a Plugin>, Vec<&'a Plugin>)> {
+    let all = wanted.iter().any(|w| w == "all");
+    for w in wanted.iter().filter(|w| *w != "all") {
+        ensure!(
+            crates.iter().any(|c| &c.name == w || &c.ident() == w),
+            "--dylib {w}: no such plugin (have: {})",
+            crates.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")
+        );
+    }
+    Ok(crates.into_iter().partition(|c| all || wanted.iter().any(|w| w == &c.name || *w == c.ident())))
+}
+
+/// The packages `cargo build` builds: the launcher alone, or with the shims.
+fn package_selection(dylibs: &[&Plugin], only: bool) -> Vec<String> {
+    match (dylibs.is_empty(), only) {
+        (true, _) => Vec::new(),
+        (false, false) => vec!["--workspace".into()],
+        (false, true) => dylibs.iter().flat_map(|p| ["-p".into(), format!("abner-plugin-{}", p.name)]).collect(),
+    }
 }
 
 fn write_if_changed(path: &Path, text: &str) -> Result<()> {
@@ -552,6 +720,37 @@ mod tests {
         assert_eq!(get("HOOK_DIR"), Some(provider.canonicalize().unwrap()));
         assert_eq!(get("HOOK_KEEP"), Some(PathBuf::from("default")));
         assert!(get("PWD").is_none() && get("SHLVL").is_none());
+    }
+    #[test]
+    fn dylib_plugins_leave_the_launcher_for_a_shim() {
+        let f = Fixture::new();
+        let plugins = [
+            Plugin { name: "keep-linked".into(), path: f.0.join("a"), uses_git_sdk: false },
+            Plugin { name: "as-lib".into(), path: f.0.join("b"), uses_git_sdk: true },
+        ];
+        let (dylibs, linked) = split_dylibs(plugins.iter().collect(), &["as_lib".into()]).unwrap();
+        assert_eq!(dylibs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["as-lib"]);
+        assert!(split_dylibs(plugins.iter().collect(), &["nope".into()]).is_err());
+        let launcher = f.0.join(".launcher");
+        std::fs::write(f.0.join("Cargo.toml"), "[package]\nversion = \"1.0.0\"\n").unwrap();
+        write_launcher_full(&f.0, &launcher, &linked, &dylibs, false).unwrap();
+        let main = std::fs::read_to_string(launcher.join("src/main.rs")).unwrap();
+        assert!(main.contains("keep_linked::factories") && !main.contains("as_lib"));
+        let manifest: toml::Table = std::fs::read_to_string(launcher.join("Cargo.toml")).unwrap().parse().unwrap();
+        assert_eq!(manifest["workspace"]["members"].as_array().unwrap()[0].as_str(), Some("dylibs/as-lib"));
+        assert!(manifest["dependencies"].get("as-lib").is_none());
+        assert!(manifest["patch"][SDK_GIT].get("abner-processor-api").is_some(), "the shim's plugin uses the git SDK");
+        let shim = std::fs::read_to_string(launcher.join("dylibs/as-lib/src/lib.rs")).unwrap();
+        assert!(shim.contains("export_plugin!(as_lib::factories)"));
+        let shim: toml::Table = std::fs::read_to_string(launcher.join("dylibs/as-lib/Cargo.toml")).unwrap().parse().unwrap();
+        assert_eq!(shim["lib"]["crate-type"].as_array().unwrap()[0].as_str(), Some("cdylib"));
+        assert_eq!(package_selection(&dylibs, true), ["-p", "abner-plugin-as-lib"]);
+        assert_eq!(package_selection(&dylibs, false), ["--workspace"]);
+    }
+    #[test]
+    fn options_take_dylib_flags_and_pass_the_rest_to_cargo() {
+        let o = parse_options(["--release", "--dylib", "x", "--dylib=y", "--dylibs-only"].map(String::from).to_vec()).unwrap();
+        assert_eq!((o.dylibs, o.dylibs_only, o.cargo), (vec!["x".to_string(), "y".into()], true, vec!["--release".to_string()]));
     }
     #[test]
     fn no_hooks_no_shell() {

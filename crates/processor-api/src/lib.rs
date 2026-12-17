@@ -1,6 +1,7 @@
 //! Streaming CPU frame contracts, including optional host-negotiated layouts.
 //! No media implementation dependencies.
 use serde::{Deserialize, Serialize};
+pub mod dylib;
 mod formats;
 mod spatial;
 pub use formats::*;
@@ -433,6 +434,21 @@ impl Registry {
         }
         self.0.insert(id, factory);
         Ok(())
+    }
+    /// Registers `factory`, replacing and returning any factory with its ID. A
+    /// session already created from the old factory keeps running on it.
+    pub fn replace(&mut self, factory: Box<dyn Factory>) -> Result<Option<Box<dyn Factory>>> {
+        let id = factory.descriptor().id;
+        if id.is_empty() {
+            return Err("empty processor ID".into());
+        }
+        Ok(self.0.insert(id, factory))
+    }
+    pub fn remove(&mut self, id: &str) -> Option<Box<dyn Factory>> {
+        self.0.remove(id)
+    }
+    pub fn contains(&self, id: &str) -> bool {
+        self.0.contains_key(id)
     }
     pub fn descriptors(&self) -> Vec<Descriptor> {
         self.0.values().map(|p| p.descriptor()).collect()

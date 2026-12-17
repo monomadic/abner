@@ -34,6 +34,14 @@
 #   --with-plugins    bundle the launcher `cargo build-with-plugins` composes
 #                      with local plugins/ entries instead of the
 #                      plain binary (same name inside the bundle)
+#   --with-plugin-libraries
+#                     copy the plugin libraries Abner would load (every
+#                      .dylib in ABNER_PLUGIN_PATH, else target/<profile>/plugins
+#                      from `cargo build-with-plugins --dylib`) into
+#                      Contents/PlugIns, signed with the app. They must have
+#                      been built by the same toolchain and processor API as
+#                      this build, or Abner refuses them at launch
+#                      (docs/DYLIB-PLUGINS.md)
 #   --install         copy the built app to /Applications (replacing any
 #                      existing Abner.app there)
 #   --open            launch the app once it's built (or installed)
@@ -54,6 +62,7 @@ BUNDLE_ID="com.abner.app"
 SIGN_IDENTITY="-"   # "-" = ad-hoc; pass --sign "Developer ID Application: ..." for a real one
 WITH_CLI_TOOLS=0
 WITH_PLUGINS=0
+WITH_PLUGIN_LIBRARIES=0
 OPEN_AFTER=0
 INSTALL_AFTER=0
 
@@ -63,10 +72,11 @@ while [ $# -gt 0 ]; do
     --sign) SIGN_IDENTITY="$2"; shift ;;
     --with-cli-tools) WITH_CLI_TOOLS=1 ;;
     --with-plugins) WITH_PLUGINS=1 ;;
+    --with-plugin-libraries) WITH_PLUGIN_LIBRARIES=1 ;;
     --open) OPEN_AFTER=1 ;;
     --install) INSTALL_AFTER=1 ;;
     -h|--help)
-      sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,52p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) echo "unknown arg: $1" >&2; exit 1 ;;
@@ -264,12 +274,42 @@ for dylib in "$FRAMEWORKS"/*.dylib; do
 done
 echo "    bundled $DYLIB_COUNT dylib(s)"
 
+# --- plugin libraries ----------------------------------------------------
+# Abner searches Contents/PlugIns after ABNER_PLUGIN_PATH (crates/dylib-plugins).
+# They go in before the signing pass: changing anything in a signed bundle
+# breaks its seal. A library's own non-system dependencies are not rewritten
+# here; a plugin that needs one bundles it through its abner-bundle.sh hook.
+PLUGIN_LIB_COUNT=0
+if [ "$WITH_PLUGIN_LIBRARIES" = 1 ]; then
+  PLUGINS_DIR="$CONTENTS/PlugIns"
+  rm -rf "$PLUGINS_DIR"
+  mkdir -p "$PLUGINS_DIR"
+  if [ -n "${ABNER_PLUGIN_PATH:-}" ]; then
+    IFS=: read -r -a PLUGIN_SOURCES <<< "$ABNER_PLUGIN_PATH"
+  else
+    PLUGIN_SOURCES=("$ROOT/target/$PROFILE/plugins")
+  fi
+  echo "==> bundling plugin libraries from ${PLUGIN_SOURCES[*]}"
+  for dir in "${PLUGIN_SOURCES[@]}"; do
+    [ -n "$dir" ] || continue
+    for lib in "$dir"/*.dylib; do
+      [ -e "$lib" ] || continue
+      # First folder wins, as at load time.
+      [ -e "$PLUGINS_DIR/${lib##*/}" ] && continue
+      cp "$lib" "$PLUGINS_DIR/"
+      echo "    ${lib##*/}"
+      PLUGIN_LIB_COUNT=$((PLUGIN_LIB_COUNT + 1))
+    done
+  done
+  [ "$PLUGIN_LIB_COUNT" -gt 0 ] || echo "    (none found)"
+fi
+
 # --- codesign ------------------------------------------------------------
 # install_name_tool invalidates any existing signature; an unsigned (or
 # stale-signed) arm64 binary refuses to launch at all, so this step isn't
 # optional even for ad-hoc local builds.
 echo "==> codesigning (identity: $SIGN_IDENTITY)"
-for dylib in "$FRAMEWORKS"/*.dylib; do
+for dylib in "$FRAMEWORKS"/*.dylib "$CONTENTS"/PlugIns/*.dylib; do
   [ -e "$dylib" ] || continue
   codesign --force --sign "$SIGN_IDENTITY" "$dylib"
 done
