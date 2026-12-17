@@ -27,8 +27,13 @@ pub(super) struct RailState {
     /// The rail's focused inspector (the detail panel under the cards):
     /// the grip strip along its top edge folds it down behind the action
     /// row and back, over `DETAIL_SLIDE_S`. The grip stays, so it can be
-    /// reopened.
+    /// reopened. Timeline keeps its own fold (`show_detail_cut`), closed
+    /// by default: the clip card above the rail already names the clip.
     pub(super) show_detail: bool,
+    pub(super) show_detail_cut: bool,
+    /// The page `detail_slide` last followed: a page switch snaps the fold
+    /// to the new page's instead of sliding it.
+    pub(super) detail_cut: bool,
     pub(super) detail_slide: f32,
 }
 
@@ -46,6 +51,8 @@ impl RailState {
             fullscreen_open: false,
             fullscreen_slide: 0.,
             show_detail: true,
+            show_detail_cut: false,
+            detail_cut: false,
             detail_slide: 1.0,
         }
     }
@@ -201,7 +208,14 @@ impl App {
     /// `--no-detail`: the rail's focused inspector folded, as its grip leaves it.
     pub fn set_detail_visible(&mut self, shown: bool) {
         self.rail.show_detail = shown;
-        self.rail.detail_slide = if shown { 1.0 } else { 0.0 };
+        self.rail.show_detail_cut &= shown;
+        self.rail.detail_slide = if self.detail_shown() { 1.0 } else { 0.0 };
+    }
+
+    /// Whether this page's rail inspector is unfolded: Timeline's fold is
+    /// its own and starts closed, the other pages share one that starts open.
+    pub(super) fn detail_shown(&self) -> bool {
+        if self.cut_mode { self.rail.show_detail_cut } else { self.rail.show_detail }
     }
 
     /// Focused inspector (278:609): on its own #0f0f0f ground under the

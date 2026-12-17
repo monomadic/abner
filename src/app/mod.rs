@@ -3353,7 +3353,11 @@ impl App {
         self.rail.slide = toward(self.rail.slide, self.rail.visible);
         self.side_slide = toward(self.side_slide, self.show_inspector);
         let step = dt / DETAIL_SLIDE_S;
-        let target = if self.rail.show_detail { 1.0 } else { 0.0 };
+        let target = if self.detail_shown() { 1.0 } else { 0.0 };
+        if self.rail.detail_cut != self.cut_mode {
+            self.rail.detail_cut = self.cut_mode;
+            self.rail.detail_slide = target;
+        }
         self.rail.detail_slide = if self.rail.detail_slide < target { (self.rail.detail_slide + step).min(target) } else { (self.rail.detail_slide - step).max(target) };
         if self.rail.scroll > 0. { self.rail.scroll = self.source_rail().scroll; }
         self.tick_cut_hot(dt);
@@ -3682,7 +3686,10 @@ impl App {
         let lift = if self.show_ui && self.cut_mode {
             self.frame_detail_extra() + if self.cut_encode_rail() { 26.0 } else { 0.0 }
         } else { 0.0 };
-        Workspace::new(self.vp, self.show_ui, self.cut_mode, self.workspace_mode() == WorkspacePage::Sources, lift, self.rail.slide, self.side_slide, self.rail.detail_slide, self.rail.width)
+        // Until `tick` catches up with a page switch, the fold is the new page's.
+        let detail = if self.rail.detail_cut == self.cut_mode { self.rail.detail_slide }
+            else if self.detail_shown() { 1.0 } else { 0.0 };
+        Workspace::new(self.vp, self.show_ui, self.cut_mode, self.workspace_mode() == WorkspacePage::Sources, lift, self.rail.slide, self.side_slide, detail, self.rail.width)
     }
 
     /// Use the same visible-frame density as the marker renderer, including VFR.
@@ -3944,7 +3951,11 @@ impl App {
                 };
             }
             Action::ToggleInspector => self.show_inspector = !self.show_inspector,
-            Action::ToggleDetail => self.rail.show_detail = !self.rail.show_detail,
+            Action::ToggleDetail => if self.cut_mode {
+                self.rail.show_detail_cut = !self.rail.show_detail_cut;
+            } else {
+                self.rail.show_detail = !self.rail.show_detail;
+            },
             Action::View(_) if self.videos.len() < 2 => {},
             Action::View(mode) => {
                 if self.videos.iter().any(|v|v.input_crop.is_some()) && !matches!(mode,Mode::Overlay|Mode::SideBySide) {self.notify("Use Single or Side by side for cropped sources".into());}
@@ -4022,7 +4033,7 @@ impl App {
             || self.rail.fullscreen_slide != if self.rail.fullscreen_open { 1. } else { 0. }
             || self.rail.slide != if self.rail.visible { 1.0 } else { 0.0 }
             || self.side_slide != if self.show_inspector { 1.0 } else { 0.0 }
-            || self.rail.detail_slide != if self.rail.show_detail { 1.0 } else { 0.0 }
+            || self.rail.detail_slide != if self.detail_shown() { 1.0 } else { 0.0 }
     }
 
     pub fn select_workspace_mode(&mut self, mode: WorkspacePage) {
