@@ -2164,7 +2164,10 @@
             let buttons: Vec<_> = app.view_buttons(canvas).collect();
             assert_eq!(buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(),
                 ["Single", "Wipe", "Blend", "Checker", "Difference", "Side by side"]);
-            for b in buttons {
+            // The row rests on the picture, which a view change can move:
+            // each press finds its button where it is now.
+            for label in buttons.iter().map(|b| b.label.clone()).collect::<Vec<_>>() {
+                let b = app.view_buttons(canvas).find(|b| b.label == label).unwrap();
                 assert!(b.r.x >= canvas.r.x && b.r.x + b.r.w <= canvas.r.x + canvas.r.w);
                 app.mouse_down(b.r.x + b.r.w / 2., b.r.y + b.r.h / 2.);
                 app.mouse_up();
