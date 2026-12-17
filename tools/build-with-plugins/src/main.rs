@@ -127,6 +127,40 @@ fn plugin_directory(root: &Path, cwd: &Path, configured: Option<&Path>) -> PathB
     }
 }
 
+/// Where a plugin link leads, spelled through the provider's own path.
+///
+/// Cargo joins a crate's relative path dependencies to the directory it is
+/// given without resolving links, and two spellings of one crate collide in
+/// the lockfile. A provider checkout that is itself a link (moved to another
+/// volume and linked back into the source folder, say) must therefore be named
+/// through that link: its `../abner` then reaches the same Abner the launcher
+/// uses. The link's target is joined to the link's real parent and `..` is
+/// removed by name. Should a link inside the target make that spelling lead
+/// somewhere else, the fully resolved path is used instead.
+fn resolve_link(link: &Path) -> Result<PathBuf> {
+    let resolved = std::fs::canonicalize(link)
+        .with_context(|| format!("resolving plugin link {}", link.display()))?;
+    let target = std::fs::read_link(link)
+        .with_context(|| format!("reading plugin link {}", link.display()))?;
+    let parent = link
+        .parent()
+        .context("plugin link has no parent")?
+        .canonicalize()
+        .with_context(|| format!("resolving the folder of {}", link.display()))?;
+    let mut spelled = PathBuf::new();
+    for part in parent.join(target).components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                spelled.pop();
+            }
+            other => spelled.push(other),
+        }
+    }
+    let same = spelled.canonicalize().is_ok_and(|real| real == resolved);
+    Ok(if same && !spelled.starts_with(&parent) { spelled } else { resolved })
+}
+
 /// Every immediate subdirectory of `dir` holding a `Cargo.toml`, sorted by
 /// name. Hidden directories (the generated `.launcher`) are skipped.
 fn discover(dir: &Path, allow_missing: bool) -> Result<Vec<Plugin>> {
@@ -156,10 +190,10 @@ fn discover(dir: &Path, allow_missing: bool) -> Result<Vec<Plugin>> {
         let entry_path = path.clone();
         let linked = path.symlink_metadata()?.file_type().is_symlink();
         let path = if linked {
-            std::fs::canonicalize(&path)
-                .with_context(|| format!("resolving plugin link {}", path.display()))?
+            resolve_link(&path)?
         } else {
-            path
+            path.canonicalize()
+                .with_context(|| format!("resolving plugin directory {}", path.display()))?
         };
         let manifest = path.join("Cargo.toml");
         if !manifest.is_file() {
@@ -208,10 +242,6 @@ fn discover(dir: &Path, allow_missing: bool) -> Result<Vec<Plugin>> {
             .and_then(|sdk| sdk.get("git"))
             .and_then(toml::Value::as_str)
             == Some(SDK_GIT);
-        // Resolve provider links before Cargo interprets relative dependencies.
-        let path = path
-            .canonicalize()
-            .with_context(|| format!("resolving plugin directory {}", path.display()))?;
         found.push(Plugin {
             name,
             path,
@@ -613,7 +643,8 @@ mod tests {
         std::os::unix::fs::symlink(&provider, plugins.join("linked")).unwrap();
 
         let crates = discover(&plugins, false).unwrap();
-        assert_eq!(crates[0].path, provider.canonicalize().unwrap());
+        // An absolute link is kept as written: the provider named the way it was linked.
+        assert_eq!(crates[0].path, provider);
         let launcher = plugins.join(".launcher");
         write_launcher(&f.0, &launcher, &crates).unwrap();
         let manifest: toml::Table = std::fs::read_to_string(launcher.join("Cargo.toml"))
@@ -646,6 +677,31 @@ mod tests {
             !crates[0].path.starts_with(&plugins),
             "the link itself must not be the dependency path"
         );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_plugin_in_a_linked_checkout_is_named_through_the_link() {
+        // ~/src/kit -> /Volumes/x/kit: the adapter's ../../host must stay in ~/src.
+        let f = Fixture::new();
+        let volume = f.0.join("volume").join("kit").join("probes").join("adapter");
+        std::fs::create_dir_all(&volume).unwrap();
+        std::fs::write(
+            volume.join("Cargo.toml"),
+            "[package]\nname = \"example-effect\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let src = f.0.join("src");
+        let plugins = src.join("host").join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::os::unix::fs::symlink(f.0.join("volume").join("kit"), src.join("kit")).unwrap();
+        std::os::unix::fs::symlink(
+            Path::new("../../kit/probes/adapter"),
+            plugins.join("adapter"),
+        )
+        .unwrap();
+        let crates = discover(&plugins, false).unwrap();
+        let src = src.canonicalize().unwrap();
+        assert_eq!(crates[0].path, src.join("kit").join("probes").join("adapter"));
     }
     #[test]
     fn absolute_override_is_preserved() {

@@ -2512,15 +2512,20 @@
         let _ = std::fs::create_dir_all(&dir);
         let clip = dir.join("step.mp4");
         if !clip.exists() {
+            // Tests run in parallel and share this file: write it under a
+            // name of this process and thread, then rename it into place, so
+            // no test opens a clip another is still writing.
+            let tmp = dir.join(format!("step.{}.{:?}.mp4", std::process::id(), std::thread::current().id()));
             let ok = Command::new("ffmpeg")
                 .args(["-y", "-v", "error", "-f", "lavfi", "-i"])
                 .arg("testsrc2=duration=4:size=320x180:rate=30")
                 .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "30"])
-                .arg(&clip)
+                .arg(&tmp)
                 .status()
                 .map(|s| s.success())
                 .unwrap_or(false);
             assert!(ok, "failed to generate test clip");
+            std::fs::rename(&tmp, &clip).expect("failed to place test clip");
         }
         Some(clip)
     }
@@ -2616,7 +2621,10 @@
         assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.started));
         app.key(Key::Char('t'));
         assert!(tick_until(&mut app, Duration::from_secs(10), |a| a.cut.as_ref().is_some_and(|c| !c.scanning())));
-        assert!(tick_until(&mut app, Duration::from_secs(5), |a| a.t > 2.3));
+        // 230+ ticks of 10 ms, each sleeping 5 ms: about 1.5 s alone, but a
+        // loaded CI runner (the whole suite on three cores) can take several
+        // times that, so give it room.
+        assert!(tick_until(&mut app, Duration::from_secs(20), |a| a.t > 2.3));
         app.key(Key::Space);
         app.cut_tab = 0;
         for _ in 0..3 { app.tick(0.0, (1280.0, 800.0), 2.0); }

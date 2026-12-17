@@ -16,7 +16,8 @@ from one to the other, keeping its number.
   (switchblade's module, verbatim, with its tests): input wakes are optimistic,
   `animating` decides if the loop stays hot, occluded windows never run the continuous
   path (no vsync present to pace them = pegged core), `MIN_FRAME` floors the Poll
-  cadence, idle ticks at 100ms. `about_to_wait` is the only caller — don't grow a
+  cadence, idle ticks at 100ms run `tick` but present only when the frame changed
+  (`schedule::PresentGate`: uploads, a different `Look`, or `Gpu::settled()` false). `about_to_wait` is the only caller — don't grow a
   second copy of the rules there. Fake fullscreen = `set_simple_fullscreen`. **No window
   border**: macOS Tahoe draws a ~1px contour around every window WITH the window
   shadow, so `setHasShadow(false)` at creation kills it for good, windowed included

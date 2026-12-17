@@ -1,5 +1,36 @@
 # abner — history
 
+## 2026-12-16 — 32. A paused window stops re-presenting the same frame
+
+TASKS.md item 32: a paused `--mask` window on a 720p clip used 3 to 4% CPU, the
+`sample` showing the rest of the main thread in full `Gpu::render`s, because the
+`IDLE_TICK` beat (and `App::tick`'s own idle 100 ms `redraw_at`) ended in a redraw
+that encoded and presented every time.
+
+- **`schedule::PresentGate`** (ported with switchblade PR 4, so the two copies stay
+  the same): the beat still runs `App::tick`, but `RedrawRequested` presents only
+  when the frame carries uploads (`FrameDesc::has_uploads`: video, plate, thumbs),
+  its `Look` (items, clear, badge pointer, viewport, scale) differs from the last
+  frame at rest, or `Gpu::settled()` is false (the last frame didn't present, or
+  the glyph atlas refused a glyph: `TextCtx::refused`). Animating frames are never
+  compared or cloned; the first frame at rest always presents. Occlusion and a
+  surface resize invalidate it. `Item`, `TextItem`, `RectItem`, `RectPx` and
+  `TextBg` derive `PartialEq` for it; `Item::Mask`'s `Arc` compares by pointer
+  first, so a mask is not compared byte by byte.
+- **`App::tick`'s idle 100 ms deadline is gone**: it only duplicated `IDLE_TICK`.
+  The 16 ms split-preview wait and the caret blink stay.
+- **What still relied on the render**, per the item's list: the Export page's
+  progress (`has_jobs`) animates, so it presents; R7's receivers, the processor
+  preview worker and expiring `notify` lines are still polled by `tick` on the
+  beat, and whatever they change on screen changes the items and presents.
+- **A skipped frame does not call `text_layout`**: the field it would report is the
+  one already reported.
+
+Tests: six new in `schedule::tests`, including ten seconds of beats over a static
+picture making one present. Not checked here: the CPU drop itself (abner does not
+build off macOS: figleaf's CoreText backend). Check with `top -pid` and `sample`
+on a paused window and on the launch window.
+
 ## 2026-12-16 — Index and metadata at the front of every export
 
 Rob's rule (CLAUDE.md, "Container layout"): fast seeking on slow drives and in-place metadata
