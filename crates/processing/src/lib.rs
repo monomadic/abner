@@ -124,6 +124,40 @@ pub fn drain_chain(
 
 /// An owned chain for complete streaming jobs. Drop/recreate at cuts or seeks.
 /// Keeps terminal state so failed/finished sessions cannot accidentally be reused.
+/// Raises every session's own token as soon as the job's is raised, so a stage
+/// can stop inside a slow call instead of after it. The GUI's preview and export
+/// workers do the same through their lists of active tokens; this is the
+/// headless chain's. Polls, since a token is a flag with no notification.
+struct CancelLink {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl CancelLink {
+    const POLL: std::time::Duration = std::time::Duration::from_millis(10);
+    fn spawn(job: Cancellation, sessions: Vec<Cancellation>) -> Self {
+        use std::sync::atomic::Ordering;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = std::thread::spawn(move || {
+            while !stopped.load(Ordering::Relaxed) {
+                if job.check().is_err() {
+                    sessions.iter().for_each(Cancellation::cancel);
+                    return;
+                }
+                std::thread::sleep(Self::POLL);
+            }
+        });
+        Self { stop, thread: Some(thread) }
+    }
+}
+impl Drop for CancelLink {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
 pub struct Chain {
     references: source_reference::SourceReferences,
     sessions: Vec<Box<dyn Session>>,
@@ -133,6 +167,7 @@ pub struct Chain {
     closed: bool,
     started: bool,
     plan: Option<negotiation::FormatPlan>,
+    _link: CancelLink,
 }
 impl Chain {
     pub fn new(
@@ -197,6 +232,10 @@ impl Chain {
             }
             sessions.push(session);
         }
+        let link = CancelLink::spawn(
+            cancellation.clone(),
+            sessions.iter().map(|s| s.cancellation()).collect(),
+        );
         Ok(Self {
             references,
             sessions,
@@ -206,6 +245,7 @@ impl Chain {
             closed: false,
             started: false,
             plan: None,
+            _link: link,
         })
     }
     /// Supply the same nominal rates used to declare the chain's output rate.

@@ -115,6 +115,49 @@ fn chain_is_terminal_after_finish_or_failure() {
 }
 
 #[test]
+fn job_cancel_reaches_a_session_inside_its_call() {
+    // A stage whose call runs until its own token is raised, as a slow model that
+    // checks between steps does: the job's cancel must reach it mid-call.
+    struct Slow(Cancellation);
+    impl Session for Slow {
+        fn process(&mut self, _: Frame) -> Result<Vec<Frame>> {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                self.0.check()?;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Err("never cancelled".into())
+        }
+        fn output_dimensions(&self) -> [usize; 2] { [2, 2] }
+        fn cancellation(&self) -> Cancellation { self.0.clone() }
+        fn progress(&self) -> Progress { Progress::default() }
+    }
+    struct SlowFactory;
+    impl Factory for SlowFactory {
+        fn descriptor(&self) -> Descriptor {
+            Descriptor { id: "slow".into(), name: "slow".into(), settings_schema: serde_json::json!({}), presets: vec![] }
+        }
+        fn create(&self, _: usize, _: usize, _: &serde_json::Value) -> Result<Box<dyn Session>> {
+            Ok(Box::new(Slow(Cancellation::default())))
+        }
+    }
+    let mut registry = Registry::default();
+    registry.register(Box::new(SlowFactory)).unwrap();
+    let stages = [Stage { processor: "slow".into(), settings: serde_json::json!({}) }];
+    let job = Cancellation::default();
+    let mut c = Chain::new(&registry, &stages, 2, 2, 1024, job.clone()).unwrap();
+    let raise = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        job.cancel();
+    });
+    let started = std::time::Instant::now();
+    let err = c.process(frame(0)).err().unwrap();
+    raise.join().unwrap();
+    assert_eq!(err, "processor cancelled");
+    assert!(started.elapsed() < std::time::Duration::from_secs(1), "{:?}", started.elapsed());
+}
+
+#[test]
 fn references_follow_the_original_timeline_and_expire_with_the_job() {
     use abner_processor_api::SourceLookup;
     struct Reader(Option<SourceLookup>);
