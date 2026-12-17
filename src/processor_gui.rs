@@ -3451,7 +3451,7 @@ impl Panel {
                     );
                 }
                 items.push(Item::Shape(value_box));
-                self.draw_field_value(items, value_rect, &shown, ink, 2.0, focused);
+                self.draw_field_value(items, value_rect, &shown, ink, 2.0, focused, true);
                 let amount =
                     ((value.as_f64().unwrap_or(min) - min) / (max - min)).clamp(0., 1.) as f32;
                 let track = RectPx { x: row.x, y: row.y + 24., w: row.w, h: 8. };
@@ -3599,7 +3599,7 @@ impl Panel {
                     ),
                 ));
                 let label = if is_choice { self.dropdown_trigger(items, r, DropdownTarget::Setting(i)) } else { r };
-                self.draw_field_value(items, label, &shown, ink, 6.0, focused);
+                self.draw_field_value(items, label, &shown, ink, 6.0, focused, !is_choice);
             }
         }
         items.push(Item::Clip(None));
@@ -3652,8 +3652,12 @@ impl Panel {
         ink: [f32; 4],
         pad: f32,
         editing: bool,
+        typed: bool,
     ) {
-        if editing {
+        // A typed value (text, number) is SF Compact Rounded whether or not
+        // it is being edited, so focusing the field never changes its face.
+        // A choice keeps the mono label.
+        if editing || typed {
             ui_label(
                 items,
                 r.x + r.w / 2.0,
@@ -3664,7 +3668,9 @@ impl Panel {
                 Align::Center,
                 r.w - 2.0 * pad,
             );
-            set_caret(items, &self.text_cursor);
+            if editing {
+                set_caret(items, &self.text_cursor);
+            }
         } else {
             picker::field_label(
                 items,
