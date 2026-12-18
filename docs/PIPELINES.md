@@ -135,7 +135,7 @@ It exits non-zero when it finds nothing.
 
 ## Running a pipeline without the window (planned)
 
-Not built yet; TASKS.md item 34. Rob asked for it on 2026-12-18: Abner should
+Not built yet; TASKS.md item 39. Rob asked for it on 2026-12-18: Abner should
 run a pipeline from the command line without opening the app, or with at most a
 very small window that only shows progress. Everything below is the intended
 shape, not current behaviour.

@@ -20,6 +20,7 @@
 use crate::encode_recovery::{Export, Operation, Recipe};
 use crate::export_page::Container;
 use anyhow::{Context, Result, bail, ensure};
+use frontload::mkv::edit as fastmkv;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};

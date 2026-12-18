@@ -43,7 +43,7 @@ png = "0.18"
 # ../figleaf. Adds no crates beyond wgpu; its CoreText shim is built with clang.
 figleaf = { path = "../figleaf", features = ["wgpu", "text-coretext"] }
 # Matroska tags and display rotation, edited after the remux without touching clusters.
-fastmkv = { git = "https://github.com/monomadic/fastmkv", rev = "dbcd85c93e14ad5f4ff679473e5f5efb065f44fc" }
+frontload = { git = "https://github.com/monomadic/frontload", rev = "2e474634638b5448f09e6d3834ffeaab54ce6405" }
 # FilmCraft's pure-Rust demuxers and decoders with its VideoToolbox path (H.264, HEVC, VP9,
 # AV1 on Apple silicon; `filmcraft-platform` holds the OS FFI). A fork revision carrying the
 # VP9 (storytold/filmcraft#2180) and AV1 (#2608) VideoToolbox decoders and the Cues-driven
@@ -97,7 +97,7 @@ objc2 = "0.5"
 cc = "1"
 
 [dev-dependencies]
-moover = { git = "https://github.com/monomadic/moover", rev = "51e3be9130a7be948042d87f037e0ca25cde1737" }
+moover = { git = "https://github.com/monomadic/frontload", rev = "2e474634638b5448f09e6d3834ffeaab54ce6405" }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 libc = "0.2"

@@ -130,9 +130,37 @@ Effort estimates come from the 2026-09-04 comparison against switchblade.
     the timeline and the export ranges may sit 1.5 s off what is shown. Measure
     that before anything else here; `video_times` could serve both.
 
+34. **[Frontload migration](https://github.com/monomadic/frontload/blob/main/MIGRATION.md) — inspection (F2).**
+    Compare probe and media_metadata results
+    before adopting bounded inspection. Preserve deadlines, colour declarations,
+    processor checks and format fallbacks. Check VFR and item 33's offset.mkv
+    across playback, timeline and export.
+
+35. **Frontload metadata transactions (F3, after F1).** Move title, rotation,
+    tags and chapters to shared transactions. Replace manual reseating in
+    media_io and pipeline after testing exhausted reserve, targeted tags,
+    attachments and multi-generation MKV/WebM pipeline restore. Keep stamp
+    failures as warnings. Evaluate MP4/MOV embedding separately.
+
+36. **Reversible Save through Frontload (F4).** Adopt supported crop, trim and
+    rotation plans per container. Preserve sibling Save and confirmed Save In
+    Place. Reopen with expandable original bounds. Check repeated edits, undo,
+    sync state, packet identity, audio alignment, failure recovery and external
+    playback before enabling each combination.
+
+37. **Frontload streaming exports (F5).** Migrate remux and rendered outputs
+    one mode at a time. Keep GOP decisions and checkpoints here. Test front
+    indexes, conversion losses, cancellation, resume and large-file throughput.
+    Preserve final validation, rejected partials with diagnostics, duration
+    warnings and byte-identical copies.
+
 ## Later
 
-34. **Run a pipeline from the command line** (Rob, 2026-12-18).
+38. **Shared demuxing trial (F6).** Only if the Frontload prototype is viable,
+    compare exact seeks, VFR stepping, synchronized playback, cache behaviour
+    and latency with FilmCraft. Retain frame timing and Main 10 support.
+
+39. **Run a pipeline from the command line** (Rob, 2026-12-18).
     `abner pipeline run FILE…` renders a `.abner-pipeline`, an `.abner-package` or a
     media file's recorded pipeline with no app window: flatten, find the original
     (`--original`, `--search`; never a panel), check, build the `Recipe` and run it
