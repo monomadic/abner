@@ -554,7 +554,7 @@ dependencies = [
 [[package]]
 name = "craft-media"
 version = "0.1.0"
-source = "git+https://github.com/monomadic/frontload?rev=dbe1025e56133c966b8ea282086ee75a2d8dcaed#dbe1025e56133c966b8ea282086ee75a2d8dcaed"
+source = "git+https://github.com/monomadic/frontload?rev=2e474634638b5448f09e6d3834ffeaab54ce6405#2e474634638b5448f09e6d3834ffeaab54ce6405"
 dependencies = [
  "thiserror 2.0.20",
 ]
@@ -806,7 +806,7 @@ checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
 [[package]]
 name = "fastmkv"
 version = "0.1.0"
-source = "git+https://github.com/monomadic/frontload?rev=dbe1025e56133c966b8ea282086ee75a2d8dcaed#dbe1025e56133c966b8ea282086ee75a2d8dcaed"
+source = "git+https://github.com/monomadic/frontload?rev=2e474634638b5448f09e6d3834ffeaab54ce6405#2e474634638b5448f09e6d3834ffeaab54ce6405"
 
 [[package]]
 name = "fastrand"
@@ -1297,7 +1297,7 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 [[package]]
 name = "frontload"
 version = "0.1.0"
-source = "git+https://github.com/monomadic/frontload?rev=dbe1025e56133c966b8ea282086ee75a2d8dcaed#dbe1025e56133c966b8ea282086ee75a2d8dcaed"
+source = "git+https://github.com/monomadic/frontload?rev=2e474634638b5448f09e6d3834ffeaab54ce6405#2e474634638b5448f09e6d3834ffeaab54ce6405"
 dependencies = [
  "craft-media",
  "fastmkv",
@@ -1793,7 +1793,7 @@ dependencies = [
 [[package]]
 name = "moover"
 version = "0.1.0"
-source = "git+https://github.com/monomadic/frontload?rev=dbe1025e56133c966b8ea282086ee75a2d8dcaed#dbe1025e56133c966b8ea282086ee75a2d8dcaed"
+source = "git+https://github.com/monomadic/frontload?rev=2e474634638b5448f09e6d3834ffeaab54ce6405#2e474634638b5448f09e6d3834ffeaab54ce6405"
 dependencies = [
  "mp4-atom",
 ]
@@ -1834,7 +1834,7 @@ dependencies = [
 [[package]]
 name = "mp4tags"
 version = "0.1.0"
-source = "git+https://github.com/monomadic/frontload?rev=dbe1025e56133c966b8ea282086ee75a2d8dcaed#dbe1025e56133c966b8ea282086ee75a2d8dcaed"
+source = "git+https://github.com/monomadic/frontload?rev=2e474634638b5448f09e6d3834ffeaab54ce6405#2e474634638b5448f09e6d3834ffeaab54ce6405"
 dependencies = [
  "anyhow",
  "mp4box",
