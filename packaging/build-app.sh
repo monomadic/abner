@@ -123,7 +123,23 @@ if [ "$WITH_PLUGINS" = 1 ]; then
   # sit in plugins/ and lands in the same target dir under its own name; the
   # bundle still calls it abner-bin, so nothing else below changes.
   echo "==> building $BIN_NAME with plugins ($PROFILE, v$DISPLAY_VERSION)"
-  cargo build-with-plugins $CARGO_PROFILE_FLAG
+  plugin_args=()
+  if [[ -n ${ABNER_DYLIBS:-} ]]; then
+    # Installer names are links, while build-with-plugins expects Cargo packages.
+    read -ra selections <<< "$ABNER_DYLIBS"
+    for link in "${selections[@]}"; do
+      manifest="${ABNER_PLUGINS:-$ROOT/plugins}/$link/Cargo.toml"
+      package=$(awk -F'"' '/^\[/{pkg=($0=="[package]")} pkg && /^name[[:space:]]*=/{print $2; exit}' "$manifest")
+      [[ -n "$package" ]] || { echo "No package name in $manifest" >&2; exit 1; }
+      plugin_args+=(--dylib "$package")
+    done
+    # Only bundle this build's libraries, even after changing the selection.
+    plugin_stage=$(mktemp -d "${TMPDIR:-/tmp}/abner-plugins.XXXXXXXX")
+    trap 'rm -rf "$plugin_stage"' EXIT
+    export ABNER_PLUGIN_PATH="$plugin_stage"
+    WITH_PLUGIN_LIBRARIES=1
+  fi
+  cargo build-with-plugins $CARGO_PROFILE_FLAG "${plugin_args[@]+"${plugin_args[@]}"}"
   BIN="$ROOT/target/$PROFILE/$BIN_NAME-with-plugins"
 else
   echo "==> building $BIN_NAME ($PROFILE, v$DISPLAY_VERSION)"
