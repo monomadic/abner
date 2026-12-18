@@ -272,6 +272,9 @@ mod tests {
         assert!(p.fullscreen_split(vp).is_none());
         p.log_push(LogKind::Error, "boom");
         let (_, log) = p.fullscreen_split(vp).expect("an error keeps the log up");
+        let copy = RenderLog::copy_rect(log, true);
+        assert!(p.fullscreen_log_click(copy.x + 5., copy.y + 5., vp));
+        assert!(p.fullscreen_split(vp).is_some(), "Copy leaves the log up");
         let close = RenderLog::close_rect(log);
         assert!(p.fullscreen_log_click(close.x + 5., close.y + 5., vp));
         assert!(p.fullscreen_split(vp).is_none());

@@ -80,6 +80,8 @@ pub(crate) enum Action {
     Cancel,
     Reveal,
     CloseLog,
+    /// The Render Log's Copy: the whole log onto the pasteboard.
+    CopyLog,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -575,7 +577,7 @@ impl Page {
         let started = self.count > 0 || done > 0.;
         crate::render_log::Head { lamp, state, failed: self.failed && !self.busy(),
             fraction: if self.path.is_some() { Some(1.) } else if running && !started { None } else if self.record.is_some() { Some(done as f32) } else { None },
-            step: None, live, closable, tools: 0. }
+            step: None, live, closable, copyable: true, tools: 0. }
     }
     /// Fullscreen while an export runs: the picture's area and the log's.
     fn fullscreen_split(&self, vp: (f32, f32), dims: (u32, u32)) -> Option<(RectPx, RectPx)> {
@@ -1509,6 +1511,9 @@ impl Page {
         actions.push(self.control(l.follow(), "Follow latest frame", self.following, Action::Follow));
         if l.log.h > 0. {
             actions.push(self.control(RenderLog::close_rect(l.log), "Close log", false, Action::CloseLog));
+            if !self.log.lines.is_empty() {
+                actions.push(self.control(RenderLog::copy_rect(l.log, true), "Copy log", false, Action::CopyLog));
+            }
         }
         if self.record.is_none() { return actions; }
         let card = l.job_card();
@@ -1576,6 +1581,7 @@ impl Page {
                 self.dropdown = Some(crate::dropdown::Dropdown::new(target, labels, Some(self.selected_choice(target))));
             }
             Action::CloseLog => self.log.shown = false,
+            Action::CopyLog => self.log.copy(),
             Action::ToggleQueue => self.queue_fold.toggle(),
             Action::ClearQueue => self.clear_queue(),
             Action::OpenExport(index) => {
@@ -1801,7 +1807,8 @@ impl Page {
             let split = self.fullscreen_split(vp, dims);
             let r = split.map_or(full, |(area, _)| area);
             if let Some((_, panel)) = split {
-                self.log.draw(items, panel, cursor, &self.log_head(false), None);
+                // Fullscreen takes no presses here: no Copy button.
+                self.log.draw(items, panel, cursor, &crate::render_log::Head { copyable: false, ..self.log_head(false) }, None);
                 items.push(Item::Clip(Some(r)));
             }
             if !self.original
@@ -1909,7 +1916,7 @@ impl Page {
                     ButtonBar::primary(items,r,t,hovered,false);
                 }
                 // Drawn with its pane.
-                Action::CloseLog=>{},
+                Action::CloseLog|Action::CopyLog=>{},
                 Action::Follow=>{
                     if r.w > 46. { export_label(items,RectPx{w:r.w-48.,..r},t,12.,ink,false,Align::Right); }
                     let switch=RectPx{x:r.x+r.w-32.,y:r.y+9.,w:32.,h:16.};

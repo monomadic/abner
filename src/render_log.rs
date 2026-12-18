@@ -49,6 +49,8 @@ pub(crate) struct Head {
     /// Time into the job and the line that follows it, while it runs.
     pub live: Option<(f64, String)>,
     pub closable: bool,
+    /// Whether the header carries the Copy button (the owner handles its press).
+    pub copyable: bool,
     /// Width at the header's right end the owner draws its own buttons in.
     pub tools: f32,
 }
@@ -61,11 +63,14 @@ pub(crate) struct RenderLog {
     pub scroll: f32,
     /// Characters a row held when last drawn: what a line wraps to.
     cols: Cell<usize>,
+    /// Copy was pressed and the pointer has not left the button since:
+    /// it reads "Copied" until then.
+    copied: Cell<bool>,
 }
 
 impl Default for RenderLog {
     fn default() -> Self {
-        Self { lines: vec![], shown: false, scroll: 0.0, cols: Cell::new(120) }
+        Self { lines: vec![], shown: false, scroll: 0.0, cols: Cell::new(120), copied: Cell::new(false) }
     }
 }
 
@@ -115,6 +120,30 @@ impl RenderLog {
         if panel.h <= 0.0 { return panel; }
         RectPx { x: panel.x + panel.w - 28.0, y: panel.y + 4.0, w: 22.0, h: 22.0 }
     }
+    /// The header's Copy button: left of the close button when there is
+    /// one, else at the header's right end.
+    pub fn copy_rect(panel: RectPx, closable: bool) -> RectPx {
+        if panel.h <= 0.0 { return panel; }
+        let w = 52.0;
+        let right = if closable { Self::close_rect(panel).x - 6.0 } else { panel.x + panel.w - 8.0 };
+        RectPx { x: right - w, y: panel.y + 5.0, w, h: 20.0 }
+    }
+    /// The whole log as plain text, one line per line, each after its time
+    /// into the job; a blank line before every job but the first.
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        for (n, l) in self.lines.iter().enumerate() {
+            if n > 0 && l.kind == Kind::Start { out.push('\n'); }
+            let tag = match l.kind { Kind::Error => "ERROR ", Kind::Warning if !l.text.starts_with("Warning") => "WARNING ", _ => "" };
+            out.push_str(&format!("{:>7}  {tag}{}\n", stamp(l.at), l.text));
+        }
+        out
+    }
+    /// Put the whole log on the pasteboard. Main thread.
+    pub fn copy(&self) {
+        crate::open::copy_text(&self.text());
+        self.copied.set(true);
+    }
     fn rows(&self, live: bool) -> usize {
         let cols = self.cols.get();
         self.lines.iter().map(|l| wrap_cols(&l.text, cols).len()).sum::<usize>() + live as usize
@@ -156,6 +185,16 @@ impl RenderLog {
             ui_label(items, close.x + close.w / 2.0, close.y + close.h / 2.0 - 0.5, 15.0,
                 hex_color(if over { 0xffffff } else { 0x8a8d92 }), "×", Align::Center, close.w);
             right = close.x - 10.0;
+        }
+        if head.copyable && !self.lines.is_empty() {
+            let copy = Self::copy_rect(r, head.closable);
+            let over = cursor.is_some_and(|(x, y)| crate::app::contains(copy, x, y));
+            if !over { self.copied.set(false); }
+            items.push(Item::Rect(RectItem { radius: 5.0, border_w: 1.0, border_color: hex_color(0x2c2e32),
+                ..RectItem::new(copy, hex_color(if over { 0x26282b } else { 0x18191c })) }));
+            let (label, ink) = if self.copied.get() { ("Copied", GREEN) } else { ("Copy", if over { 0xffffff } else { 0xb8bbc0 }) };
+            ui_label(items, copy.x + copy.w / 2.0, copy.y + copy.h / 2.0, 10.0, hex_color(ink), label, Align::Center, copy.w - 4.0);
+            right = copy.x - 10.0;
         }
         right -= head.tools;
         if !head.state.is_empty() {
@@ -287,6 +326,21 @@ mod tests {
         assert!(log.x >= picture.x + picture.w && log.x + log.w <= vp.0 && log.h > 900.0);
         // The portrait picture keeps its full height: only black gave way.
         assert!((crate::canvas::fit_rect((1080, 1920), picture).h - vp.1).abs() < 0.01);
+    }
+
+    #[test]
+    fn copy_takes_every_line_with_its_time_and_kind() {
+        let mut log = RenderLog::default();
+        log.push(Kind::Start, 0.0, "Render 1");
+        log.push(Kind::Info, 1.25, "decoding\nconverting");
+        log.push(Kind::Error, 2.0, "boom");
+        log.push(Kind::Start, 0.0, "Render 2");
+        assert_eq!(log.text(), "   0.0s  Render 1\n   1.2s  decoding\n   1.2s  converting\n   2.0s  ERROR boom\n\n   0.0s  Render 2\n");
+        let panel = RectPx { x: 0.0, y: 0.0, w: 600.0, h: height(4) };
+        let (copy, close) = (RenderLog::copy_rect(panel, true), RenderLog::close_rect(panel));
+        assert!(copy.x + copy.w <= close.x && copy.y >= panel.y && copy.y + copy.h <= panel.y + HEADER_H);
+        let alone = RenderLog::copy_rect(panel, false);
+        assert!(alone.x > copy.x && alone.x + alone.w <= panel.w);
     }
 
     #[test]
