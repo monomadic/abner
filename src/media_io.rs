@@ -3,6 +3,7 @@ use crate::cut::{Cue, FrameInfo};
 use abner_processing::movie_output::{self, MovieScratch};
 use anyhow::{Context, Result, ensure};
 use filmcraft_isobmff::{self as mp4, CodecConfig, SampleEntry};
+use frontload::mkv::edit as fastmkv;
 use std::{
     path::{Path, PathBuf},
     sync::{

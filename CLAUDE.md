@@ -578,7 +578,7 @@ shadow, a gradient, round-capped lines, a text effect.
   see `docs/NATIVE-MEDIA.md` for supported containers/codecs and preservation limits.
   Timeline packet/chapter/stream metadata is native too; AVI/MXF/MPEG/Y4M/APV adapters
   live in `src/media_packets.rs`. There is no production FFmpeg/FFprobe process. The other non-obvious dependencies are
-  `png`, for the wordmark texture, and `fastmkv` (git-pinned, the user's own crate), which
+  `png`, for the wordmark texture, and Git-pinned Frontload (`mkv::edit` re-exports fastmkv), which
   writes Matroska exports' global tags and display rotation after the mux and reads Matroska
   sources' tags. Track names, track and chapter tags and attachments come from the Filmcraft demuxer
   and are appended by `mkv_append` (after `remux_mkv` for packet-copy and crop exports, after

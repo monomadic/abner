@@ -2765,7 +2765,7 @@ mod tests {
             // ...and the source's subtitles and title.
             let cues = crate::media_io::cues(&dest).unwrap();
             assert_eq!(cues.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["Rendered cue"], "{ext}");
-            let title = if ext == "mkv" { fastmkv::read(&dest).unwrap().title } else {
+            let title = if ext == "mkv" { frontload::mkv::edit::read(&dest).unwrap().title } else {
                 let src = crate::fc::reader(&dest).unwrap();
                 filmcraft_isobmff::open(&src).unwrap().metadata.title().map(str::to_owned)
             };

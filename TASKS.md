@@ -130,9 +130,8 @@ Effort estimates come from the 2026-09-04 comparison against switchblade.
     the timeline and the export ranges may sit 1.5 s off what is shown. Measure
     that before anything else here; `video_times` could serve both.
 
-34. **[Frontload migration](https://github.com/monomadic/frontload/blob/main/MIGRATION.md) — dependency and inspection (F1–F2).**
-    After Switchblade's dependency trial, pin the shared revision and replace
-    direct fastmkv calls via mkv::edit. Compare probe and media_metadata results
+34. **[Frontload migration](https://github.com/monomadic/frontload/blob/main/MIGRATION.md) — inspection (F2).**
+    Compare probe and media_metadata results
     before adopting bounded inspection. Preserve deadlines, colour declarations,
     processor checks and format fallbacks. Check VFR and item 33's offset.mkv
     across playback, timeline and export.

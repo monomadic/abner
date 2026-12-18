@@ -1,5 +1,14 @@
 # abner — history
 
+## 2026-12-19 — 34. Frontload dependency baseline (F1)
+
+Abner now reads and edits Matroska metadata through Frontload's fastmkv
+re-export. The app tests and processing validator use the same revision's
+moover package. Its validator source matches the prior standalone pin.
+The [shared fixtures](https://github.com/monomadic/frontload/blob/main/benchmarks/migration-f1.md)
+cover tags, pipeline lineage and container preservation. Detailed inspection
+remains open under item 34. Playback still uses the same FilmCraft revision.
+
 ## 2026-12-19 — HEVC indirect copy
 
 Indirect copy preserves intact HEVC packets and uses high-bitrate VideoToolbox
