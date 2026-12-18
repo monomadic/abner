@@ -4790,7 +4790,11 @@
         if clip.exists() {
             return Some(clip);
         }
-        let tmp = dir.join(format!("tmp-{name}"));
+        // Tests that share a clip run in parallel: each builds under its own
+        // names and renames into place, so none reads another's half-written file.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let unique = format!("{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let tmp = dir.join(format!("tmp-{unique}-{name}"));
         let tmp_s = tmp.to_str().unwrap();
         let x264 = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"];
         let ok = match name {
@@ -4807,9 +4811,10 @@
             "vfr.mp4" => ffmpeg(&[&["-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30", "-frames:v", "45",
                 "-vf", "setpts='if(lt(N,30),N/30,1+(N-30)/15)/TB'", "-fps_mode", "passthrough"][..], &x264, &["-g", "30", tmp_s]].concat()),
             "offset.mkv" => {
-                let src = dir.join("offset-src.mp4");
+                let src = dir.join(format!("offset-src-{unique}.mp4"));
                 ffmpeg(&[&["-f", "lavfi", "-i", "testsrc2=duration=2:size=160x90:rate=30"][..], &x264, &["-g", "30", src.to_str().unwrap()]].concat())
                     && ffmpeg(&["-i", src.to_str().unwrap(), "-c", "copy", "-output_ts_offset", "1.5", tmp_s])
+                    && { let _ = std::fs::remove_file(&src); true }
             }
             _ => unreachable!("no such R54 clip: {name}"),
         };

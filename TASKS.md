@@ -160,6 +160,17 @@ Effort estimates come from the 2026-09-04 comparison against switchblade.
     compare exact seeks, VFR stepping, synchronized playback, cache behaviour
     and latency with FilmCraft. Retain frame timing and Main 10 support.
 
+39. **Run a pipeline from the command line** (Rob, 2026-12-18).
+    `abner pipeline run FILE…` renders a `.abner-pipeline`, an `.abner-package` or a
+    media file's recorded pipeline with no app window: flatten, find the original
+    (`--original`, `--search`; never a panel), check, build the `Recipe` and run it
+    through the Export page's own worker, factored out so there is one render path.
+    Progress on stderr by default, `--json` events for scripts, and `--window` for a
+    small progress-only window (another `Runner` kind: names, stage, bar, Cancel).
+    The whole plan, exit codes and open questions are in
+    [PIPELINES.md](docs/PIPELINES.md#running-a-pipeline-without-the-window-planned).
+    Builds on item 26's Recipe-in, events-out boundary; do it with or after 26.
+
 8. **CoreText whole-string text stack.** Replace ab_glyph per-glyph layout with
    switchblade's `text_shim.m` + `TextRaster` trait (2026-07-29 design): real shaping,
    font fallback, ellipsis truncation, one quad per label instead of one per glyph, and
