@@ -3135,6 +3135,10 @@ impl Panel {
     /// over, the held log goes away.
     pub(crate) fn fullscreen_log_click(&mut self, x: f32, y: f32, vp: (f32, f32)) -> bool {
         let Some((_, panel)) = self.fullscreen_split(vp) else { return false };
+        if !self.log.lines.is_empty() && hit(RenderLog::copy_rect(panel, !self.busy), x, y) {
+            self.log.copy();
+            return true;
+        }
         if !self.busy && hit(RenderLog::close_rect(panel), x, y) {
             self.log_held = false;
             return true;
@@ -3874,6 +3878,10 @@ impl Panel {
                 self.length = i;
                 return true;
             }
+        }
+        if !self.log.lines.is_empty() && hit(RenderLog::copy_rect(self.progress_panel(viewport), true), x, y) {
+            self.log.copy();
+            return true;
         }
         if hit(self.log_close(viewport), x, y) {
             self.log.shown = false;
@@ -5039,7 +5047,7 @@ impl Panel {
             else if self.busy || self.render_result.is_some() { format!("{state} · {:.1}s", elapsed.as_secs_f64()) }
             else { state.into() };
         crate::render_log::Head { lamp, state, failed, fraction, step: self.frame_bar(),
-            live: self.busy.then_some((elapsed.as_secs_f64(), line)), closable, tools: 0.0 }
+            live: self.busy.then_some((elapsed.as_secs_f64(), line)), closable, copyable: true, tools: 0.0 }
     }
     /// The Render Log pane under the transport. `outer` is the clip in
     /// force, put back after the rows' own.
