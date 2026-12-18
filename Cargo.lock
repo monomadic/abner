@@ -552,14 +552,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "craft-media"
-version = "0.1.0"
-source = "git+https://github.com/monomadic/frontload?rev=2e474634638b5448f09e6d3834ffeaab54ce6405#2e474634638b5448f09e6d3834ffeaab54ce6405"
-dependencies = [
- "thiserror 2.0.20",
-]
-
-[[package]]
 name = "crc32fast"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -806,7 +798,7 @@ checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
 [[package]]
 name = "fastmkv"
 version = "0.1.0"
-source = "git+https://github.com/monomadic/frontload?rev=2e474634638b5448f09e6d3834ffeaab54ce6405#2e474634638b5448f09e6d3834ffeaab54ce6405"
+source = "git+https://github.com/monomadic/frontload?rev=0145e341ebd2397149a05a55d24440361c4780f8#0145e341ebd2397149a05a55d24440361c4780f8"
 
 [[package]]
 name = "fastrand"
@@ -1297,15 +1289,23 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 [[package]]
 name = "frontload"
 version = "0.1.0"
-source = "git+https://github.com/monomadic/frontload?rev=2e474634638b5448f09e6d3834ffeaab54ce6405#2e474634638b5448f09e6d3834ffeaab54ce6405"
+source = "git+https://github.com/monomadic/frontload?rev=0145e341ebd2397149a05a55d24440361c4780f8#0145e341ebd2397149a05a55d24440361c4780f8"
 dependencies = [
- "craft-media",
  "fastmkv",
+ "frontload-containers",
  "moover",
  "mp4tags",
  "reflink-copy",
  "rustix 1.1.4",
  "tempfile",
+]
+
+[[package]]
+name = "frontload-containers"
+version = "0.1.0"
+source = "git+https://github.com/monomadic/frontload?rev=0145e341ebd2397149a05a55d24440361c4780f8#0145e341ebd2397149a05a55d24440361c4780f8"
+dependencies = [
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -1793,7 +1793,7 @@ dependencies = [
 [[package]]
 name = "moover"
 version = "0.1.0"
-source = "git+https://github.com/monomadic/frontload?rev=2e474634638b5448f09e6d3834ffeaab54ce6405#2e474634638b5448f09e6d3834ffeaab54ce6405"
+source = "git+https://github.com/monomadic/frontload?rev=0145e341ebd2397149a05a55d24440361c4780f8#0145e341ebd2397149a05a55d24440361c4780f8"
 dependencies = [
  "mp4-atom",
 ]
@@ -1834,7 +1834,7 @@ dependencies = [
 [[package]]
 name = "mp4tags"
 version = "0.1.0"
-source = "git+https://github.com/monomadic/frontload?rev=2e474634638b5448f09e6d3834ffeaab54ce6405#2e474634638b5448f09e6d3834ffeaab54ce6405"
+source = "git+https://github.com/monomadic/frontload?rev=0145e341ebd2397149a05a55d24440361c4780f8#0145e341ebd2397149a05a55d24440361c4780f8"
 dependencies = [
  "anyhow",
  "mp4box",

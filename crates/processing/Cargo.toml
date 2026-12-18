@@ -8,7 +8,7 @@ publish = false
 abner-processor-api = { path = "../processor-api" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-moover = { git = "https://github.com/monomadic/frontload", rev = "2e474634638b5448f09e6d3834ffeaab54ce6405" }
+moover = { git = "https://github.com/monomadic/frontload", rev = "0145e341ebd2397149a05a55d24440361c4780f8" }
 libc = "0.2"
 png = "0.18"
 rayon = "1"
