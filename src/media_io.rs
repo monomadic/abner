@@ -1528,16 +1528,15 @@ fn copy_ranges(
     mux: &mut mp4::Mp4Writer<std::fs::File>,
     keeps: &[(f64, f64)],
     check: &impl Fn() -> Result<()>,
-    subtitles: bool,
+    video_only: bool,
     metadata_edit: Option<MetadataEdit>,
 ) -> Result<()> {
     let vi = input.video()?;
     let video = &input.tracks[vi];
     validate_copy_ranges(video, keeps)?;
     for (ti, t) in input.tracks.iter().enumerate().filter(|(ti, t)| {
-        t.kind == Kind::Audio
+        (!video_only && t.kind == Kind::Audio)
             || (t.kind == Kind::Video && *ti == vi)
-            || (subtitles && t.kind == Kind::Subtitle)
     }) {
         let mut entry = t
             .entry
@@ -2078,13 +2077,18 @@ fn trim_regions(input: &Input, keeps: &[(f64, f64)]) -> Result<Vec<crate::smart:
 }
 
 /// Copy the source file verbatim beside the original, keeping its extension.
+#[cfg(test)]
 pub(crate) fn copy_source_file(path: &Path) -> Result<PathBuf> {
     copy_sibling(path, "copy")
 }
 
 pub(crate) fn next_render_path(path: &Path) -> Result<PathBuf> {
+    next_output_path(path, "render")
+}
+
+pub(crate) fn next_output_path(path: &Path, suffix: &str) -> Result<PathBuf> {
     for n in 1u64.. {
-        let dest = sibling_path(path, "render", n)?;
+        let dest = sibling_path(path, suffix, n)?;
         if !dest.try_exists()? { return Ok(dest); }
     }
     unreachable!()
@@ -2178,7 +2182,7 @@ pub(crate) fn render_timeline_to(path: &Path, keeps: Vec<(f64, f64)>,
     let chapters = crate::cut::output_chapters(&chapters, &keeps);
     let work = ExportOutput::new(target.unwrap_or(path))?;
     let staged = Pending(work.0);
-    let warnings = export_input(input, path, &staged.0, &keeps, false, &chapters, None, None, None, &AtomicBool::new(false), &|| {}, record)?;
+    let warnings = export_input(false, input, path, &staged.0, &keeps, false, &chapters, None, None, None, &AtomicBool::new(false), &|| {}, record)?;
     if let Some(dest) = target {
         publish_by_rename(&staged.0, dest)?;
         return Ok((dest.to_owned(), warnings));
@@ -2229,12 +2233,33 @@ pub(crate) fn export_with_checkpoint(
     checkpoint: &impl Fn(),
     record: Option<&crate::encode_recovery::Record>,
 ) -> Result<Vec<String>> {
-    export_input(Input::open(path)?, path, dest, keeps, copy, chapters, crop, None, None, cancel, checkpoint, record)
+    export_tracks(false, path, dest, keeps, copy, chapters, crop, cancel, checkpoint, record)
 }
 
-/// Rewrites a supported source container around byte-identical compressed
-/// packets, then atomically replaces the source. No decoder or encoder runs.
-pub(crate) fn save_metadata_edit_in_place(path: &Path, edit: MetadataEdit) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn export_tracks(
+    video_only: bool,
+    path: &Path,
+    dest: &Path,
+    keeps: &[(f64, f64)],
+    copy: bool,
+    chapters: &[ExportChapter],
+    crop: Option<(u32, u32, u32, u32)>,
+    cancel: &AtomicBool,
+    checkpoint: &impl Fn(),
+    record: Option<&crate::encode_recovery::Record>,
+) -> Result<Vec<String>> {
+    export_input(video_only, Input::open(path)?, path, dest, keeps, copy, chapters, crop, None, None, cancel, checkpoint, record)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Replacement {
+    pub atomic: bool,
+    pub remove: bool,
+}
+
+/// Stage and validate before touching the original, even in two-step mode.
+pub(crate) fn replace_edit(path: &Path, edit: MetadataEdit, options: Replacement) -> Result<()> {
     let mkv = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mkv"));
     ensure!(mkv || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4") || e.eq_ignore_ascii_case("mov") || e.eq_ignore_ascii_case("m4v")),
         "Lossless metadata Save currently supports MP4, MOV and MKV sources");
@@ -2252,36 +2277,45 @@ pub(crate) fn save_metadata_edit_in_place(path: &Path, edit: MetadataEdit) -> Re
     let full = [(0., duration)];
     let chapters = crate::media_metadata::timeline(path).map_err(anyhow::Error::msg)?
         .map(|t| crate::cut::output_chapters(&t.chapters, &[edit.range])).unwrap_or_default();
-    let result = export_input(input, path, &temp, &full, true, &chapters, None, if mkv { None } else { Some(edit) },
+    let result = if options.remove {
+        ensure!(edit.crop.is_none(), "Permanent trimming cannot discard a metadata crop");
+        export_input(false, input, path, &temp, &[edit.range], true, &chapters, None, None, None,
+            &AtomicBool::new(false), &|| {}, None)
+    } else { export_input(false, input, path, &temp, &full, true, &chapters, None, if mkv { None } else { Some(edit) },
         if mkv { Some(edit.range) } else { None },
-        &AtomicBool::new(false), &|| {}, None);
+        &AtomicBool::new(false), &|| {}, None) };
     if let Err(error) = result {
         let _ = std::fs::remove_file(&temp);
         return Err(error);
     }
-    // `rename` replaces the old inode atomically on the local filesystems
-    // Abner supports. The original remains intact until this final step.
-    if let Err(error) = std::fs::rename(&temp, path) {
-        anyhow::bail!("could not replace source with metadata-edited copy: {error}; staged file retained at {}", temp.display());
+    if options.atomic {
+        std::fs::rename(&temp, path).with_context(|| format!("Could not replace source. Staged file retained at {}", temp.display()))?;
+    } else {
+        // Some volumes cannot rename over an existing file. Hold the original
+        // in a private sibling directory until the second rename succeeds.
+        let dir = temp.with_extension("rollback");
+        std::fs::create_dir(&dir)?;
+        let original = dir.join(path.file_name().context("missing source name")?);
+        std::fs::rename(path, &original)?;
+        if let Err(error) = std::fs::rename(&temp, path) {
+            std::fs::rename(&original, path).with_context(|| format!("Could not install edit ({error}). Original retained at {}", original.display()))?;
+            let _ = std::fs::remove_dir(&dir);
+            anyhow::bail!("Original restored after {error}. Staged file retained at {}", temp.display());
+        }
+        if let Err(error) = std::fs::remove_file(&original).and_then(|_| std::fs::remove_dir(&dir)) {
+            log::warn!("Saved, but could not clean up {}: {error}", dir.display());
+        }
     }
     Ok(())
 }
 
-/// ⌘S: the metadata edit applied to a new numbered sibling (`name.save.ext`),
-/// written beside it under a partial name and renamed once complete, so an
-/// interrupted save never leaves a file that looks finished.
-pub(crate) fn save_metadata_copy(path: &Path, edit: MetadataEdit) -> Result<PathBuf> {
-    let dest = (1u64..).map(|n| sibling_path(path, "save", n))
-        .find(|d| d.as_ref().map_or(true, |d| !d.exists())).unwrap()?;
-    let mut partial = dest.file_stem().unwrap_or_default().to_os_string();
-    partial.push(format!(".partial-{}.", std::process::id()));
-    partial.push(dest.extension().unwrap_or_default());
-    let partial = dest.with_file_name(partial);
-    if let Err(error) = export_metadata_copy(path, &partial, edit) {
-        let _ = std::fs::remove_file(&partial);
-        return Err(error);
-    }
-    std::fs::rename(&partial, &dest).with_context(|| format!("could not move the saved copy to {}", dest.display()))?;
+/// Default sibling for a metadata copy. Publication still uses exclusive creation.
+pub(crate) fn next_save_path(path: &Path) -> Result<PathBuf> {
+    next_output_path(path, "save")
+}
+
+pub(crate) fn save_metadata_copy(path: &Path, edit: MetadataEdit, dest: PathBuf) -> Result<PathBuf> {
+    write_new_export(&dest, |partial| export_metadata_copy(path, partial, edit))?;
     Ok(dest)
 }
 
@@ -2296,13 +2330,13 @@ pub(crate) fn export_metadata_copy(path: &Path, dest: &Path, edit: MetadataEdit)
     let duration = input.tracks[input.video()?].samples.iter().map(|s| s.pts + s.duration).fold(0., f64::max);
     let chapters = crate::media_metadata::timeline(path).map_err(anyhow::Error::msg)?
         .map(|t| crate::cut::output_chapters(&t.chapters, &[edit.range])).unwrap_or_default();
-    export_input(input, path, dest, &[(0., duration)], true, &chapters, None, if mkv { None } else { Some(edit) },
+    export_input(false, input, path, dest, &[(0., duration)], true, &chapters, None, if mkv { None } else { Some(edit) },
         if mkv { Some(edit.range) } else { None },
         &AtomicBool::new(false), &|| {}, None)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn export_input(input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], copy: bool,
+fn export_input(video_only: bool, input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], copy: bool,
     chapters: &[ExportChapter], crop: Option<(u32, u32, u32, u32)>, metadata_edit: Option<MetadataEdit>, ordered_range: Option<(f64, f64)>, cancel: &AtomicBool,
     checkpoint: &impl Fn(), record: Option<&crate::encode_recovery::Record>) -> Result<Vec<String>> {
     let check = || {
@@ -2352,7 +2386,7 @@ fn export_input(input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], co
         if let Some(last) = spans.last_mut() && last.1 == a { last.1 = b; }
         else { spans.push((a, b)); }
     }
-    let subs = subtitle_tracks(&input, &spans, mkv)?;
+    let subs = if video_only { Vec::new() } else { subtitle_tracks(&input, &spans, mkv)? };
         let source_rotation = if mkv && crop.is_none() && metadata_edit.is_none() && let Container::Mkv(f) = &input.container {
         f.tracks[input.video()?].video.as_ref().and_then(|v| v.projection.as_ref())
             .filter(|p| p.projection_type == 0 && p.yaw == 0. && p.pitch == 0.).map(|p| p.roll)
@@ -2379,7 +2413,7 @@ fn export_input(input: Input, path: &Path, dest: &Path, keeps: &[(f64, f64)], co
     let reserve = if mkv { 0 } else { copy_moov_reserve(&input, Some(&spans)) };
     let mut mux = new_mux(&meta, &temp.0, dest, reserve)?;
     if copy {
-        copy_ranges(&input, &mut mux, keeps, &check, false, metadata_edit)?;
+        copy_ranges(&input, &mut mux, keeps, &check, video_only, metadata_edit)?;
     } else {
         encode_ranges(&input, path, &mut mux, keeps, crop, cancel)?;
     }
@@ -3240,25 +3274,20 @@ pub(crate) fn repair_destination(path: &Path) -> Result<PathBuf> {
     Ok(path.with_file_name(format!("{stem}.encoded-{stamp}.mp4")))
 }
 
-// Final exports read subtitles from the original container. The intermediate
-// MP4 only needs video and audio, including when the source has ASS or PGS.
-pub(crate) fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: &AtomicBool,
-    final_movie: bool, target: Option<&Path>) -> Result<(PathBuf, Vec<String>)> {
-    cancelled(cancel)?;
-    ensure!(!regions.is_empty(), "No GOPs need encoding");
+/// Run the writer's boundary checks on a worker before offering Indirect copy.
+pub(crate) fn indirect_gops(path: &Path, keeps: &[(f64, f64)]) -> Result<usize> {
     let input = Input::open(path)?;
-    let vi = input.video()?;
-    let t = &input.tracks[vi];
-    let entry = t.entry.as_ref().context("missing video configuration")?;
-    let CodecConfig::Avc(original) = &entry.codec else {
-        anyhow::bail!("GOP encoding currently supports 8-bit H.264 4:2:0 video")
-    };
+    let t = &input.tracks[input.video()?];
+    ensure!(matches!(t.entry.as_ref().map(|e| &e.codec), Some(CodecConfig::Avc(_))), "Requires H.264");
     let info = crate::media_metadata::read(path).map_err(anyhow::Error::msg)?;
-    ensure!(
-        info.info.pix_fmt == "yuv420p",
-        "GOP encoding currently supports 8-bit H.264 4:2:0 video"
-    );
+    ensure!(info.info.pix_fmt == "yuv420p", "Requires 8-bit 4:2:0");
     info.check_sdr().map_err(anyhow::Error::msg)?;
+    let regions = trim_regions(&input, keeps)?;
+    validate_regions(t, &regions)?;
+    Ok(regions.len())
+}
+
+fn validate_regions(t: &Track, regions: &[crate::smart::Region]) -> Result<(Vec<f64>, f64)> {
     let mut pts: Vec<_> = t.samples.iter().map(|s| s.pts).collect();
     pts.sort_by(f64::total_cmp);
     ensure!(
@@ -3297,6 +3326,29 @@ pub(crate) fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: 
         );
         previous = r.end;
     }
+    Ok((pts, duration))
+}
+
+// Final exports read subtitles from the original container. The intermediate
+// MP4 only needs video and audio, including when the source has ASS or PGS.
+pub(crate) fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: &AtomicBool,
+    final_movie: bool, target: Option<&Path>) -> Result<(PathBuf, Vec<String>)> {
+    cancelled(cancel)?;
+    ensure!(!regions.is_empty(), "No GOPs need encoding");
+    let input = Input::open(path)?;
+    let vi = input.video()?;
+    let t = &input.tracks[vi];
+    let entry = t.entry.as_ref().context("missing video configuration")?;
+    let CodecConfig::Avc(original) = &entry.codec else {
+        anyhow::bail!("GOP encoding currently supports 8-bit H.264 4:2:0 video")
+    };
+    let info = crate::media_metadata::read(path).map_err(anyhow::Error::msg)?;
+    ensure!(
+        info.info.pix_fmt == "yuv420p",
+        "GOP encoding currently supports 8-bit H.264 4:2:0 video"
+    );
+    info.check_sdr().map_err(anyhow::Error::msg)?;
+    let (pts, duration) = validate_regions(t, regions)?;
     if regions.iter().any(|r| r.encode_start > r.start + 0.0001) {
         let mut types = Vec::new();
         inspect(path, cancel, |batch| {
@@ -5538,6 +5590,12 @@ mod tests {
                 .unwrap()
                 .success()
         );
+        let video_only = dir.0.join("video-only.mp4");
+        export_tracks(true, &subtitled, &video_only, &[(0., end)], true, &[], None,
+            &AtomicBool::new(false), &|| {}, None).unwrap();
+        let stripped = Input::open(&video_only).unwrap();
+        assert_eq!(stripped.tracks.len(), 1);
+        assert_eq!(stripped.tracks[stripped.video().unwrap()].samples.len(), t.samples.len());
         let out = cues(&subtitled).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].text, "Native, 世界");

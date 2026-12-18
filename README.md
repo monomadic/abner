@@ -238,7 +238,7 @@ own clip (one undo step).
 | `J` | join the picked clips into one |
 | `⌫` | delete the picked clips (or the clip under the playhead) |
 | `⌘R` | **Save Cut**: the kept clips as a new file beside the source |
-| `⌘E` | open Export |
+| `⌘E` | review the write method and export settings |
 | `Esc` | clear the selection, then leave |
 
 With keyframe snap the in point moves back and the out point forward to keyframes,
@@ -265,21 +265,30 @@ whole interface and goes fullscreen to give the image the screen.
 Both keys are rebindable in the config's `[keys]` table (`next_source`,
 `fullscreen_video`).
 
-Timeline’s **Save Cut** (⌘R) saves the kept clips beside the source as
-`name.render.ext` and opens the result as the focused source; on Sources the same
-button is **Save Copy**, which writes a cropped or plain copy. Successive saves
-get numbered filenames. An unchanged timeline produces an exact file copy.
-Cuts on keyframes copy compressed packets. Splits inside a GOP repair that GOP
-for supported 8-bit SDR H.264 footage. Use Export for crop edits.
+### Review a save or export
 
-A Timeline edit that needs no re-encode (a trim, a crop) is written into the source
-as container metadata with **File › Save In Place…**: it has no shortcut, asks first,
-is offered only when the streams would be copied untouched, and replaces the original
-only once the new file is complete. Timeline has no other Save; ⌘R and ⌘E write new
-files. On Sources, **Save** (⌘S, and the toolbar when a crop is set) writes the crop as
-metadata into a new numbered `name.save.ext` and opens it. Once the file on disk holds
-the edit, the clip is back to its plain grey state: no COPY tag, and every Save is
-disabled until something changes.
+**Save Copy** and **Save Cut** (⌘R), **Save** on Sources (⌘S), and **Export**
+(⌘E) open a review dialog. Select a method or use ← and →. Hover a disabled
+method for an explanation. Return confirms and Escape cancels. Editing a field
+or using a menu takes priority over these keys.
+
+- **Save in place** requires a supported container edit and an extra confirmation.
+  Atomic writes are on by default. Turning them off moves the original aside
+  while installing the finished file. Interrupted two-step writes can leave the
+  original in a sibling rollback directory. Trimming normally keeps the media.
+  Permanent removal is optional for a single keyframe-aligned trim without a crop.
+- **Direct copy** keeps compressed video intact. Check the displayed shift when
+  aligning cuts to keyframes. A metadata copy retains all frames. An unedited
+  Save Copy with all tracks selected preserves the entire file byte for byte.
+- **Indirect copy** keeps exact cuts by encoding only affected GOPs. It requires
+  supported 8-bit 4:2:0 SDR H.264 footage with cuts on frame boundaries.
+- **Full Encode** applies pixel edits and processors. Choose HEVC and a bitrate
+  or ProRes 422. Segment pipelines use ProRes in MOV. WebP uses its own preset.
+
+New files default to a sibling of the source unless a destination is already set.
+Existing files are never overwritten by a copy or encode. Use
+`abner --export-review INPUT` to inspect the dialog. The explicit
+`--export-run OUT` command continues to run unattended.
 
 The rail narrows below 900px and the inspector hides below 600px high; the minimum
 window is 720×480. These changes keep tools and source selection reachable without

@@ -1,5 +1,13 @@
 # abner — history
 
+## 2026-12-19 — Save and Export review
+
+The four write methods in [Abner v2](https://www.figma.com/design/oDvZ81OLuzewiI2oLcqeVU/Abner-v2?node-id=1337-1378)
+share a modal in `src/app/write_dialog.rs`. The review shows cut shifts, checks
+partial GOP eligibility against the native writer and keeps source replacement
+behind a separate confirmation. Copy jobs record the track choice for recovery.
+`--export-review` opens the modal for captures.
+
 ## 2026-12-17 — Plugin libraries beside build-time composition
 
 Rob asked for dylibs as a near-zero-cost addition to the existing plugin

@@ -2214,7 +2214,10 @@
         cut.set_out(1.);
         assert!(cut.cut_selection());
         let button = app.controls().into_iter().find(|c| matches!(c.action, Action::CopySource)).unwrap();
+        assert!(tick_until(&mut app, Duration::from_secs(5), |a| !a.cut.as_ref().unwrap().scanning()));
         app.key(Key::Render);
+        assert!(app.write_dialog.is_some() && app.source_copy.is_none());
+        app.key(Key::Enter);
         assert!(app.control_dead(&Action::CopySource));
         app.mouse_down(button.r.x + button.r.w / 2., button.r.y + button.r.h / 2.);
         assert!(tick_until(&mut app, Duration::from_secs(15), |a| a.source_copy.is_none()));
@@ -4993,3 +4996,77 @@
         assert!((a - b).abs() < d * 0.5, "steps desynced the streams: {a:.4} vs {b:.4}");
     }
 
+
+    #[test]
+    fn write_review_blocks_background_and_requires_explicit_replacement() {
+        let Some(clip) = test_clip() else { return };
+        let mut app = mk_app(&clip,1);
+        app.vp = (720.,480.);
+        app.videos[0].input_crop = Some(Crop{x:0.,y:0.,w:64.,h:64.});
+        app.key(Key::SaveProject);
+        let labels = |app:&mut App| app.tick(0.,(720.,480.),1.).items.into_iter().filter_map(|i|
+            if let Item::Text(t)=i {Some(t.text)} else {None}).collect::<Vec<_>>();
+        let copy=labels(&mut app);
+        assert!(copy.iter().any(|s|s.contains("keeps all frames")));
+        app.key(Key::Close);
+        app.mouse_down(2.,2.);
+        assert_eq!(app.videos.len(),1);
+        app.mouse_down(130.,110.);
+        assert!(labels(&mut app).iter().any(|s|s=="Atomic writes"));
+        app.key(Key::Enter);
+        assert!(matches!(app.take_cmds().last(),Some(Cmd::ConfirmSaveInPlace(path,crate::media_io::Replacement{remove:false,atomic:true})) if path==&clip));
+        assert!(app.source_copy.is_none());
+        app.videos[0].info.rotation=Some(90.);
+        app.export();
+        for x in [130.,250.,370.] {
+            app.mouse_down(x,110.);
+            assert!(labels(&mut app).iter().any(|s|s=="Video codec"));
+        }
+        app.key(Key::Escape);
+        assert!(app.write_dialog.is_none());
+        assert!(!app.export_page.open);
+    }
+
+    #[test]
+    fn write_review_permanent_trim_and_metadata_copy_are_distinct() {
+        let Some(clip) = test_clip() else { return };
+        let dir=std::env::temp_dir().join(format!("abner-write-review-{}",std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path=dir.join("input.mp4");
+        std::fs::copy(&clip,&path).unwrap();
+        let edit=crate::media_io::MetadataEdit{range:(1.,3.),crop:None};
+        let dest=crate::media_io::next_save_path(&path).unwrap();
+        crate::media_io::save_metadata_copy(&path,edit,dest.clone()).unwrap();
+        assert!(dest.exists());
+        assert!(crate::media_io::save_metadata_copy(&path,edit,dest).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),std::fs::read(&clip).unwrap());
+        crate::media_io::replace_edit(&path,edit,crate::media_io::Replacement{remove:true,atomic:true}).unwrap();
+        std::fs::copy(&clip, &path).unwrap();
+        crate::media_io::replace_edit(&path,edit,crate::media_io::Replacement{remove:true,atomic:false}).unwrap();
+        assert!((probe::probe(&path).unwrap().duration-2.).abs()<0.01);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn write_review_indirect_copy_repairs_the_actual_cut() {
+        let Some(clip)=test_clip() else { return };
+        let mut app=mk_app(&clip,1);
+        app.set_cut_mode(true);
+        assert!(tick_until(&mut app,Duration::from_secs(5),|a| !a.cut.as_ref().unwrap().scanning()));
+        app.cut.as_mut().unwrap().restore(&[(1.2,4.)],&[],&[],None);
+        app.copy_source();
+        assert!(tick_until(&mut app,Duration::from_secs(5),|a|{
+            let mut items=Vec::new();
+            a.write_dialog.as_ref().unwrap().draw(&mut items,a.vp);
+            items.iter().any(|i|matches!(i,Item::Text(t) if t.text=="Indirect copy" && t.color==hex_color(0xf4f3ed)))
+        }));
+        let d=app.write_dialog.as_mut().unwrap();
+        d.name=format!("indirect-{}.mp4",std::process::id());
+        app.mouse_down(680.,270.);
+        app.key(Key::Enter);
+        assert!(tick_until(&mut app,Duration::from_secs(15),|a|a.source_copy.is_none()));
+        let cmds=app.take_cmds();
+        let dest=cmds.iter().find_map(|c|if let Cmd::OpenExportAsSource(p)=c{Some(p)}else{None}).expect("copy result");
+        assert!((probe::probe(dest).unwrap().duration-2.8).abs()<0.01);
+        std::fs::remove_file(dest).unwrap();
+    }

@@ -1,0 +1,7 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Checkbox">
+<rect x="0.5" y="0.5" width="15" height="15" rx="2.5" fill="#0059FF"/>
+<rect x="0.5" y="0.5" width="15" height="15" rx="2.5" stroke="#1C1D1C"/>
+<path id="Checkmark" d="M4 7.875L6.75 10.625L12 5.375" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="white"/>
+</g>
+</svg>

@@ -1284,7 +1284,7 @@ impl Cut {
         self.status = if count == 1 { format!("Exporting {}…", names[0]) } else { format!("Exporting {count} clips…") };
         let mut jobs = Vec::with_capacity(count);
         for (range, dest) in keeps.into_iter().zip(&destinations) {
-            let op = crate::encode_recovery::Operation::Cut { keeps: vec![range], snap, chapters: chapters.clone() };
+            let op = crate::encode_recovery::Operation::Cut { video_only: false, keeps: vec![range], snap, chapters: Some(chapters.clone()) };
             match crate::encode_recovery::Recipe::new(&source, dest, op).and_then(crate::encode_recovery::Recipe::prepare) {
                 Ok(job) => jobs.push(job),
                 Err(error) => { self.status = format!("Could not save encode: {error:#}"); return; }
