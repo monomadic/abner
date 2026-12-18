@@ -3071,6 +3071,21 @@ mod tests {
         let length = crate::probe::probe(&dest).unwrap().duration;
         assert!((length - (23. / 48. + frames[23])).abs() < 0.002, "{length}");
 
+        // HEVC writes the short frame at its length too (VideoToolbox's own
+        // timescale is the rate's numerator, 48 here, too coarse for it).
+        #[cfg(target_os = "macos")]
+        {
+            let dest = dir.join("tail.mp4");
+            let mut hevc = vec![];
+            crate::media_io::pipeline_export_with_inputs(&Default::default(), &info, &dest,
+                &[(0., 0.5)], &[], &registry, &[("test.tail".into(), serde_json::json!({}))], false, None, None,
+                &Cancellation::default(), &Mutex::default(), None, None, None, None,
+                |r| { hevc.push(r.frame_duration); Ok(()) }).unwrap();
+            assert_eq!(hevc, frames);
+            let length = crate::probe::probe(&dest).unwrap().duration;
+            assert!((length - (23. / 48. + frames[23])).abs() < 0.002, "{length}");
+        }
+
         let mut frames = vec![];
         let e = export("test.liar", &dir.join("liar.mov"), &mut frames).unwrap_err().to_string();
         assert!(frames.is_empty(), "stopped before a frame was written: {frames:?}");
