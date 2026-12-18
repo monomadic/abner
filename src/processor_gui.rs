@@ -3173,11 +3173,6 @@ impl Panel {
     fn bar_preview_label(&self) -> &'static str {
         if self.busy { "Cancel" } else if self.render_error.is_some() { "Redo" } else { "Preview" }
     }
-    fn preview_label(&self) -> &'static str {
-        if self.busy { return "Cancel"; }
-        if self.render_error.is_some() { return "Redo"; }
-        ["Preview Frame", "Preview 5 Frames", "Preview 1 Second", "Preview 5 Seconds"][self.length]
-    }
     fn info_description(&self) -> Option<&str> {
         let descriptor = self.descriptors.get(self.selected)?;
         self.descriptions.get(&descriptor.id).map(String::as_str)
@@ -3396,23 +3391,7 @@ impl Panel {
         }
         self.draw_preset_controls(items, self.preset_buttons(vp));
         let clip = self.fields_clip(vp);
-        items.push(Item::Clip(Some(clip)));
-        for (i, r) in self.inspector_actions(vp).into_iter().enumerate() {
-            let enabled = self.modifies_video() || (i == 0 && self.busy);
-            let ink = hex_color(if enabled { 0xffffff } else { 0x777777 });
-            let label = if i == 1 { "Render Clip" } else { self.preview_label() };
-            items.push(Item::Rect(RectItem { radius: 7., border_w: 1., border_color: ink,
-                ..RectItem::new(r, hex_color(if enabled && self.hovered(r) { 0x1a1a1a } else { 0 })) }));
-            items.push(Item::Label(picker::label(label, r, 11., ink, picker::MONO_FONT)
-                .align(figleaf::paint::Align::Center, figleaf::paint::Align::Center)));
-        }
-        items.push(Item::Clip(None));
         self.draw_fields(items, viewport, clip);
-    }
-    fn inspector_actions(&self, vp: (f32, f32)) -> [RectPx; 2] {
-        let panel = self.preset_panel(vp);
-        let top = self.fields_clip(vp).y + self.settings_height(vp) - self.scroll;
-        std::array::from_fn(|i| RectPx { x: panel.x, y: top + i as f32 * 46., w: panel.w, h: 32. })
     }
     fn slider_fraction(&self, row: RectPx, x: f32) -> f64 {
         let (start, width) = slider_span(row);
@@ -3847,7 +3826,7 @@ impl Panel {
             }
             self.scroll = (self.scroll - dy).clamp(
                 0.0,
-                (self.settings_height(vp) + 78. - self.fields_clip(vp).h).max(0.0),
+                (self.settings_height(vp) + 20. - self.fields_clip(vp).h).max(0.0),
             );
             return true;
         }
@@ -4001,17 +3980,6 @@ impl Panel {
             return true;
         }
         if hit(self.fields_clip(vp), x, y) {
-            if self.picker.is_none() {
-                let [preview, render] = self.inspector_actions(vp);
-                if hit(preview, x, y) {
-                    self.activate_preview();
-                    return true;
-                }
-                if hit(render, x, y) {
-                    if self.modifies_video() { self.request_segment(); }
-                    return true;
-                }
-            }
             self.preset_name=None;
             for i in 0..self.fields.len() {
                 let row = self.row(i, vp);
@@ -4760,7 +4728,10 @@ impl Panel {
                 "Loop On Previews", Align::Left, switch.x - toggle.x - 4.);
             draw_rail_switch(items, switch, if self.loop_preview { 1. } else { 0. });
             let preview = self.preview_button(viewport);
-            crate::canvas::ButtonBar::action(items, preview, crate::canvas::BarAction::Preview,
+            // While a render runs the button is its Cancel: a plain grey
+            // button, so it never reads as another blue Preview.
+            let action = if self.busy { crate::canvas::BarAction::Cancel } else { crate::canvas::BarAction::Preview };
+            crate::canvas::ButtonBar::action(items, preview, action,
                 self.bar_preview_label(), self.hovered(preview), !self.busy && !self.modifies_video());
         }
         self.draw_progress(items, viewport, r);
@@ -5835,8 +5806,8 @@ mod tests {
         // inspector Preview button brings it up.
         assert_eq!(p.progress_panel(viewport).h, 0.0);
         let before = p.viewer(viewport);
-        p.length = 1; // The inspector is set to five frames.
-        let preview = p.inspector_actions(vp)[0];
+        p.length = 1; // The bar is set to five frames.
+        let preview = p.preview_button(viewport);
         p.click(preview.x + 5.0, preview.y + 5.0, viewport);
         assert_eq!(p.pending_preview.take(), Some((5, "5 frames")));
         assert!(p.log.shown);
@@ -5850,9 +5821,9 @@ mod tests {
         assert_eq!(p.pending_preview, Some((5, "5 frames")));
         assert_eq!(p.length, 1);
         assert!(p.pending_preview.is_some() && p.log.shown && p.log.lines[0].text == "kept");
-        assert_eq!(p.preview_label(), "Preview 5 Frames");
+        assert_eq!(p.bar_preview_label(), "Preview");
         p.busy = true;
-        assert_eq!(p.preview_label(), "Cancel");
+        assert_eq!(p.bar_preview_label(), "Cancel");
         let token = p.cancel.clone();
         let generation = p.generation;
         p.cancel_preview();
@@ -7223,7 +7194,7 @@ mod tests {
         let has = |items: &[Item], s: &str| items.iter().any(|i| matches!(i, Item::Text(t) if t.text == s));
         assert!(has(&items, "example failure") && has(&items, "Render Log") && has(&items, "Failed · 0.0s"),
             "a failure shows its message");
-        assert_eq!(panel.preview_label(), "Redo");
+        assert_eq!(panel.bar_preview_label(), "Redo");
         assert!(!items.iter().any(|i| matches!(i, Item::Text(t) if t.tooltip)), "the log has no tooltips");
         // More lines than the panel has rows: the wheel reads back, a new
         // line leaves the rows on screen where they are.
@@ -7642,11 +7613,6 @@ mod tests {
         assert!(panel.key(Key::Char('P')));
         assert_eq!(panel.pending_preview, Some((0, "segment")));
         assert_eq!(panel.take_seek(), Some(0.5));
-        panel.pending_preview = None;
-        let viewport = PageViewport::new((1280., 900.), true);
-        let button = panel.inspector_actions(viewport.size)[1];
-        assert!(panel.click(button.x + 1., button.y + 1., viewport));
-        assert_eq!(panel.pending_preview, Some((0, "segment")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -7836,25 +7802,6 @@ mod tests {
         }
         assert!(track.w >= 40.);
         assert!(track.x + track.w <= p.side_rect(viewport.size).x);
-    }
-
-    #[test]
-    fn inspector_actions_scroll_into_view_and_target_the_frame_or_clip() {
-        let vp = (720., 480.);
-        let viewport = PageViewport::new(vp, true);
-        let mut p = populated(registry());
-        p.enter();
-        p.toggle_enabled(0);
-        p.segment_start = 2.;
-        let clip = p.fields_clip(vp);
-        p.scroll(-1000., (clip.x + 24., clip.y + 8.), viewport);
-        let [preview, render] = p.inspector_actions(vp);
-        assert!(preview.y >= clip.y && render.y + render.h <= clip.y + clip.h);
-        p.click(preview.x + 5., preview.y + 5., viewport);
-        assert_eq!(p.pending_preview.take(), Some((1, "frame")));
-        p.click(render.x + 5., render.y + 5., viewport);
-        assert_eq!(p.pending_preview.take(), Some((0, "segment")));
-        assert_eq!(p.take_seek(), Some(2.));
     }
 
     #[test]
