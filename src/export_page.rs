@@ -1825,7 +1825,7 @@ impl Page {
                 } else { ("SOURCE", self.source_status.reason(), info.fps, Some((info.path.as_path(), info.codec.as_str()))) };
                 items.push(crate::processor_gui::format_badges(
                     crate::processor_gui::fullscreen_badge_bounds(r, picture, 0),
-                    role.into(), encode_reason, [dims.0, dims.1], fps, file));
+                    None, role.into(), encode_reason, [dims.0, dims.1], fps, file));
             }
             if split.is_some() { items.push(Item::Clip(None)); }
             return;

@@ -172,6 +172,7 @@ pub(crate) fn draw_source_summary(
         bounds,
         lead: (String::new(), 0),
         card_title: Some(filename.into()),
+        title: None,
         encode_reason: status.reason(),
         labels: [
             transfer.into(),

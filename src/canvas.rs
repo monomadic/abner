@@ -107,8 +107,14 @@ pub(crate) struct Canvas {
     pub r: RectPx,
     pub button_bar: Option<ButtonBar>,
     pub timeline: Option<TimelineLayout>,
+    /// The picture's top edge: the view buttons rest a gap above it, and
+    /// dock at the canvas's top on a ground when it rises past them.
+    pub picture_top: Option<f32>,
 }
 impl Canvas {
+    /// Between the view buttons and the picture they sit on.
+    const SELECTOR_GAP: f32 = 8.;
+    const SELECTOR_TOP: f32 = 12.;
     pub const RADIUS: f32 = 10.;
     const TOP_CORNERS: [f32; 4] = [Self::RADIUS, Self::RADIUS, 0., 0.];
 
@@ -125,6 +131,7 @@ impl Canvas {
             r,
             button_bar: None,
             timeline: None,
+            picture_top: None,
         }
     }
     /// Solve once; drawing and pointer handlers consume these same rectangles.
@@ -167,7 +174,15 @@ impl Canvas {
                 y: if above { bounds.y } else { r.y + r.h }, h: bar_h, ..bounds
             } }),
             timeline,
+            picture_top: None,
         }
+    }
+
+    /// The view buttons follow `picture` (the topmost shown one): they sit
+    /// on its top edge, as the format tags hang under its foot.
+    pub fn with_picture(mut self, picture: RectPx) -> Self {
+        self.picture_top = Some(picture.y);
+        self
     }
 
     /// Fit to the available canvas with a small, viewport-independent margin.
@@ -234,7 +249,7 @@ impl Canvas {
             let trim = (full - width) / row.len() as f32;
             let mut x = self.r.x + (self.r.w - width) / 2.;
             for &(label, w, mode) in row {
-                let r = RectPx { x, y: self.r.y + 12. + line as f32 * 21., w: w - trim, h: 19. };
+                let r = RectPx { x, y: self.selector_y() + line as f32 * 21., w: w - trim, h: 19. };
                 x += r.w - 1.;
                 buttons.push(Button::new(r, label, mode == selected, mode));
             }
@@ -246,9 +261,38 @@ impl Canvas {
         if self.selector_columns() == 3 { 52. } else { 31. }
     }
 
+    /// The buttons' own rows, without the margin above them.
+    fn selector_rows_h(&self) -> f32 {
+        self.selector_height() - Self::SELECTOR_TOP
+    }
+
+    /// The first row's top: a gap above the picture, never above the
+    /// canvas's own margin.
+    fn selector_y(&self) -> f32 {
+        let rest = self.r.y + Self::SELECTOR_TOP;
+        self.picture_top.map_or(rest, |top| (top - Self::SELECTOR_GAP - self.selector_rows_h()).max(rest))
+    }
+
+    /// The picture runs under the buttons (zoomed in, or a tall fit): they
+    /// stay at the canvas top on a ground of their own.
+    pub fn selector_docked(&self) -> bool {
+        self.picture_top.is_some_and(|top| top < self.selector_y() + self.selector_rows_h())
+    }
+
     pub fn draw_selector(&self, items: &mut Vec<Item>, mode: Mode, enabled: bool, cursor: Option<(f32, f32)>) {
         let mode = if enabled { mode } else { Mode::Overlay };
-        for controls in self.view_buttons(mode).chunks(self.selector_columns()) {
+        let buttons = self.view_buttons(mode);
+        if self.selector_docked()
+            && let Some(bounds) = buttons.iter().map(|b| b.r).reduce(|a, b| {
+                let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+                RectPx { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
+            }) {
+            let pad = 5.;
+            let ground = Rect::new(bounds.x - pad, bounds.y - pad, bounds.w + 2. * pad, bounds.h + 2. * pad);
+            items.push(Item::Shape(Shape::rect(ground).radius(8.).fill(hex_color(0x1d1b1b))
+                .shadow(Shadow::drop([0., 0., 0., 0.5], [0., 2.], 8.))));
+        }
+        for controls in buttons.chunks(self.selector_columns()) {
             let segments: Vec<_> = controls.iter().map(|c| (c.r, c.label.as_str(), c.selected,
                 enabled && cursor.is_some_and(|(x, y)| c.contains(x, y)))).collect();
             segmented(items, &segments, enabled);
@@ -629,6 +673,25 @@ impl ButtonBar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn view_buttons_rest_on_the_picture_and_dock_at_the_top_when_it_rises_past() {
+        let c = Canvas::new(RectPx { x: 0., y: 40., w: 900., h: 600. });
+        let top = |c: Canvas| c.view_buttons(Mode::Overlay)[0].r.y;
+        assert_eq!(top(c), 52., "no picture: the canvas margin");
+        // A letterboxed picture: the row sits a gap above its top edge.
+        let low = c.with_picture(RectPx { x: 0., y: 200., w: 900., h: 300. });
+        assert_eq!(top(low), 200. - 8. - 19.);
+        assert!(!low.selector_docked());
+        // Zoomed in, the picture runs under the canvas top: docked on a ground.
+        let zoomed = c.with_picture(RectPx { x: -200., y: -100., w: 1400., h: 900. });
+        assert_eq!(top(zoomed), 52.);
+        assert!(zoomed.selector_docked());
+        let mut items = Vec::new();
+        zoomed.draw_selector(&mut items, Mode::Overlay, true, None);
+        let mut undocked = Vec::new();
+        low.draw_selector(&mut undocked, Mode::Overlay, true, None);
+        assert_eq!(items.len(), undocked.len() + 1, "the ground is one more shape");
+    }
     #[test]
     fn default_fit_reaches_a_canvas_edge_with_a_small_margin() {
         let c = Canvas::new(RectPx { x: 280.0, y: 44.0, w: 900.0, h: 600.0 });

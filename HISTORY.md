@@ -1,5 +1,42 @@
 # abner — history
 
+## 2026-12-17 — Fullscreen Process: seek bar on motion, held log, render titles, docked view buttons
+
+Rob's asks for the Process page, fullscreen first.
+
+- **Seek bar on pointer motion** (`processor_gui/fullscreen_bar.rs`): in fullscreen the
+  page's own track (`Panel::draw_seek_track`, now shared with the windowed page: notches,
+  render marks, the rendering pulse, the playhead) shows at the foot of the picture over
+  a scrim, with the time and frame readout, whenever the pointer moves; it fades
+  `FADE_S` after `HIDE_S` (1.5 s) at rest, and stays while the pointer is on it or a
+  scrub runs. A press on it scrubs exactly as the page's bar does (`timeline_time`,
+  markers snap), and a drag that leaves it keeps scrubbing. The slid-in rail or
+  inspector covers it.
+- **Hover preview, switchblade's quickview seekbar**: hovering the bar shows the frame
+  at that time over the pointer, fitted in 280×160, with its time. It is fed by its own
+  `Player` (fitted at 560×320, exact seeks, one per frame moved) into texture slot
+  `n + 2`, so hovering never moves the picture under review; where the picture shows
+  renders and a cached render covers that time, its frame is shown instead. The decoder
+  goes when fullscreen ends (`end_fullscreen_bar`).
+- **The fullscreen log holds an error**: it showed only while a render ran. An `Error`
+  line now holds it (`log_held`) until its close button (now drawn once the render is
+  over) or the next render starts; the windowed close clears it too.
+- **Captions**: a render's pill says RENDER, and its chain is a white title AHEAD of the
+  pill (`SourceFormatTags::title`): `Topaz Wonder + Precise Adapter [RENDER] [ENCODE]
+  [720P] [25FPS]`. A chain's names join with ` + ` (was ` → `). The title gives way to
+  the badges and is cut at its end.
+- **View buttons rest on the picture** (`Canvas::with_picture`): Single · Wipe · … sit
+  8 px above the shown picture's top edge (the highest one side by side), the mirror of
+  the tags under its foot; when the picture rises past the canvas margin (zoomed in) the
+  row stays at the canvas top on a #1d1b1b ground (`selector_docked`). Sources and
+  Process both; drawing and hit testing share the same rects, so the row moves when a
+  view change moves the picture.
+
+Tests: `fullscreen_bar::tests` (motion, press and scrub, cover, the held log),
+`view_buttons_rest_on_the_picture_and_dock_at_the_top_when_it_rises_past`; the selector
+tests find each button where it is now. Not checked here: the running window (the
+cloud container cannot link the macOS binary).
+
 ## 2026-12-16 — 32. A paused window stops re-presenting the same frame
 
 TASKS.md item 32: a paused `--mask` window on a 720p clip used 3 to 4% CPU, the
