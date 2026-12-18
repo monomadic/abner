@@ -212,6 +212,11 @@ fn rasterize_icon(tree: &resvg::usvg::Tree, width: u32, height: u32) -> Vec<u8> 
 const FIGLEAF: usize = usize::MAX;
 
 pub(crate) const SOURCE_NAME_FONT: usize = 4;
+/// The narrowest the clip card's name is squeezed before its transfer badge
+/// (COPY / ENCODE) gives way to it.
+const SOURCE_NAME_MIN_W: f32 = 48.;
+/// What a title ahead of the badges leaves them: a role and four tags.
+const SOURCE_TITLE_BADGES_W: f32 = 200.;
 /// SF Pro Rounded Medium (wght 510): the header tabs' labels.
 pub(crate) const HEADER_TAB_FONT: usize = 8;
 const SOURCE_TAG_FONT: usize = 5;
@@ -483,7 +488,9 @@ pub enum Item {
     IconLabel { icon: figleaf::Image, size: f32, gap: f32, text: figleaf::Text },
     FooterSplit(RectPx),
     /// Filled role and transfer badges followed by outlined format badges.
-    SourceFormatTags { bounds: figleaf::Rect, card_title: Option<String>, lead: (String, u32), encode_reason: Option<&'static str>, labels: [String; 5] },
+    /// `title` is white text ahead of the lead pill, on the same row: what
+    /// the picture is (a render's processor chain), then its badges.
+    SourceFormatTags { bounds: figleaf::Rect, card_title: Option<String>, title: Option<String>, lead: (String, u32), encode_reason: Option<&'static str>, labels: [String; 5] },
     TagRow { x: f32, y: f32, width: f32, labels: Vec<String>, compact: bool },
     /// Soft rectangular shadow. Inner shades the canvas edge; outer sits
     /// behind a fitted video rectangle. Both use logical pixel widths.
@@ -1750,11 +1757,27 @@ impl Gpu {
                         push_figleaf_batch(&mut batches, clip, index);
                     }
                 }
-                Item::SourceFormatTags { bounds, lead, labels, encode_reason, card_title } => {
+                Item::SourceFormatTags { bounds, lead, labels, encode_reason, card_title, title } => {
                     use figleaf::text::{Backend, Style};
                     let style = Style { font: SOURCE_TAG_FONT, size: 10., line_height: 11., letter_spacing: 0.6 };
                     let mut x = bounds.x;
                     let mut y = bounds.y;
+                    if let Some(title) = title.as_deref().filter(|t| !t.is_empty()) {
+                        // The badges keep their room; the title gives way
+                        // and is cut at its end rather than pushing them off.
+                        let name = Style { font: SOURCE_NAME_FONT, size: 11., line_height: 11., letter_spacing: 0. };
+                        let natural = self.labels.measure(title, name).map_or(0., |m| m.advance.ceil() as f32);
+                        let room = (bounds.w - SOURCE_TITLE_BADGES_W).max(SOURCE_NAME_MIN_W);
+                        let w = natural.min(room);
+                        if w > 0. {
+                            let r = figleaf::Rect::new(x, y - 1., w, 13.);
+                            push_figleaf_batch(&mut batches, clip, shapes.items().len());
+                            shapes.text(figleaf::Text::new(title, r).font(SOURCE_NAME_FONT)
+                                .size(11., 13.).text_truncation(figleaf::text::TextTruncation::Ending)
+                                .clip(r).color([1.; 4]));
+                            x += w + 6.;
+                        }
+                    }
                     let tags = std::iter::once((&lead.0, Some(lead.1)))
                         .chain(labels.iter().map(|label| {
                             let fill = match label.as_str() {
@@ -1779,10 +1802,13 @@ impl Gpu {
                             y = bounds.y + 17.;
                         }
                         if label.is_empty() && !title_row { continue; }
-                        let width = if label.is_empty() { 0. } else {
+                        let mut width = if label.is_empty() { 0. } else {
                             let Ok(metrics) = self.labels.measure(label, style) else { continue };
                             metrics.advance.ceil() as f32 + 6.
                         };
+                        // A narrow card keeps the name: the badge beside it
+                        // goes before the name is ellided to nothing.
+                        if title_row && width + 5. + SOURCE_NAME_MIN_W > bounds.w { width = 0.; }
                         if title_row && let Some(title) = card_title {
                             let offset = if width > 0. { width + 5. } else { 0. };
                             let name = figleaf::Rect::new(x + offset, y, (bounds.w - offset).max(0.), 13.);

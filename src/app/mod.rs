@@ -2464,7 +2464,15 @@ impl App {
                 if !captured && !canvas_drag && x >= self.vp.0 - FULLSCREEN_RAIL_EDGE && self.processors.side_rect(self.vp).w > 0. {
                     self.fullscreen_inspector_open = true;
                 }
+                let covered = captured || canvas_drag || self.fullscreen_panel_hit(x);
+                self.processors.fullscreen_motion(x, y, self.vp, covered);
                 self.processors.pointer(x, y, viewport);
+                if self.processors.scrubbing() {
+                    self.cursor = (x, y);
+                    self.cursor_inside = true;
+                    self.apply_processor_transport();
+                    return;
+                }
                 if captured || (!canvas_drag && self.fullscreen_panel_hit(x)) {
                     self.cursor = (x, y);
                     self.cursor_inside = true;
@@ -2617,6 +2625,19 @@ impl App {
             return;
         }
         let over_rail = self.fullscreen_rail_hit(x);
+        if !over_rail && self.fullscreen_rail_available() && self.processors.open {
+            // The held log's close button, then the seek bar shown by motion.
+            if self.processors.fullscreen_log_click(x, y, self.vp) {
+                self.canvas_click = None;
+                return;
+            }
+            if self.processors.fullscreen_bar_press(x, y, self.vp) {
+                self.canvas_click = None;
+                self.cursor = (x, y);
+                self.apply_processor_transport();
+                return;
+            }
+        }
         if over_rail {
             self.canvas_click = None;
             if self.processors.open {
@@ -2629,7 +2650,7 @@ impl App {
         }
         if self.detection_press(x,y) {return;}
         let selector_hit = self.ready() && self.show_ui && !self.mask_mode && !self.export_page.open
-            && !self.cut_mode && Canvas::new(self.canvas()).view_buttons(self.mode).iter().any(|b| b.contains(x, y));
+            && !self.cut_mode && self.selector_board(Canvas::new(self.canvas())).view_buttons(self.mode).iter().any(|b| b.contains(x, y));
         if selector_hit { self.canvas_click = None; }
         if !over_rail && !selector_hit && self.canvas_double_click(x, y) {
             self.toggle_video_fullscreen();
@@ -3346,6 +3367,9 @@ impl App {
             self.rail.fullscreen_open = false;
             self.rail.fullscreen_slide = 0.;
         }
+        if !(self.fullscreen_rail_available() && self.processors.open) {
+            self.processors.end_fullscreen_bar();
+        }
         if self.fullscreen_rail_available() && self.processors.open {
             let pane = self.processors.side_rect(self.vp);
             if pane.w == 0. || (self.cursor.0 < self.vp.0 - pane.w - FULLSCREEN_RAIL_GRACE
@@ -3361,7 +3385,11 @@ impl App {
         self.rail.slide = toward(self.rail.slide, self.rail.visible);
         self.side_slide = toward(self.side_slide, self.show_inspector);
         let step = dt / DETAIL_SLIDE_S;
-        let target = if self.rail.show_detail { 1.0 } else { 0.0 };
+        let target = if self.detail_shown() { 1.0 } else { 0.0 };
+        if self.rail.detail_cut != self.cut_mode {
+            self.rail.detail_cut = self.cut_mode;
+            self.rail.detail_slide = target;
+        }
         self.rail.detail_slide = if self.rail.detail_slide < target { (self.rail.detail_slide + step).min(target) } else { (self.rail.detail_slide - step).max(target) };
         if self.rail.scroll > 0. { self.rail.scroll = self.source_rail().scroll; }
         self.tick_cut_hot(dt);
@@ -3452,6 +3480,7 @@ impl App {
             crate::spatial::Owner::Plugin {id,key} => Some((id.clone(),key.clone(),self.crop.is_some())),
             _ => None,
         });
+        self.processors.view = self.view();
         self.processors.draw(&mut items, self.page_viewport(), n, self.view(), self.show_ui, &self.compare, |items, preview| {
             if self.mask_mode { self.draw_processor_editor_video(items); }
             else { preview.draw(items, true); }
@@ -3690,7 +3719,10 @@ impl App {
         let lift = if self.show_ui && self.cut_mode {
             self.frame_detail_extra() + if self.cut_encode_rail() { 26.0 } else { 0.0 }
         } else { 0.0 };
-        Workspace::new(self.vp, self.show_ui, self.cut_mode, self.workspace_mode() == WorkspacePage::Sources, lift, self.rail.slide, self.side_slide, self.rail.detail_slide, self.rail.width)
+        // Until `tick` catches up with a page switch, the fold is the new page's.
+        let detail = if self.rail.detail_cut == self.cut_mode { self.rail.detail_slide }
+            else if self.detail_shown() { 1.0 } else { 0.0 };
+        Workspace::new(self.vp, self.show_ui, self.cut_mode, self.workspace_mode() == WorkspacePage::Sources, lift, self.rail.slide, self.side_slide, detail, self.rail.width)
     }
 
     /// Use the same visible-frame density as the marker renderer, including VFR.
@@ -3819,8 +3851,19 @@ impl App {
 
     }
 
+    /// `board` with the view buttons resting on the highest picture shown.
+    fn selector_board(&self, board: Canvas) -> Canvas {
+        if self.videos.is_empty() { return board; }
+        let n = self.videos.len();
+        let side = !(self.single() || n == 1) && self.shown_mode() == Mode::SideBySide;
+        let shown: Vec<usize> = if side { (0..n).collect() } else { vec![self.active] };
+        shown.into_iter().map(|i| self.content_rect(i))
+            .reduce(|a, b| if b.y < a.y { b } else { a })
+            .map_or(board, |picture| board.with_picture(picture))
+    }
+
     fn view_buttons(&self, canvas: Canvas) -> impl Iterator<Item = Control> {
-        canvas.view_buttons(self.mode).into_iter().map(|b| Control::new(b.r, &b.label, b.selected, Action::View(b.action)))
+        self.selector_board(canvas).view_buttons(self.mode).into_iter().map(|b| Control::new(b.r, &b.label, b.selected, Action::View(b.action)))
     }
 
     fn activate(&mut self, action: Action) {
@@ -3952,7 +3995,11 @@ impl App {
                 };
             }
             Action::ToggleInspector => self.show_inspector = !self.show_inspector,
-            Action::ToggleDetail => self.rail.show_detail = !self.rail.show_detail,
+            Action::ToggleDetail => if self.cut_mode {
+                self.rail.show_detail_cut = !self.rail.show_detail_cut;
+            } else {
+                self.rail.show_detail = !self.rail.show_detail;
+            },
             Action::View(_) if self.videos.len() < 2 => {},
             Action::View(mode) => {
                 if self.videos.iter().any(|v|v.input_crop.is_some()) && !matches!(mode,Mode::Overlay|Mode::SideBySide) {self.notify("Use Single or Side by side for cropped sources".into());}
@@ -4030,7 +4077,7 @@ impl App {
             || self.rail.fullscreen_slide != if self.rail.fullscreen_open { 1. } else { 0. }
             || self.rail.slide != if self.rail.visible { 1.0 } else { 0.0 }
             || self.side_slide != if self.show_inspector { 1.0 } else { 0.0 }
-            || self.rail.detail_slide != if self.rail.show_detail { 1.0 } else { 0.0 }
+            || self.rail.detail_slide != if self.detail_shown() { 1.0 } else { 0.0 }
     }
 
     pub fn select_workspace_mode(&mut self, mode: WorkspacePage) {
@@ -4174,7 +4221,7 @@ impl App {
             let mut source_tags = |slot: usize, cell, picture, row| {
                 let info = &self.videos[slot].info;
                 let bounds = crate::processor_gui::fullscreen_badge_bounds(cell, picture, row);
-                items.push(crate::processor_gui::format_badges(bounds, "SOURCE".into(), self.source_copy_blocker(slot),
+                items.push(crate::processor_gui::format_badges(bounds, None, "SOURCE".into(), self.source_copy_blocker(slot),
                     [info.width, info.height], info.fps, Some((&info.path, &info.codec))));
             };
             if mode == Mode::SideBySide {
@@ -4191,7 +4238,7 @@ impl App {
         if self.cut_mode && self.show_ui {
             self.build_cut_chips(items, board);
         } else if self.show_ui && !self.mask_mode {
-            board.draw_selector(items, self.mode, self.videos.len() > 1, self.cursor_inside.then_some(self.cursor));
+            self.selector_board(board).draw_selector(items, self.mode, self.videos.len() > 1, self.cursor_inside.then_some(self.cursor));
         }
     }
 

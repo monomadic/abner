@@ -6,6 +6,7 @@ use crate::dropdown::Dropdown;
 use dropdown::DropdownTarget;
 mod preview_disk;
 mod source_indicator;
+mod fullscreen_bar;
 pub(crate) use source_indicator::{ClipStatus, draw_source_summary};
 use crate::app::{Mode, PageViewport};
 use picker::Picker;
@@ -495,14 +496,14 @@ fn resolution_tags(dims: [u32; 2], fps: f64) -> [String; 2] {
 }
 /// The last two badges describe an encoded file. In-memory previews have only
 /// output dimensions and cadence until an encoder writes them to a container.
-pub(crate) fn format_badges(bounds: figleaf::Rect, role: String, encode_reason: Option<&'static str>, dims: [u32; 2], fps: f64,
+pub(crate) fn format_badges(bounds: figleaf::Rect, title: Option<String>, role: String, encode_reason: Option<&'static str>, dims: [u32; 2], fps: f64,
     file: Option<(&std::path::Path, &str)>) -> Item {
     let [resolution, cadence] = resolution_tags(dims, fps);
     let (codec, container) = file.map_or_else(Default::default, |(path, codec)| (
         codec.to_uppercase(), path.extension().unwrap_or_default().to_string_lossy().to_uppercase(),
     ));
     let color = if role == "SOURCE" { 0x36ffe1 } else { 0xff49ed };
-    Item::SourceFormatTags { bounds, card_title: None, lead: (role, color), encode_reason, labels: [if encode_reason.is_none() { "COPY" } else { "ENCODE" }.into(), resolution, cadence, codec, container] }
+    Item::SourceFormatTags { bounds, card_title: None, title, lead: (role, color), encode_reason, labels: [if encode_reason.is_none() { "COPY" } else { "ENCODE" }.into(), resolution, cadence, codec, container] }
 }
 
 pub(crate) fn fullscreen_badge_bounds(cell: RectPx, picture: RectPx, row: usize) -> figleaf::Rect {
@@ -1513,6 +1514,14 @@ pub struct Panel {
     /// The Render Log pane: what this session's renders reported. Hidden
     /// until a preview is asked for; closing it keeps the lines.
     log: RenderLog,
+    /// Fullscreen shows the log only while a render runs, unless something
+    /// went wrong: then it stays until closed or the next render starts.
+    log_held: bool,
+    /// The seek bar fullscreen shows on pointer motion (`fullscreen_bar`).
+    bar: fullscreen_bar::FullscreenBar,
+    /// The app's shared zoom and centre, as last drawn: where the picture
+    /// sits for the view buttons that rest on it.
+    pub(crate) view: (f32, (f32, f32)),
     /// The header's right toggle folded the settings column away: the
     /// picture and the transport take its width.
     pub(crate) settings_hidden: bool,
@@ -1636,6 +1645,9 @@ impl Default for Panel {
             render_result: None,
             render_error: None,
             log: RenderLog::default(),
+            log_held: false,
+            bar: Default::default(),
+            view: (1., (0.5, 0.5)),
             settings_hidden: false,
             fullscreen_inspector: None,
             log_phase: Default::default(),
@@ -2039,6 +2051,7 @@ impl Panel {
 
     pub(crate) fn pointer_left(&mut self) {
         self.cursor = (-1., -1.);
+        self.bar_pointer_left();
     }
 
     fn hovered(&self, rect: RectPx) -> bool {
@@ -2081,7 +2094,7 @@ impl Panel {
             return true;
         }
         if self.scrubbing {
-            let t = self.timeline(viewport);
+            let t = if self.bar.scrubbing { self.fullscreen_bar_rect(vp) } else { self.timeline(viewport) };
             self.seek = Some(self.timeline_time(x, t));
             return true;
         }
@@ -2107,6 +2120,7 @@ impl Panel {
             return true;
         }
         let scrub = std::mem::take(&mut self.scrubbing);
+        self.bar.scrubbing = false;
         self.dragging.take().is_some() || scrub
     }
     pub fn close(&mut self) {
@@ -2116,7 +2130,7 @@ impl Panel {
     }
     /// Keep redraws hot only while work or a visible UI transition is running.
     pub fn animating(&self) -> bool {
-        self.busy || self.open && (self.autoplay.is_some()
+        self.busy || self.open && (self.autoplay.is_some() || self.bar_animating()
             || self.card_slides.values().any(|s| s.at.elapsed().as_secs_f32() < CARD_SLIDE_S)
             || self.switch_slides.iter().flatten().any(|s| s.at.elapsed().as_secs_f32() < SWITCH_SLIDE_S)
             || self.detail_fold.animating())
@@ -2268,6 +2282,7 @@ impl Panel {
     }
     fn start_job(&mut self, job: Job) {
         let Some(worker) = &self.worker else { return };
+        self.log_held = false;
         self.cancel = Cancellation::default();
         // A fresh generation per submission: what an interrupted or
         // cancelled run still sends is never taken for this one.
@@ -2433,7 +2448,7 @@ impl Panel {
             presets: self.selected_presets.clone(),
             focus: self.descriptors.get(self.selected).map_or_else(String::new, |d| d.id.clone()),
             owner: self.input_owner,
-            chain: names.join(" → "),
+            chain: names.join(" + "),
             what: what.into(),
             archive: self.disk.new_path(),
             archived_frames: 0,
@@ -3109,11 +3124,22 @@ impl Panel {
             else if self.busy { self.busy_since.elapsed().as_secs_f64() }
             else { self.render_elapsed.as_secs_f64() };
         self.log.push(kind, at, text.as_ref());
+        if kind == LogKind::Error { self.log_held = true; }
     }
     /// Fullscreen while a render runs: the picture's area and the log's.
     pub(crate) fn fullscreen_split(&self, vp: (f32, f32)) -> Option<(RectPx, RectPx)> {
         let dims = self.shown().filter(|_| self.show_rendered).map_or(self.source_dims, |f| f.output);
-        (self.open && self.busy).then(|| crate::render_log::fullscreen_split(vp, (dims[0], dims[1])))
+        (self.open && (self.busy || self.log_held)).then(|| crate::render_log::fullscreen_split(vp, (dims[0], dims[1])))
+    }
+    /// A press on the fullscreen log's close button: once the render is
+    /// over, the held log goes away.
+    pub(crate) fn fullscreen_log_click(&mut self, x: f32, y: f32, vp: (f32, f32)) -> bool {
+        let Some((_, panel)) = self.fullscreen_split(vp) else { return false };
+        if !self.busy && hit(RenderLog::close_rect(panel), x, y) {
+            self.log_held = false;
+            return true;
+        }
+        hit(panel, x, y)
     }
     /// The wheel over the fullscreen log.
     pub(crate) fn scroll_fullscreen(&mut self, dy: f32, cursor: (f32, f32), vp: (f32, f32)) -> bool {
@@ -3498,7 +3524,7 @@ impl Panel {
                     );
                 }
                 items.push(Item::Shape(value_box));
-                self.draw_field_value(items, value_rect, &shown, ink, 2.0, focused);
+                self.draw_field_value(items, value_rect, &shown, ink, 2.0, focused, true);
                 let amount =
                     ((value.as_f64().unwrap_or(min) - min) / (max - min)).clamp(0., 1.) as f32;
                 let track = RectPx { x: row.x, y: row.y + 24., w: row.w, h: 8. };
@@ -3646,7 +3672,7 @@ impl Panel {
                     ),
                 ));
                 let label = if is_choice { self.dropdown_trigger(items, r, DropdownTarget::Setting(i)) } else { r };
-                self.draw_field_value(items, label, &shown, ink, 6.0, focused);
+                self.draw_field_value(items, label, &shown, ink, 6.0, focused, !is_choice);
             }
         }
         items.push(Item::Clip(None));
@@ -3699,8 +3725,12 @@ impl Panel {
         ink: [f32; 4],
         pad: f32,
         editing: bool,
+        typed: bool,
     ) {
-        if editing {
+        // A typed value (text, number) is SF Compact Rounded whether or not
+        // it is being edited, so focusing the field never changes its face.
+        // A choice keeps the mono label.
+        if editing || typed {
             ui_label(
                 items,
                 r.x + r.w / 2.0,
@@ -3711,7 +3741,9 @@ impl Panel {
                 Align::Center,
                 r.w - 2.0 * pad,
             );
-            set_caret(items, &self.text_cursor);
+            if editing {
+                set_caret(items, &self.text_cursor);
+            }
         } else {
             picker::field_label(
                 items,
@@ -3866,10 +3898,11 @@ impl Panel {
         }
         if hit(self.log_close(viewport), x, y) {
             self.log.shown = false;
+            self.log_held = false;
             return true;
         }
         if !self.editor_bar && self.active_editor.is_none()
-            && let Some(button) = self.canvas_layout(viewport).view_buttons(self.comparison)
+            && let Some(button) = self.selector_board(viewport).view_buttons(self.comparison)
                 .into_iter().find(|b| b.contains(x, y)) {
             if self.comparing() {
                 if button.selected && button.action == Mode::Overlay { self.show_rendered = !self.show_rendered; }
@@ -4326,6 +4359,7 @@ impl Panel {
         }
         self.collect();
         self.prune_renders();
+        self.tick_fullscreen_bar(info, uploads, slot + 2);
         if let Some(f) = self.shown() {
             uploads.push(Upload {
                 idx: slot + 1,
@@ -4573,6 +4607,19 @@ impl Panel {
         area
     }
 
+    /// The canvas with the view buttons resting on the shown picture (the
+    /// higher one side by side), at the app's zoom.
+    fn selector_board(&self, viewport: PageViewport) -> Canvas {
+        let area = self.preview_area(viewport, true);
+        let rendered_first = self.show_rendered && self.shown().is_some();
+        let cells = if self.comparison == Mode::SideBySide && self.comparing() { 2 } else { 1 };
+        let top = (0..cells).map(|i| {
+            let (_, base) = self.preview_fit(self.preview_cell(area, i == 1), rendered_first != (i == 1), true);
+            crate::canvas::zoomed(base, self.view.0, self.view.1)
+        }).reduce(|a, b| if b.y < a.y { b } else { a });
+        let board = self.canvas_layout(viewport);
+        top.map_or(board, |picture| board.with_picture(picture))
+    }
     fn preview_cell(&self, mut area: RectPx, second: bool) -> RectPx {
         if self.comparison == Mode::SideBySide && self.comparing() {
             area.w /= 2.;
@@ -4631,12 +4678,12 @@ impl Panel {
             let composite = !matches!(mode, Mode::Overlay | Mode::SideBySide);
             for row in 0..if composite { 2 } else { 1 } {
                 let preview = shown.filter(|_| rendered != (row == 1));
-                let (role, dims, fps, file) = if let Some(frame) = preview {
-                    let chain = snapshot.map(|r| r.chain.as_str()).filter(|name| !name.is_empty());
-                    (chain.map_or_else(|| "PREVIEW".into(), |name| format!("PREVIEW ({name})")),
-                        frame.output, snapshot.map_or(self.rate, |r| r.rate), None)
+                // A render names its chain as a title ahead of the pill.
+                let (title, role, dims, fps, file) = if let Some(frame) = preview {
+                    let chain = snapshot.map(|r| r.chain.clone()).filter(|name| !name.is_empty());
+                    (chain, "RENDER".into(), frame.output, snapshot.map_or(self.rate, |r| r.rate), None)
                 } else {
-                    ("SOURCE".into(), self.source_dims, self.fps,
+                    (None, "SOURCE".into(), self.source_dims, self.fps,
                         Some((std::path::Path::new(&self.filename), self.source_codec.as_str())))
                 };
                 let bounds = if show_ui {
@@ -4648,7 +4695,7 @@ impl Panel {
                 let reason = if preview.is_some() {
                     Some("This preview contains processed frames that must be encoded.")
                 } else { self.source_status.reason() };
-                items.push(format_badges(bounds, role, reason, dims, fps, file));
+                items.push(format_badges(bounds, title, role, reason, dims, fps, file));
             }
         }
     }
@@ -4670,9 +4717,10 @@ impl Panel {
             items.push(Item::Rect(RectItem::new(viewport, [0.0, 0.0, 0.0, 1.0])));
             items.push(Item::Clip(Some(area)));
             self.draw_preview(items, area, slot, view, false, settings, |items, video| video.draw(items, false));
+            self.draw_fullscreen_bar(items, vp, slot + 2);
             if let Some((_, panel)) = split {
                 items.push(Item::Clip(Some(viewport)));
-                self.log.draw(items, panel, (!self.dropdown_open()).then_some(self.cursor), &self.log_head(false), Some(viewport));
+                self.log.draw(items, panel, (!self.dropdown_open()).then_some(self.cursor), &self.log_head(!self.busy), Some(viewport));
             }
             items.push(Item::Clip(None));
             return;
@@ -4696,7 +4744,7 @@ impl Panel {
             self.draw_preview(items, self.preview_area(viewport, true), slot, view, true, settings, draw_video);
             if !self.editor_bar && self.active_editor.is_none() {
                 board.clip(items);
-                board.draw_selector(items, self.comparison, self.comparing(), (!self.dropdown_open()).then_some(self.cursor));
+                self.selector_board(viewport).draw_selector(items, self.comparison, self.comparing(), (!self.dropdown_open()).then_some(self.cursor));
             }
         });
         items.push(Item::Clip(Some(r)));
@@ -4719,51 +4767,7 @@ impl Panel {
         if !self.added.iter().any(|v| *v) { items.push(Item::Rect(RectItem::new(self.progress_panel(viewport), [0.0, 0.0, 0.0, 0.72]))); }
         self.draw_transport(items, viewport);
         let t = self.timeline(viewport);
-        let track = RectPx { y: t.y + 10., h: 8., ..t };
-        items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(track, hex_color(0x303132)) }));
-        let at = |pts: f64| t.x + t.w * self.out_fraction(pts);
-        // Where the timeline joined two kept ranges: a notch through the track.
-        for k in self.keeps.iter().skip(1) {
-            items.push(Item::Rect(RectItem::new(RectPx { x: at(k.0) - 0.5, y: t.y + 9.0, w: 1.0, h: 10.0 }, WORKSPACE_DIM)));
-        }
-        // One mark per render: a tick for a frame, a block for a stretch.
-        let spans = self.spans();
-        for &(id, from, to) in &spans {
-            let (x, end) = (at(from), at(to));
-            let colour = if self.current == Some(id) { hex_color(0x2b8cf0) } else { BLUE };
-            let single = self.viewing_frames().iter().filter(|f| f.render == id).take(2).count() < 2;
-            let mark = if single || end - x < 4.0 {
-                RectPx { x: x - 2.0, y: t.y + 6.0, w: 4.0, h: 16.0 }
-            } else {
-                RectPx { x, y: t.y + 6.0, w: end - x, h: 16.0 }
-            };
-            items.push(Item::Rect(RectItem { radius: 1.0, ..RectItem::new(mark,
-                if single { colour } else { [colour[0], colour[1], colour[2], 0.6] }) }));
-        }
-        // The frame being rendered: amber, breathing while the worker runs,
-        // with the temporal context it is decoding sweeping in from the
-        // segment start behind it.
-        if self.busy && let Some(pending) = self.pending {
-            let phase = self.busy_since.elapsed().as_secs_f32() * 4.5;
-            let pulse = 0.45 + 0.55 * (0.5 + 0.5 * phase.sin());
-            let amber = hex_color(RENDERING);
-            if let Some((done, total)) = self.progress && total > 0 {
-                let from = self.segment_start.min(pending);
-                let to = (from + done as f64 / self.fps).min(pending);
-                items.push(Item::Rect(RectItem::new(
-                    RectPx { x: at(from), y: t.y + 12.0, w: (at(to) - at(from)).max(0.0), h: 4.0 },
-                    [amber[0], amber[1], amber[2], 0.45],
-                )));
-            }
-            items.push(Item::Rect(RectItem::new(
-                RectPx { x: at(pending) - 2.0, y: t.y + 6.0, w: 4.0, h: 16.0 },
-                [amber[0], amber[1], amber[2], pulse],
-            )));
-        }
-        let thumb = RectPx { w: track.w.min(14.), ..track };
-        let x = (at(self.time) - thumb.w / 2.).clamp(track.x, track.x + track.w - thumb.w);
-        items.push(Item::Rect(RectItem { radius: 2.,
-            ..RectItem::new(RectPx { x, ..thumb }, hex_color(0x0059ff)) }));
+        self.draw_seek_track(items, t, 1.0);
         let canvas = self.viewer(viewport);
         let narrow = t.w < 225.;
         let left = if narrow { canvas.x + 4. } else { t.x };
@@ -4779,6 +4783,57 @@ impl Panel {
         crate::app::footer_bar(items, vp);
         if self.right(vp) > 0.0 && self.picker.is_none() { self.draw_settings(items, viewport); }
         self.draw_floating_card(items, viewport);
+    }
+
+    /// The seek bar's track, marks, rendering pulse and playhead in `t`,
+    /// the same in the page and fullscreen; `alpha` fades all of it.
+    fn draw_seek_track(&self, items: &mut Vec<Item>, t: RectPx, alpha: f32) {
+        let fade = |c: [f32; 4]| [c[0], c[1], c[2], c[3] * alpha];
+        let track = RectPx { y: t.y + 10., h: 8., ..t };
+        items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(track, fade(hex_color(0x303132))) }));
+        let at = |pts: f64| t.x + t.w * self.out_fraction(pts);
+        // Where the timeline joined two kept ranges: a notch through the track.
+        for k in self.keeps.iter().skip(1) {
+            items.push(Item::Rect(RectItem::new(RectPx { x: at(k.0) - 0.5, y: t.y + 9.0, w: 1.0, h: 10.0 }, fade(WORKSPACE_DIM))));
+        }
+        // One mark per render: a tick for a frame, a block for a stretch.
+        let spans = self.spans();
+        for &(id, from, to) in &spans {
+            let (x, end) = (at(from), at(to));
+            let colour = if self.current == Some(id) { hex_color(0x2b8cf0) } else { BLUE };
+            let single = self.viewing_frames().iter().filter(|f| f.render == id).take(2).count() < 2;
+            let mark = if single || end - x < 4.0 {
+                RectPx { x: x - 2.0, y: t.y + 6.0, w: 4.0, h: 16.0 }
+            } else {
+                RectPx { x, y: t.y + 6.0, w: end - x, h: 16.0 }
+            };
+            items.push(Item::Rect(RectItem { radius: 1.0, ..RectItem::new(mark,
+                fade(if single { colour } else { [colour[0], colour[1], colour[2], 0.6] })) }));
+        }
+        // The frame being rendered: amber, breathing while the worker runs,
+        // with the temporal context it is decoding sweeping in from the
+        // segment start behind it.
+        if self.busy && let Some(pending) = self.pending {
+            let phase = self.busy_since.elapsed().as_secs_f32() * 4.5;
+            let pulse = 0.45 + 0.55 * (0.5 + 0.5 * phase.sin());
+            let amber = hex_color(RENDERING);
+            if let Some((done, total)) = self.progress && total > 0 {
+                let from = self.segment_start.min(pending);
+                let to = (from + done as f64 / self.fps).min(pending);
+                items.push(Item::Rect(RectItem::new(
+                    RectPx { x: at(from), y: t.y + 12.0, w: (at(to) - at(from)).max(0.0), h: 4.0 },
+                    fade([amber[0], amber[1], amber[2], 0.45]),
+                )));
+            }
+            items.push(Item::Rect(RectItem::new(
+                RectPx { x: at(pending) - 2.0, y: t.y + 6.0, w: 4.0, h: 16.0 },
+                fade([amber[0], amber[1], amber[2], pulse]),
+            )));
+        }
+        let thumb = RectPx { w: track.w.min(14.), ..track };
+        let x = (at(self.time) - thumb.w / 2.).clamp(track.x, track.x + track.w - thumb.w);
+        items.push(Item::Rect(RectItem { radius: 2.,
+            ..RectItem::new(RectPx { x, ..thumb }, fade(hex_color(0x0059ff))) }));
     }
 
     fn draw_floating_card(&self, items: &mut Vec<Item>, viewport: PageViewport) {
@@ -5769,8 +5824,9 @@ mod tests {
         assert!(p.seek.is_none(), "A/B does not seek or switch sources");
         let vp = (1280.0, 800.0);
         let viewport = PageViewport::new(vp, true);
-        let single = p.canvas_layout(viewport).view_buttons(Mode::Overlay)[0].r;
         for rendered in [false, true] {
+            // The row rests on the shown picture, which the switch changes.
+            let single = p.selector_board(viewport).view_buttons(Mode::Overlay)[0].r;
             assert!(p.click(single.x + 5., single.y + 5., viewport));
             assert_eq!(p.show_rendered, rendered);
         }
@@ -7267,7 +7323,10 @@ mod tests {
                 Item::Video { a, b, mode, .. } => Some((a, b, mode)), _ => None,
             }).collect::<Vec<_>>()
         };
-        for button in canvas.view_buttons(Mode::Overlay) {
+        for label in ["Single", "Wipe", "Blend", "Checker", "Difference", "Side by side"] {
+            // The row rests on the shown picture, which a view change moves.
+            let button = panel.selector_board(viewport).view_buttons(Mode::Overlay)
+                .into_iter().find(|b| b.label == label).unwrap();
             panel.click(button.r.x + 3., button.r.y + 3., viewport);
             assert_eq!(panel.comparison, button.action);
             let (a, b) = if panel.show_rendered { (4, 2) } else { (2, 4) };
@@ -7310,18 +7369,19 @@ mod tests {
                 &crate::config::Config::default().compare, |items, video| video.draw(items, false));
             items.into_iter().flat_map(|item| match item {
                 Item::Text(t) => vec![t.text],
-                Item::SourceFormatTags { lead, .. } => vec![lead.0],
+                Item::SourceFormatTags { lead, title, .. } =>
+                    vec![title.map_or_else(|| lead.0.clone(), |title| format!("{title} [{}]", lead.0))],
                 _ => Vec::new(),
             }).collect::<Vec<_>>()
         };
-        assert_eq!(ribbons(&panel, true), ["PREVIEW (Proteus)"]);
-        assert_eq!(ribbons(&panel, false), ["PREVIEW (Proteus)"]);
+        assert_eq!(ribbons(&panel, true), ["Proteus [RENDER]"]);
+        assert_eq!(ribbons(&panel, false), ["Proteus [RENDER]"]);
         panel.comparison = Mode::SideBySide;
-        assert_eq!(ribbons(&panel, true), ["PREVIEW (Proteus)", "SOURCE"]);
+        assert_eq!(ribbons(&panel, true), ["Proteus [RENDER]", "SOURCE"]);
         panel.show_rendered = false;
-        assert_eq!(ribbons(&panel, true), ["SOURCE", "PREVIEW (Proteus)"]);
+        assert_eq!(ribbons(&panel, true), ["SOURCE", "Proteus [RENDER]"]);
         panel.comparison = Mode::Blend;
-        assert_eq!(ribbons(&panel, true), ["SOURCE", "PREVIEW (Proteus)"]);
+        assert_eq!(ribbons(&panel, true), ["SOURCE", "Proteus [RENDER]"]);
         panel.time = 2.;
         panel.show_rendered = true;
         assert_eq!(ribbons(&panel, true), ["SOURCE"]);

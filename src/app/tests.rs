@@ -1456,6 +1456,34 @@
         assert!(!app.titlebar_background(600.0, 20.0));
     }
 
+    /// Timeline opens with the rail's inspector folded (the clip card above
+    /// the rail already names the clip) and keeps its own fold: opening it
+    /// there leaves Sources' as it was, and a page switch snaps rather than
+    /// slides.
+    #[test]
+    fn timeline_rail_inspector_starts_folded_and_keeps_its_own_fold() {
+        let Some(clip) = test_clip() else { return };
+        let mut app = mk_app(&clip, 2);
+        app.vp = (1280.0, 900.0);
+        assert!(app.workspace().inspector.h > 0.0);
+        app.set_cut_mode(true);
+        let cut = app.workspace();
+        assert_eq!(cut.inspector.h, 0.0);
+        assert!(cut.grip.h > 0.0);
+        assert!(app.controls().iter().any(|c| matches!(c.action, Action::ToggleDetail) && !c.selected));
+        app.tick(0.0, (1280.0, 900.0), 2.0);
+        assert_eq!(app.rail.detail_slide, 0.0);
+        app.activate(Action::ToggleDetail);
+        app.tick(DETAIL_SLIDE_S, (1280.0, 900.0), 2.0);
+        assert!(app.workspace().inspector.h > 0.0);
+        assert!(app.rail.show_detail && app.rail.show_detail_cut);
+        app.activate(Action::ToggleDetail);
+        app.set_cut_mode(false);
+        assert!(app.workspace().inspector.h > 0.0);
+        app.tick(0.0, (1280.0, 900.0), 2.0);
+        assert_eq!(app.rail.detail_slide, 1.0);
+    }
+
     /// The grip along the top edge of the rail's focused inspector
     /// folds the panel down behind the action row over DETAIL_SLIDE_S and
     /// back; the list takes the room, the grip stays reachable, and the
@@ -1510,6 +1538,8 @@
         let input = app.workspace();
         assert_eq!(input.inspector.h, 146.);
         app.set_cut_default(true);
+        // Timeline starts folded; unfold it to test the room it needs.
+        app.rail.show_detail_cut = true;
         assert_eq!(app.workspace().inspector.h, input.inspector.h);
         app.vp.1 = 720.;
         let cut = app.workspace();
@@ -2134,7 +2164,10 @@
             let buttons: Vec<_> = app.view_buttons(canvas).collect();
             assert_eq!(buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(),
                 ["Single", "Wipe", "Blend", "Checker", "Difference", "Side by side"]);
-            for b in buttons {
+            // The row rests on the picture, which a view change can move:
+            // each press finds its button where it is now.
+            for label in buttons.iter().map(|b| b.label.clone()).collect::<Vec<_>>() {
+                let b = app.view_buttons(canvas).find(|b| b.label == label).unwrap();
                 assert!(b.r.x >= canvas.r.x && b.r.x + b.r.w <= canvas.r.x + canvas.r.w);
                 app.mouse_down(b.r.x + b.r.w / 2., b.r.y + b.r.h / 2.);
                 app.mouse_up();
