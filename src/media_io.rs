@@ -4060,6 +4060,8 @@ pub(crate) fn pipeline_export_with_inputs(
             Ok(())
         })();
         drop(to_writer);
+        // A chain that stopped before it knew its size never opened the writer.
+        drop(open_tx);
         let written = writer.join().map_err(|_| anyhow::anyhow!("Export writer panicked"))?;
         match chained {
             // The writer stopping is what broke the chain: its error is the cause.
