@@ -787,6 +787,15 @@ package under `plugins/.launcher` (own `[workspace]`, own lockfile, so the root
 config `include` is stable but cannot add dependencies, and manifests take no
 globs — which is why a helper exists. `build-app.sh --with-plugins` bundles it. Both source each plugin's `abner-bundle.sh` `build` phase before compiling (a native runtime prefix, say), and the helper warns about a plugin link whose target has no `Cargo.toml` instead of skipping it silently. `src/lib.rs` now owns the former
 main module tree and window loop; `src/main.rs` is only the default launcher.
+**Plugin libraries** (2026-12-17, docs/DYLIB-PLUGINS.md): `run` also loads
+`ABNER_PLUGIN_PATH`'s libraries through `crates/dylib-plugins` (`--dylib <name>` on
+the helper builds one; `export_plugin!` in `processor_api::dylib` is the whole
+library side). Same-toolchain Rust ABI, checked by `abi_fingerprint` at load; every
+call is `catch_unwind`-guarded inside the library (`dylib::Guarded`), so a panic
+never crosses. A library's ID replaces a linked-in one while loaded. Debug builds
+poll and reload (`ABNER_PLUGIN_RELOAD`); libraries are never unloaded, and
+`Panel::sync_catalog` plus the generation in `chain_key` move the Process page
+onto the new code.
 
 ## Product boundary: experiment workspace
 

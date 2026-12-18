@@ -1912,7 +1912,11 @@ impl Panel {
             b.iter().map(move |(k, v)| (stage, k, v.dimensions, v.crop, v.revision,
                 v.mask.as_ref().map(|m| Arc::as_ptr(m) as usize)))
         }).collect();
-        format!("{}|{bindings:?}|{:?}|{:?}|{}",
+        // A reloaded plugin library renders with new code: earlier renders of
+        // the same chain no longer stand for it. Unchanged until a reload, so
+        // keys kept on disk from earlier runs still match.
+        let plugins = match abner_dylib_plugins::generation() { 0 => String::new(), g => format!("|plugins {g}") };
+        format!("{}|{bindings:?}|{:?}|{:?}|{}{plugins}",
             serde_json::to_string(&self.chain()).unwrap_or_default(),
             self.inputs.crops, self.context, self.input_owner)
     }
@@ -2689,6 +2693,49 @@ impl Panel {
         shift(&mut self.capabilities, from, to);
         shift(&mut self.categories, from, to);
         shift(&mut self.scales, from, to);
+    }
+    /// Brings the catalog up to date with the registry after a plugin library
+    /// loaded, reloaded or went (`abner_dylib_plugins::generation`). A processor
+    /// already listed keeps its place, settings and chain membership and takes
+    /// the new declarations; a new one joins the end of the catalog, outside the
+    /// chain; one whose library went stays listed and fails when it runs, as a
+    /// pipeline naming a missing processor does. Kept sessions are released so
+    /// the next render creates them from the new code.
+    pub(crate) fn sync_catalog(&mut self) {
+        let mut fresh = Self::from_registry(self.registry.clone(), self.preset_dir.clone(), false);
+        let selected = self.descriptors.get(self.selected).map(|d| d.id.clone());
+        for (i, descriptor) in std::mem::take(&mut fresh.descriptors).into_iter().enumerate() {
+            let at = match self.descriptors.iter().position(|d| d.id == descriptor.id) {
+                Some(at) => at,
+                None => {
+                    self.saved.push(fresh.saved[i].clone());
+                    self.enabled.push(false);
+                    self.added.push(false);
+                    self.switch_slides.push(None);
+                    self.supported.push(false);
+                    self.capabilities.push(Capabilities::default());
+                    self.categories.push(Vec::new());
+                    self.scales.push(Vec::new());
+                    self.descriptors.push(descriptor.clone());
+                    self.descriptors.len() - 1
+                }
+            };
+            self.descriptors[at] = descriptor;
+            self.supported[at] = fresh.supported[i];
+            self.capabilities[at] = fresh.capabilities[i];
+            self.categories[at] = fresh.categories[i].clone();
+            self.scales[at] = fresh.scales[i].clone();
+        }
+        self.declarations.extend(std::mem::take(&mut fresh.declarations));
+        self.descriptions.extend(std::mem::take(&mut fresh.descriptions));
+        self.build_statuses.extend(std::mem::take(&mut fresh.build_statuses));
+        self.user_presets.extend(std::mem::take(&mut fresh.user_presets));
+        self.release_sessions();
+        if self.worker.is_none() && !self.descriptors.is_empty() {
+            self.worker = Some(Worker::new(self.registry.clone()));
+        }
+        let index = selected.and_then(|id| self.descriptors.iter().position(|d| d.id == id)).unwrap_or(0);
+        self.select(index);
     }
     /// Descriptor indices the category filter shows, in chain order.
     fn visible(&self) -> Vec<usize> {
@@ -6436,6 +6483,31 @@ mod tests {
         r.register(Box::new(BufferedFactory)).unwrap();
         r.register(Box::new(ScalingFactory)).unwrap();
         r
+    }
+    #[test]
+    fn a_plugin_library_reload_updates_the_catalog_in_place() {
+        use abner_processor_api::Factory;
+        let mut r = Registry::default();
+        r.register(Box::new(BufferedFactory)).unwrap();
+        let mut p = Panel::new(r);
+        p.added[0] = true;
+        p.enabled[0] = true;
+        let id = p.descriptors[0].id.clone();
+        p.saved[0] = json!({"kept": true});
+        // A library arrives with a second processor and a new version of the first.
+        {
+            let mut r = p.registry.lock().unwrap();
+            r.register(Box::new(ScalingFactory)).unwrap();
+            assert!(r.replace(Box::new(BufferedFactory)).unwrap().is_some());
+        }
+        p.sync_catalog();
+        assert_eq!(p.descriptors.len(), 2);
+        assert_eq!(p.descriptors[0].id, id, "a listed processor keeps its place");
+        assert!(p.added[0] && p.enabled[0] && p.saved[0]["kept"] == true);
+        assert_eq!(p.descriptors[1].id, ScalingFactory.descriptor().id);
+        assert!(!p.added[1] && !p.enabled[1], "a new processor joins outside the chain");
+        assert_eq!(p.scales[1].len(), ScalingFactory.scales().len());
+        assert_eq!([p.saved.len(), p.switch_slides.len(), p.supported.len(), p.capabilities.len(), p.categories.len()], [2; 5]);
     }
     #[test]
     fn export_honors_downsize_settings_for_strict_processors() {

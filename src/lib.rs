@@ -125,7 +125,11 @@ Keys follow, page by page (`?` in the app shows the same table).
 ";
 
 /// Start the host with the externally composed processor factories.
-pub fn run(registry: abner_processor_api::Registry) -> anyhow::Result<()> {
+pub fn run(mut registry: abner_processor_api::Registry) -> anyhow::Result<()> {
+    // Plugin libraries join whatever the launcher linked in (docs/DYLIB-PLUGINS.md).
+    // Debug builds reload them when they change; ABNER_PLUGIN_RELOAD overrides.
+    let mut plugin_libraries = abner_dylib_plugins::Loader::from_env(cfg!(debug_assertions));
+    plugin_libraries.load(&mut registry);
     if processor_cli::handle(&registry)? { return Ok(()); }
     if pipeline::cli(&registry)? { return Ok(()); }
     env_logger::init();
@@ -297,6 +301,7 @@ pub fn run(registry: abner_processor_api::Registry) -> anyhow::Result<()> {
         app.duplicate_sources();
     }
     let registry = Arc::new(std::sync::Mutex::new(registry));
+    plugin_libraries.watch(registry.clone(), std::time::Duration::from_secs(1));
     app.set_shared_processors(registry.clone());
     if process_workspace {
         app.select_workspace_mode(app::WorkspacePage::Process);

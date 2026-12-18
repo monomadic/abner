@@ -23,6 +23,7 @@ name = "abner"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
+ "abner-dylib-plugins",
  "abner-processing",
  "abner-processor-api",
  "anyhow",
@@ -73,6 +74,14 @@ dependencies = [
  "wgpu",
  "winit",
  "zip",
+]
+
+[[package]]
+name = "abner-dylib-plugins"
+version = "0.1.0"
+dependencies = [
+ "abner-processor-api",
+ "libloading",
 ]
 
 [[package]]

@@ -12,3 +12,7 @@ cargo check --manifest-path examples/identity/Cargo.toml
 
 To try it in a composed build, link `examples/identity` directly under
 `plugins/` and run `cargo build-with-plugins`.
+
+To try it as a plugin library, link it the same way and run
+`cargo build-with-plugins --dylib identity`; see
+[docs/DYLIB-PLUGINS.md](../../docs/DYLIB-PLUGINS.md).

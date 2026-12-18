@@ -273,6 +273,8 @@ pub struct App {
     /// Autodetect's own state (`detect.rs`).
     detect: DetectState,
     processors: crate::processor_gui::Panel,
+    /// The plugin-library generation the Process catalog last synced with.
+    plugin_generation: u64,
     segment_dialog: Option<Box<SegmentDialog>>,
     export_page: crate::export_page::Page,
     movie_warnings: (crate::encode_recovery::WarningSender, std::sync::mpsc::Receiver<crate::encode_recovery::PublishedMovie>),
@@ -514,6 +516,7 @@ impl App {
         Self {
             editor: None,
             detect: DetectState::new(),
+            plugin_generation: abner_dylib_plugins::generation(),
             processors: crate::processor_gui::Panel::default(),
             segment_dialog: None,
             export_page: crate::export_page::Page::default(),
@@ -3102,6 +3105,11 @@ impl App {
 
     pub fn tick(&mut self, dt: f32, vp: (f32, f32), scale: f32) -> FrameDesc {
         self.scale = scale;
+        let plugins = abner_dylib_plugins::generation();
+        if plugins != self.plugin_generation {
+            self.plugin_generation = plugins;
+            self.processors.sync_catalog();
+        }
         if self.videos.is_empty(){self.processors.abandon();self.export_page.open=false;}
         if self.vp != vp {
             self.mask_page.stroke_last = None;
