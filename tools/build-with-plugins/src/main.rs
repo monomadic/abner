@@ -40,7 +40,9 @@
 //! to the first folder of `ABNER_PLUGIN_PATH`, or to `plugins/` beside the binary,
 //! where Abner loads it at start and, in a debug build, reloads it when it
 //! changes. `--dylibs-only` rebuilds just the libraries, for a running Abner to
-//! pick up (docs/DYLIB-PLUGINS.md).
+//! pick up (docs/DYLIB-PLUGINS.md). `ABNER_DYLIBS` adds names the same way, and
+//! names may also be the entry's own name in the plugin directory. A full run
+//! removes libraries it no longer builds from the default folder.
 
 use anyhow::{Context, Result, bail, ensure};
 use std::path::{Path, PathBuf};
@@ -58,7 +60,10 @@ fn main() -> Result<()> {
     let configured = std::env::var_os("ABNER_PLUGINS").map(PathBuf::from);
     let plugins = plugin_directory(&root, &std::env::current_dir()?, configured.as_deref());
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let Options { cli, dylibs: wanted, dylibs_only, cargo: args } = parse_options(args)?;
+    let Options { cli, dylibs: mut wanted, dylibs_only, cargo: args } = parse_options(args)?;
+    // ABNER_DYLIBS: the same names as --dylib, separated by spaces or commas,
+    // so a script (and build-app.sh) can keep its set without new flags.
+    wanted.extend(env_dylibs(std::env::var("ABNER_DYLIBS").ok().as_deref()));
 
     let crates = discover(&plugins, configured.is_none())?;
     let (dylibs, linked) = split_dylibs(crates.iter().collect(), &wanted)?;
@@ -103,13 +108,21 @@ fn main() -> Result<()> {
     }
 
     let bin = output_binary(&target_dir, &args);
+    let chosen = std::env::var_os("ABNER_PLUGIN_PATH")
+        .and_then(|v| std::env::split_paths(&v).find(|p| !p.as_os_str().is_empty()));
+    let dest = match &chosen {
+        Some(dir) => std::env::current_dir()?.join(dir),
+        None => bin.with_file_name("plugins"),
+    };
+    // A whole composition decides the set: libraries an earlier run left in
+    // the default folder would otherwise load (and override what is now
+    // linked in) and be bundled by build-app.sh. A folder the user named is
+    // theirs, and --dylibs-only touches only what it builds.
+    if !dylibs_only && chosen.is_none() {
+        let keep: Vec<String> = dylibs.iter().map(|p| dylib_file(p)).collect();
+        prune_libraries(&dest, &keep)?;
+    }
     if !dylibs.is_empty() {
-        let dest = match std::env::var_os("ABNER_PLUGIN_PATH")
-            .and_then(|v| std::env::split_paths(&v).find(|p| !p.as_os_str().is_empty()))
-        {
-            Some(dir) => std::env::current_dir()?.join(dir),
-            None => bin.with_file_name("plugins"),
-        };
         std::fs::create_dir_all(&dest).with_context(|| format!("creating {}", dest.display()))?;
         for plugin in &dylibs {
             let file = dylib_file(plugin);
@@ -142,6 +155,8 @@ fn main() -> Result<()> {
 struct Plugin {
     /// The package name as written in its manifest (may contain `-`).
     name: String,
+    /// The entry's own name in the plugin directory (a link's name).
+    entry: String,
     path: PathBuf,
     uses_git_sdk: bool,
 }
@@ -276,8 +291,10 @@ fn discover(dir: &Path, allow_missing: bool) -> Result<Vec<Plugin>> {
             .and_then(|sdk| sdk.get("git"))
             .and_then(toml::Value::as_str)
             == Some(SDK_GIT);
+        let entry = entry_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         found.push(Plugin {
             name,
+            entry,
             path,
             uses_git_sdk,
         });
@@ -564,6 +581,31 @@ fn dylib_file(plugin: &Plugin) -> String {
     )
 }
 
+/// Removes the plugin libraries this helper writes (`*abner_plugin_*`) from
+/// `dir`, except `keep`.
+fn prune_libraries(dir: &Path, keep: &[String]) -> Result<()> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Ok(()) };
+    let suffix = format!(".{}", std::env::consts::DLL_EXTENSION);
+    for entry in entries {
+        let path = entry?.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if name.contains("abner_plugin_") && name.ends_with(&suffix) && !keep.iter().any(|k| k == name) {
+            std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+            eprintln!("build-with-plugins: removed {} (no longer built as a library)", path.display());
+        }
+    }
+    Ok(())
+}
+
+fn env_dylibs(value: Option<&str>) -> Vec<String> {
+    value
+        .unwrap_or("")
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Copies through a temporary name and renames over `dest`: a running Abner
 /// never sees a half-written library, and the file it may have mapped is left
 /// alone instead of rewritten in place.
@@ -599,18 +641,18 @@ fn parse_options(args: Vec<String>) -> Result<Options> {
     Ok(o)
 }
 
-/// Splits the plugins into those built as libraries (`wanted`, by package or
-/// crate name, or `all`) and those linked into the launcher.
+/// Splits the plugins into those built as libraries (`wanted`, by package
+/// name, crate name or the entry's name in the plugin directory, or `all`) and those linked into the launcher.
 fn split_dylibs<'a>(crates: Vec<&'a Plugin>, wanted: &[String]) -> Result<(Vec<&'a Plugin>, Vec<&'a Plugin>)> {
     let all = wanted.iter().any(|w| w == "all");
     for w in wanted.iter().filter(|w| *w != "all") {
         ensure!(
-            crates.iter().any(|c| &c.name == w || &c.ident() == w),
+            crates.iter().any(|c| &c.name == w || &c.ident() == w || &c.entry == w),
             "--dylib {w}: no such plugin (have: {})",
             crates.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")
         );
     }
-    Ok(crates.into_iter().partition(|c| all || wanted.iter().any(|w| w == &c.name || *w == c.ident())))
+    Ok(crates.into_iter().partition(|c| all || wanted.iter().any(|w| w == &c.name || *w == c.ident() || w == &c.entry)))
 }
 
 /// The packages `cargo build` builds: the launcher alone, or with the shims.
@@ -725,8 +767,8 @@ mod tests {
     fn dylib_plugins_leave_the_launcher_for_a_shim() {
         let f = Fixture::new();
         let plugins = [
-            Plugin { name: "keep-linked".into(), path: f.0.join("a"), uses_git_sdk: false },
-            Plugin { name: "as-lib".into(), path: f.0.join("b"), uses_git_sdk: true },
+            Plugin { name: "keep-linked".into(), entry: "keep".into(), path: f.0.join("a"), uses_git_sdk: false },
+            Plugin { name: "as-lib".into(), entry: "lib-link".into(), path: f.0.join("b"), uses_git_sdk: true },
         ];
         let (dylibs, linked) = split_dylibs(plugins.iter().collect(), &["as_lib".into()]).unwrap();
         assert_eq!(dylibs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["as-lib"]);
@@ -746,6 +788,22 @@ mod tests {
         assert_eq!(shim["lib"]["crate-type"].as_array().unwrap()[0].as_str(), Some("cdylib"));
         assert_eq!(package_selection(&dylibs, true), ["-p", "abner-plugin-as-lib"]);
         assert_eq!(package_selection(&dylibs, false), ["--workspace"]);
+    }
+    #[test]
+    fn libraries_are_named_by_entry_too_and_stale_ones_pruned() {
+        let f = Fixture::new();
+        let plugins = [Plugin { name: "pkg-name".into(), entry: "short".into(), path: f.0.join("a"), uses_git_sdk: false }];
+        let (dylibs, _) = split_dylibs(plugins.iter().collect(), &["short".into()]).unwrap();
+        assert_eq!(dylibs.len(), 1);
+        assert_eq!(env_dylibs(Some(" short, other  x")), ["short", "other", "x"]);
+        let ext = std::env::consts::DLL_EXTENSION;
+        let keep = dylib_file(&plugins[0]);
+        for name in [keep.clone(), format!("libabner_plugin_old.{ext}"), format!("libunrelated.{ext}")] {
+            std::fs::write(f.0.join(name), b"").unwrap();
+        }
+        prune_libraries(&f.0, &[keep.clone()]).unwrap();
+        assert!(f.0.join(&keep).exists() && f.0.join(format!("libunrelated.{ext}")).exists());
+        assert!(!f.0.join(format!("libabner_plugin_old.{ext}")).exists());
     }
     #[test]
     fn options_take_dylib_flags_and_pass_the_rest_to_cargo() {

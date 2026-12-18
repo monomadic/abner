@@ -20,7 +20,11 @@ cargo build-with-plugins --dylib my-plugin --dylibs-only
 cargo build-with-plugins --dylib all
 ```
 
-`--dylib` takes a plugin's package name (or its crate name), and repeats. No
+`--dylib` takes a plugin's package name, its crate name or its entry's name in
+`plugins/`, and repeats. `ABNER_DYLIBS="a b"` names them the same way from the
+environment, which is how a script keeps its set. A full run (not
+`--dylibs-only`) removes libraries it no longer builds from the default
+`plugins/` folder, so one switched back to static linking stops loading. No
 change to the plugin is needed: the helper writes a `cdylib` shim under
 `plugins/.launcher/dylibs/<name>` that exports the crate's `factories()`.
 
@@ -92,10 +96,18 @@ fingerprint check is the point where that would plug in.
 
 ## App bundles
 
+`packaging/build-app.sh --with-plugins` with `ABNER_DYLIBS` set builds those
+plugins as libraries and bundles them, no other flag needed:
+
+```sh
+ABNER_DYLIBS=skintone ./packaging/build-app.sh --with-plugins --install
+```
+
 `packaging/build-app.sh --with-plugin-libraries` copies every `.dylib` from
 `ABNER_PLUGIN_PATH` (or `target/<profile>/plugins`) into `Contents/PlugIns` before
 signing, and signs each one with the app. Build the libraries with the same
-toolchain first. A library's own non-system dependencies are not rewritten; a
+toolchain first. Each copy's install name is reset to `@rpath/<file>`. A
+library's own non-system dependencies are not rewritten; a
 plugin that needs one bundles it through its `abner-bundle.sh` hook.
 
 For distribution beyond your own machine, the usual macOS rules apply: sign each
