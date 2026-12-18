@@ -132,3 +132,97 @@ abner --restore-pipeline final.mkv       # open the app and restore (captures)
 `find` walks the folders and lists every file of the original's size and quick
 hash. With `--verify`, it lists only files whose whole-file BLAKE3 also matches.
 It exits non-zero when it finds nothing.
+
+## Running a pipeline without the window (planned)
+
+Not built yet; TASKS.md item 34. Rob asked for it on 2026-12-18: Abner should
+run a pipeline from the command line without opening the app, or with at most a
+very small window that only shows progress. Everything below is the intended
+shape, not current behaviour.
+
+```sh
+abner pipeline run final.abner-pipeline              # find the original, render, exit
+abner pipeline run job.abner-package -o out.mkv      # unpack, render to out.mkv
+abner pipeline run final.mkv --original ~/src/a.mov  # skip the search
+abner pipeline run *.abner-pipeline --search /Volumes/archive
+abner pipeline run final.abner-pipeline --window     # the small progress window
+abner pipeline run final.abner-pipeline --json       # one JSON event per line
+```
+
+`FILE` is anything `pipeline show` reads: a `.abner-pipeline`, an
+`.abner-package`, or a media file carrying `ABNER_PIPELINE`. Several files run
+one after another, in the order given.
+
+### What it does
+
+The same steps as [Restoring](#restoring), with every question answered up front
+instead of by a panel:
+
+1. **Flatten** the lineage as Restore does. A refused lineage runs only its last
+   step on the intermediate file, and says so.
+2. **Find the original**: `--original PATH` if given, otherwise the recorded
+   path, then the same name, then size and quick hash beside the document, in
+   the recorded folder and under each `--search DIR`. A package unpacks into its
+   cache folder first. Nothing found exits 3; there is no open panel to fall
+   back on.
+3. **Check** as `pipeline check` does. A missing processor, or an original that
+   does not match its hash, refuses the run (exit 4) unless `--accept-mismatch`
+   is given. A changed settings schema, a different build or a different
+   duration only warns, as the restore alert does.
+4. **Build a `Recipe`** (`encode_recovery`) from the flattened `Operation` and
+   run it. Export operations use the Export page's own worker path
+   (`pipeline_export_with_inputs`, three threads, the same conversions); `Cut`,
+   `Timeline`, `Crop` and `Repair` use `NativeJob::run`. There must be one
+   render path: factor the worker out of `export_page::Page` so the page and
+   the CLI call the same function, rather than a second copy here. This is the
+   "Recipe in, progress and result events out" boundary of item 26's job
+   service; the CLI is that service's first client with no window.
+5. **Stamp** the output with its own document, `parent` included, as every
+   export is.
+
+### Output and safety
+
+- `-o OUT` names the output; its extension picks the container. Without it, the
+  output goes beside the original, named from the recorded `output` (else
+  `<original stem>.pipeline.<ext>`). An existing file is never overwritten, as
+  with `--export-run`. The container layout rule (index and metadata up front)
+  applies unchanged.
+- The run writes a recovery record like any export, so a run that is killed
+  can be resumed from the app. Ctrl-C raises the job's cancel flag; the working
+  file and record stay, as for a stopped export (exit 130).
+- Processors come from the registry of the binary that runs it. A pipeline that
+  uses plugins must run under `abner-with-plugins` (or with
+  `ABNER_PLUGIN_PATH`), and a missing processor is reported by id, never
+  skipped.
+- Segment pipelines on the timeline are refused, as the Export press refuses
+  them today, until their export path exists.
+
+### Progress
+
+- **Terminal (default):** one status line on stderr, rewritten in place on a
+  TTY: file, stage, frame `n / total`, percent, fps and ETA. Off a TTY, one line
+  each time the percent moves. Totals come from the host's two-level progress
+  (`abner_processing::progress`), so a batched stage moves in its batch's
+  steps, never backwards. Warnings print as they arrive, and the Render Log's
+  lines go to stderr at the end.
+- **`--json`:** one object per line on stdout (`start`, `progress`, `warning`,
+  `done`, `failed`), for scripts and for driving the run from another program.
+- **`--window`:** a small fixed-size window with no shell: the source and output
+  names, the current stage, one progress bar with fps and ETA, and Cancel.
+  Closing it cancels. It is another kind of `Runner` on the same event loop,
+  drawn with the existing renderer and figleaf controls, with no decoder,
+  player or source rail. On macOS the Dock tile shows the progress too. It
+  appears only when asked for; the default never opens a window.
+- **Quiet:** `-q` prints only warnings and the output path.
+
+Exit codes: 0 rendered, 1 failed, 2 bad arguments or config (as config errors
+already do), 3 original not found, 4 refused by the check, 130 cancelled.
+
+### To check before building
+
+- That VideoToolbox encode and Metal processors run from a process that never
+  starts `NSApplication` (plain `pipeline run` without `--window`). If either
+  needs it, the default run starts a hidden, Dock-less application instead
+  (`NSApplicationActivationPolicyProhibited`) and still shows no window.
+- That the export worker's progress events carry everything the terminal line
+  needs (frame totals and fps) without reading `Page` state.
