@@ -349,7 +349,7 @@ impl Repair {
                 )
             }
             let first = returned as usize;
-            for (j, p) in vt_samples(&vt, &mut returned, packets)?
+            for (j, p) in vt_samples(&vt, &mut returned, &mut Default::default(), packets)?
                 .into_iter()
                 .enumerate()
             {

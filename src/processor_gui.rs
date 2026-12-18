@@ -462,7 +462,7 @@ pub(crate) fn retimes(
 }
 /// The rate the chain delivers for a source at `fps`, each stage declaring
 /// its output for the one before it.
-fn chain_rate(registry: &Registry, chain: &[(String, Value)], fps: f64) -> Result<Rate, String> {
+pub(crate) fn chain_rate(registry: &Registry, chain: &[(String, Value)], fps: f64) -> Result<Rate, String> {
     let mut rate = rational(fps);
     for (id, settings) in chain {
         let factory = registry.get(id)?;

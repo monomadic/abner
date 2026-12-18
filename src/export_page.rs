@@ -2029,6 +2029,12 @@ mod tests {
                 presets: vec![],
             }
         }
+        // A stage that changes the rate declares it; export takes the frame
+        // length from the declaration, not from the first frame out.
+        fn output_rate(&self, settings: &serde_json::Value, input: abner_processor_api::Rate)
+            -> Result<abner_processor_api::Rate, String> {
+            Ok(if settings["double"].as_bool().unwrap_or(false) { [input[0] * 2, input[1]] } else { input })
+        }
         fn create(
             &self,
             w: usize,
@@ -3011,6 +3017,92 @@ mod tests {
             assert_eq!(frames, 12, "{name}");
             assert!((crate::probe::probe(&dest).unwrap().duration - 0.5).abs() < 0.001, "{name}");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A 2x retime shaped like RIFE's: each input frame becomes two halves, and
+    /// the last output is cut short (a retime ends where its source ends). With
+    /// `liar`, it declares 2x but passes frames through at the source rate.
+    struct Tail { liar: bool }
+    struct TailSession { dims: [usize; 2], liar: bool, held: Option<Frame> }
+    impl Factory for Tail {
+        fn descriptor(&self) -> Descriptor {
+            Descriptor { id: if self.liar { "test.liar" } else { "test.tail" }.into(), name: "Tail".into(),
+                settings_schema: serde_json::json!({}), presets: vec![] }
+        }
+        fn output_rate(&self, _: &serde_json::Value, input: abner_processor_api::Rate)
+            -> Result<abner_processor_api::Rate, String> { Ok([input[0] * 2, input[1]]) }
+        fn create(&self, w: usize, h: usize, _: &serde_json::Value) -> Result<Box<dyn Session>, String> {
+            Ok(Box::new(TailSession { dims: [w, h], liar: self.liar, held: None }))
+        }
+    }
+    impl Session for TailSession {
+        fn process(&mut self, f: Frame) -> Result<Vec<Frame>, String> {
+            if self.liar { return Ok(vec![f]); }
+            // Output on a grid twice as fine: the frame's two halves, the second
+            // held until the next frame shows it is not the last.
+            let f = Frame { pts: f.pts * 2, duration: f.duration, time_base: [f.time_base[0], f.time_base[1] * 2], ..f };
+            let mut second = f.clone();
+            second.pts += f.duration;
+            Ok(self.held.replace(second).into_iter().chain([f]).collect())
+        }
+        fn finish(&mut self) -> Result<Vec<Frame>, String> {
+            Ok(self.held.take().map(|mut last| { last.duration = (last.duration / 3).max(1); last }).into_iter().collect())
+        }
+        fn output_dimensions(&self) -> [usize; 2] { self.dims }
+        fn cancellation(&self) -> Cancellation { Cancellation::default() }
+        fn progress(&self) -> Progress { Progress { phase: "test".into(), completed: 0, total: None } }
+    }
+    /// The frame length comes from the chain's declared rate before anything
+    /// renders: a stage that breaks it stops the export at its first frame, and a
+    /// retime's shortened last frame is written, not refused after the render.
+    #[test]
+    fn export_checks_the_declared_rate_up_front_and_keeps_a_short_last_frame() {
+        let dir = std::env::temp_dir().join(format!("abner-tail-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("input.mp4");
+        assert!(std::process::Command::new("ffmpeg")
+            .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x64:rate=24:duration=0.5",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(&input).status().expect("ffmpeg test fixture").success());
+        let info = crate::probe::probe(&input).unwrap();
+        let mut registry = Registry::default();
+        registry.register(Box::new(Tail { liar: false })).unwrap();
+        registry.register(Box::new(Tail { liar: true })).unwrap();
+        let export = |id: &str, dest: &std::path::Path, frames: &mut Vec<f64>| {
+            crate::media_io::pipeline_export_with_inputs(&Default::default(), &info, dest,
+                &[(0., 0.5)], &[], &registry, &[(id.into(), serde_json::json!({}))], true, None, None,
+                &Cancellation::default(), &Mutex::default(), None, None, None, None,
+                |r| { frames.push(r.frame_duration); Ok(()) })
+        };
+        let mut frames = vec![];
+        let dest = dir.join("tail.mov");
+        export("test.tail", &dest, &mut frames).unwrap();
+        assert_eq!(frames.len(), 24);
+        assert!(frames[..23].iter().all(|d| (d - 1. / 48.).abs() < 1e-6), "{frames:?}");
+        assert!(frames[23] < 1. / 48. - 0.002, "{frames:?}");
+        let length = crate::probe::probe(&dest).unwrap().duration;
+        assert!((length - (23. / 48. + frames[23])).abs() < 0.002, "{length}");
+
+        // HEVC writes the short frame at its length too (VideoToolbox's own
+        // timescale is the rate's numerator, 48 here, too coarse for it).
+        #[cfg(target_os = "macos")]
+        {
+            let dest = dir.join("tail.mp4");
+            let mut hevc = vec![];
+            crate::media_io::pipeline_export_with_inputs(&Default::default(), &info, &dest,
+                &[(0., 0.5)], &[], &registry, &[("test.tail".into(), serde_json::json!({}))], false, None, None,
+                &Cancellation::default(), &Mutex::default(), None, None, None, None,
+                |r| { hevc.push(r.frame_duration); Ok(()) }).unwrap();
+            assert_eq!(hevc, frames);
+            let length = crate::probe::probe(&dest).unwrap().duration;
+            assert!((length - (23. / 48. + frames[23])).abs() < 0.002, "{length}");
+        }
+
+        let mut frames = vec![];
+        let e = export("test.liar", &dir.join("liar.mov"), &mut frames).unwrap_err().to_string();
+        assert!(frames.is_empty(), "stopped before a frame was written: {frames:?}");
+        assert!(e.contains("48.000 fps") && e.contains("0.000 s"), "{e}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
