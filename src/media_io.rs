@@ -3274,16 +3274,39 @@ pub(crate) fn repair_destination(path: &Path) -> Result<PathBuf> {
     Ok(path.with_file_name(format!("{stem}.encoded-{stamp}.mp4")))
 }
 
+#[cfg(target_os = "macos")]
+mod hevc_repair;
+
+fn repair_codec(
+    entry: &SampleEntry,
+    info: &crate::probe::VideoInfo,
+    t: &Track,
+    regions: &[crate::smart::Region],
+) -> Result<()> {
+    match &entry.codec {
+        CodecConfig::Avc(_) if info.pix_fmt == "yuv420p" => Ok(()),
+        #[cfg(target_os = "macos")]
+        CodecConfig::Hevc(c) => hevc_repair::validate(c, t, regions),
+        _ => anyhow::bail!("GOP repair requires SDR H.264 8-bit or HEVC Main / Main 10"),
+    }
+}
+
 /// Run the writer's boundary checks on a worker before offering Indirect copy.
 pub(crate) fn indirect_gops(path: &Path, keeps: &[(f64, f64)]) -> Result<usize> {
     let input = Input::open(path)?;
     let t = &input.tracks[input.video()?];
-    ensure!(matches!(t.entry.as_ref().map(|e| &e.codec), Some(CodecConfig::Avc(_))), "Requires H.264");
+    let entry = t.entry.as_ref().context("missing video configuration")?;
     let info = crate::media_metadata::read(path).map_err(anyhow::Error::msg)?;
-    ensure!(info.info.pix_fmt == "yuv420p", "Requires 8-bit 4:2:0");
+
     info.check_sdr().map_err(anyhow::Error::msg)?;
     let regions = trim_regions(&input, keeps)?;
     validate_regions(t, &regions)?;
+    repair_codec(entry, &info.info, t, &regions)?;
+    #[cfg(target_os = "macos")]
+    if let CodecConfig::Hevc(c) = &entry.codec {
+        let v = entry.video.as_ref().context("missing HEVC dimensions")?;
+        hevc_repair::Repair::new(&mut c.clone(), v.width.into(), v.height.into(), info.info.fps)?;
+    }
     Ok(regions.len())
 }
 
@@ -3339,14 +3362,8 @@ pub(crate) fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: 
     let vi = input.video()?;
     let t = &input.tracks[vi];
     let entry = t.entry.as_ref().context("missing video configuration")?;
-    let CodecConfig::Avc(original) = &entry.codec else {
-        anyhow::bail!("GOP encoding currently supports 8-bit H.264 4:2:0 video")
-    };
     let info = crate::media_metadata::read(path).map_err(anyhow::Error::msg)?;
-    ensure!(
-        info.info.pix_fmt == "yuv420p",
-        "GOP encoding currently supports 8-bit H.264 4:2:0 video"
-    );
+    repair_codec(entry, &info.info, t, regions)?;
     info.check_sdr().map_err(anyhow::Error::msg)?;
     let (pts, duration) = validate_regions(t, regions)?;
     if regions.iter().any(|r| r.encode_start > r.start + 0.0001) {
@@ -3379,9 +3396,18 @@ pub(crate) fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: 
         _ => SCALE,
     };
     let delay = (-t.samples[0].dts).max(0.);
+    let v = entry.video.as_ref().context("no coded dimensions")?;
     let mut output_entry = entry.clone();
-    output_entry.format = mp4::FourCc(*b"avc3");
+    #[cfg(target_os = "macos")]
+    let hevc = if let CodecConfig::Hevc(c) = &mut output_entry.codec {
+        Some(hevc_repair::Repair::new(
+            c, v.width.into(), v.height.into(), info.info.fps,
+        )?)
+    } else {
+        None
+    };
     if let CodecConfig::Avc(c) = &mut output_entry.codec {
+        output_entry.format = mp4::FourCc(*b"avc3");
         c.length_size = 4;
     }
     let mut config = cfg(output_entry, &t.language);
@@ -3389,10 +3415,37 @@ pub(crate) fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: 
     config.media_start = Some((delay * scale as f64).round() as i64);
     let vt = mux.add_track(config)?;
     let source = crate::fc::open(path).map_err(anyhow::Error::msg)?;
-    let v = entry.video.as_ref().context("no coded dimensions")?;
     let fps = source.info().frame_rate().as_f64();
+    let decode = |pts: f64| -> Result<Arc<filmcraft_frame::VideoFrame>> {
+        cancelled(cancel)?;
+        let decoded = source.video_frame(filmcraft_media::FrameRequest::full(
+            filmcraft_time::Tick::from_seconds_f64(pts),
+        ))?;
+        let inverse = info
+            .info
+            .rotation
+            .map(|r| ((r / 90.).rem_euclid(4.)) as u8)
+            .unwrap_or(0);
+        let decoded = if inverse > 0 {
+            Arc::new(decoded.rotated(inverse))
+        } else {
+            decoded
+        };
+        Ok(decoded)
+    };
     let mut at = 0usize;
     let mut dts = 0.;
+    #[cfg(target_os = "macos")]
+    if let Some(encoder) = hevc {
+        encoder.write(t, regions, decode, |i| input.data(vi, i), |i, data, key| {
+            cancelled(cancel)?;
+            let s = &t.samples[i];
+            write_packet_scaled(&mut mux, vt, scale, data, s.duration, s.pts + delay - dts, key)?;
+            dts += s.duration;
+            Ok(())
+        })?;
+        at = t.samples.len();
+    }
     while at < t.samples.len() {
         cancelled(cancel)?;
         let sample = &t.samples[at];
@@ -3424,19 +3477,7 @@ pub(crate) fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: 
                     headers = enc.encoder.sps_pps();
                     local = 0;
                 }
-                let decoded = source.video_frame(filmcraft_media::FrameRequest::full(
-                    filmcraft_time::Tick::from_seconds_f64(*pts),
-                ))?;
-                let inverse = info
-                    .info
-                    .rotation
-                    .map(|r| ((r / 90.).rem_euclid(4.)) as u8)
-                    .unwrap_or(0);
-                let decoded = if inverse > 0 {
-                    Arc::new(decoded.rotated(inverse))
-                } else {
-                    decoded
-                };
+                let decoded = decode(*pts)?;
                 let packets = enc.encode(&decoded, local)?;
                 ensure!(packets.len() == 1, "unexpected H.264 encoder buffering");
                 let p = &packets[0];
@@ -3465,34 +3506,36 @@ pub(crate) fn smart_work(path: &Path, regions: &[crate::smart::Region], cancel: 
             at = end;
         } else {
             let mut data = input.data(vi, at)?;
-            if sample.key {
-                let mut prefix = Vec::new();
-                for n in original.sps.iter().chain(&original.pps) {
-                    prefix.extend((n.len() as u32).to_be_bytes());
-                    prefix.extend(n);
-                }
-                if original.length_size != 4 {
+            if let CodecConfig::Avc(original) = &entry.codec {
+                if sample.key {
+                    let mut prefix = Vec::new();
+                    for n in original.sps.iter().chain(&original.pps) {
+                        prefix.extend((n.len() as u32).to_be_bytes());
+                        prefix.extend(n);
+                    }
+                    if original.length_size != 4 {
+                        let mut normalized = Vec::new();
+                        for n in filmcraft_bitstream::length_prefixed_nals(
+                            &data,
+                            original.length_size as usize,
+                        )? {
+                            normalized.extend((n.len() as u32).to_be_bytes());
+                            normalized.extend(n);
+                        }
+                        data = normalized;
+                    }
+                    prefix.extend(data);
+                    data = prefix;
+                } else if original.length_size != 4 {
                     let mut normalized = Vec::new();
-                    for n in filmcraft_bitstream::length_prefixed_nals(
-                        &data,
-                        original.length_size as usize,
-                    )? {
+                    for n in
+                        filmcraft_bitstream::length_prefixed_nals(&data, original.length_size as usize)?
+                    {
                         normalized.extend((n.len() as u32).to_be_bytes());
                         normalized.extend(n);
                     }
                     data = normalized;
                 }
-                prefix.extend(data);
-                data = prefix;
-            } else if original.length_size != 4 {
-                let mut normalized = Vec::new();
-                for n in
-                    filmcraft_bitstream::length_prefixed_nals(&data, original.length_size as usize)?
-                {
-                    normalized.extend((n.len() as u32).to_be_bytes());
-                    normalized.extend(n);
-                }
-                data = normalized;
             }
             write_packet_scaled(
                 &mut mux,
@@ -4596,9 +4639,9 @@ mod tests {
             .unwrap_or_else(|e| panic!("moover rejected {}: {e}", path.display()));
     }
 
-    struct Dir(std::path::PathBuf);
+    pub(super) struct Dir(pub(super) std::path::PathBuf);
     impl Dir {
-        fn new(name: &str) -> Self {
+        pub(super) fn new(name: &str) -> Self {
             let p = std::env::temp_dir().join(format!(
                 "abner-native-{name}-{}-{}",
                 std::process::id(),

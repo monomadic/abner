@@ -224,8 +224,7 @@ impl App {
         let check = if packets
             && trimmed
             && indexed
-            && info.codec == "h264"
-            && info.pix_fmt == "yuv420p"
+            && matches!(info.codec.as_str(), "h264" | "hevc")
             && !can_remove
         {
             let path = info.path.clone();
@@ -812,7 +811,7 @@ impl Dialog {
             Some(Direct | Indirect) if self.waiting => "Checking keyframes…",
             Some(Direct) => "These edits cannot be copied on keyframe boundaries.",
             Some(Indirect) if self.check.is_some() => "Checking the source and cut boundaries…",
-            Some(Indirect) => "Requires off-keyframe cuts in unprocessed 8-bit SDR H.264 video.",
+            Some(Indirect) => "Requires off-keyframe cuts in supported SDR H.264 or HEVC video.",
             _ => &desc,
         };
         label(items, 20., 148., 480., 13., ink, help, false);
@@ -883,7 +882,16 @@ impl Dialog {
                     self.value(row),
                     self.options(row).len() > 1,
                 ),
-                (Indirect, 2) => ("Partial GOP encoder", "Match source · H.264".into(), false),
+                (Indirect, 2) => (
+                    "Partial GOP encoder",
+                    match (self.source.codec.as_str(), self.source.pix_fmt.as_str()) {
+                        ("hevc", "yuv420p10le" | "p010le") => "Match source · HEVC Main 10",
+                        ("hevc", _) => "Match source · HEVC Main",
+                        _ => "Match source · H.264",
+                    }
+                    .into(),
+                    false,
+                ),
                 _ => {
                     check(
                         items,

@@ -281,7 +281,11 @@ or using a menu takes priority over these keys.
   aligning cuts to keyframes. A metadata copy retains all frames. An unedited
   Save Copy with all tracks selected preserves the entire file byte for byte.
 - **Indirect copy** keeps exact cuts by encoding only affected GOPs. It requires
-  supported 8-bit 4:2:0 SDR H.264 footage with cuts on frame boundaries.
+  frame-aligned cuts and SDR 4:2:0 footage. Supported formats include 8-bit
+  H.264 and, on macOS, progressive limited-range HEVC Main (8-bit) and Main 10
+  (10-bit). Abner checks the source configuration and VideoToolbox encoder
+  before enabling HEVC repair. Open GOPs may require repairing additional
+  frames that reference pictures across an edit.
 - **Full Encode** applies pixel edits and processors. Choose HEVC and a bitrate
   or ProRes 422. Segment pipelines use ProRes in MOV. WebP uses its own preset.
 

@@ -1632,7 +1632,7 @@ fn ffmetadata(chapters: &[crate::media_io::ExportChapter]) -> String {
 }
 
 /// Native Filmcraft export. Keyframe mode copies coded packets; frame mode repairs
-/// boundary GOPs as H.264 and copies audio. Publish only a completed temporary.
+/// boundary GOPs in the source codec and copies audio. Publish only a completed temporary.
 #[cfg(test)]
 pub fn export(source: &Path, dest: &Path, keeps: &[(f64, f64)], snap: Snap, chapters: &[Chapter]) -> anyhow::Result<()> {
     crate::media_io::export(source, dest, keeps, snap == Snap::Keyframe, &output_chapters(chapters, keeps), None).map(drop)

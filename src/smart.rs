@@ -1,4 +1,4 @@
-//! Selective H.264 GOP rendering. Originals are never overwritten. A verified
+//! Selective H.264 and HEVC GOP rendering. Originals are never overwritten. A verified
 //! working file is published only after all requested regions succeed.
 #[cfg(test)]
 use std::{path::{Path, PathBuf}, sync::atomic::AtomicBool};
