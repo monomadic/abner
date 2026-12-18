@@ -2022,6 +2022,12 @@ mod tests {
                 presets: vec![],
             }
         }
+        // A stage that changes the rate declares it; export takes the frame
+        // length from the declaration, not from the first frame out.
+        fn output_rate(&self, settings: &serde_json::Value, input: abner_processor_api::Rate)
+            -> Result<abner_processor_api::Rate, String> {
+            Ok(if settings["double"].as_bool().unwrap_or(false) { [input[0] * 2, input[1]] } else { input })
+        }
         fn create(
             &self,
             w: usize,

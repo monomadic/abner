@@ -3987,7 +3987,7 @@ pub(crate) fn pipeline_export_with_inputs(
                         if let Some(expected) = expected_duration {
                             if let Some(at) = short_end {
                                 anyhow::bail!(
-                                    "Export needs constant-rate output: the frame at {at:.3} s was shorter than {:.3} ms and more frames followed it",
+                                    "Export needs constant-rate output: the frame at {at:.3} s was shorter than {:.3} ms and more frames followed it (does a stage change the frame rate without declaring it?)",
                                     expected * 1e3
                                 );
                             }
