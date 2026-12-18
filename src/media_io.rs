@@ -3729,12 +3729,21 @@ pub(crate) fn pipeline_export_with_inputs(
         .map_err(anyhow::Error::msg)?
         .check_processable()
         .map_err(anyhow::Error::msg)?;
-    if registry.with(|r| -> Result<bool,String> {
-        for stages in std::iter::once(chain).chain(inputs.pipelines.iter().map(|p| p.stages.as_slice())) {
-            if crate::processor_gui::retimes(r, stages, info.fps)? { return Ok(true); }
+    // The rate the chain declares, known before a frame is decoded: the encoder,
+    // the container's index reserve and the frame-length check all take it from
+    // here, not from the first frame out (a wrong guess there surfaced only at the
+    // end of a long render).
+    let (out_rate, retimed) = registry.with(|r| -> Result<_, String> {
+        let out_rate = crate::processor_gui::chain_rate(r, chain, info.fps)?;
+        let mut retimed = crate::processor_gui::retimes(r, chain, info.fps)?;
+        for p in &inputs.pipelines {
+            retimed |= crate::processor_gui::retimes(r, &p.stages, info.fps)?;
         }
-        Ok(false)
-    }).map_err(anyhow::Error::msg)? {
+        Ok((out_rate, retimed))
+    }).map_err(anyhow::Error::msg)?;
+    let out_fps = out_rate[0] as f64 / out_rate[1] as f64;
+    let frame_s = out_rate[1] as f64 / out_rate[0] as f64;
+    if retimed {
         crate::media_metadata::require_constant_rate(&info.path).map_err(anyhow::Error::msg)?;
     }
     if webp && chain.is_empty()
@@ -3761,7 +3770,7 @@ pub(crate) fn pipeline_export_with_inputs(
     // Room up front for the index (CLAUDE.md, "Container layout"): one sample per frame,
     // and an audio packet per 20 ms (AAC's 21.3, Opus's 20) per stream.
     let seconds: f64 = keeps.iter().map(|(a, b)| b - a).sum();
-    let mut rates = vec![info.fps];
+    let mut rates = vec![out_fps];
     rates.extend(std::iter::repeat_n(50., audio_streams));
     let temp = ExportOutput::new(dest)?;
     let file = std::fs::OpenOptions::new()
@@ -3783,8 +3792,8 @@ pub(crate) fn pipeline_export_with_inputs(
     let scratch = live.filter(|_| !mkv && !webp).and_then(|live| {
         let path = temp.0.with_extension("live.mkv");
         match std::fs::File::create(&path) {
-            Ok(file) => Some((LiveScratch(path.clone()), MkvSink::new(LiveFile::new(file, path, Some(live.clone())), &no_meta, &[]).frame_rate(info.fps)
-                .reserve(crate::front_index::mkv_reserve(seconds, info.fps, prores)))),
+            Ok(file) => Some((LiveScratch(path.clone()), MkvSink::new(LiveFile::new(file, path, Some(live.clone())), &no_meta, &[]).frame_rate(out_fps)
+                .reserve(crate::front_index::mkv_reserve(seconds, out_fps, prores)))),
             Err(e) => { log::warn!("live export view: {e}"); None }
         }
     });
@@ -3795,8 +3804,8 @@ pub(crate) fn pipeline_export_with_inputs(
     if webp {
         webp_out = Some(file);
     } else if mkv {
-        mkv_out = Some(MkvSink::new(LiveFile::new(file, temp.0.clone(), live.cloned()), &meta, &subs).frame_rate(info.fps)
-            .reserve(crate::front_index::mkv_reserve(seconds, info.fps, prores)));
+        mkv_out = Some(MkvSink::new(LiveFile::new(file, temp.0.clone(), live.cloned()), &meta, &subs).frame_rate(out_fps)
+            .reserve(crate::front_index::mkv_reserve(seconds, out_fps, prores)));
     } else {
         mp4_out = Some(mp4::Mp4Writer::new(file, options)?);
     }
@@ -3832,19 +3841,29 @@ pub(crate) fn pipeline_export_with_inputs(
     let (mp4_out, mkv_out) = std::thread::scope(|scope| -> Result<_> {
         let audio = if webp { None } else { Some(AudioFeed::spawn(scope, &info.path, keeps, false, &check)?) };
         let (to_writer, from_chain) = std::sync::mpsc::sync_channel::<Output>(1);
+        // The writer opens its encoder as soon as the chain knows the picture size,
+        // before a frame is decoded, and says so: anything the encoder refuses stops
+        // the export there, not after the render.
+        let (open_tx, open_rx) = std::sync::mpsc::sync_channel::<[u32; 2]>(1);
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let opening = Opening { rate: out_rate, ten_bit, dims: open_rx, ready: ready_tx };
         let writer = scope.spawn(move || match (mp4_out, mkv_out, webp_out, audio) {
             (_, _, Some(file), _) => write_webp(from_chain, file, &wait, want_picture, emit)
                 .map(|()| (None, None)),
-            (Some(mux), _, _, Some(audio)) => write_frames(from_chain, LiveTee { main: mux, live: scratch_sink, tracks: Vec::new() },
+            (Some(mux), _, _, Some(audio)) => write_frames(from_chain, opening, LiveTee { main: mux, live: scratch_sink, tracks: Vec::new() },
                 audio, prores, bitrate_kbps, &wait, want_picture, emit)
                 .map(|m| (Some(m.main), None)),
-            (_, Some(mux), _, Some(audio)) => write_frames(from_chain, mux, audio, prores, bitrate_kbps, &wait, want_picture, emit)
+            (_, Some(mux), _, Some(audio)) => write_frames(from_chain, opening, mux, audio, prores, bitrate_kbps, &wait, want_picture, emit)
                 .map(|m| (None, Some(m))),
             _ => unreachable!(),
         });
         let mut writer_gone = false;
+        let mut open_tx = (!webp).then_some(open_tx);
         let chained = (|| -> Result<()> {
-            let mut expected_duration: Option<f64> = None;
+            // Every frame lasts one period of the chain's declared rate; only the
+            // last of a kept range may be shorter (a retime ends where the source
+            // ends). Segment pipelines and WebP keep each frame's own length.
+            let expected_duration = (!segment_jobs && !webp).then_some(frame_s);
             // A stage that can reset is created once, not once per kept range.
             let mut pool = abner_processing::reuse::Pool::default();
             for &(start, end) in keeps {
@@ -3903,6 +3922,14 @@ pub(crate) fn pipeline_export_with_inputs(
                 let source=crate::processing_source::Source::open(registry,chain.first().map(|s|s.0.as_str()),&info.path,info.width,info.height,info.fps).map_err(anyhow::Error::msg)?;
                 Ok((sessions, dims, source))
                 })?;
+                if let Some(open) = open_tx.take() {
+                    // Segment pipelines bring every range to the crop's size.
+                    let out = if segment_jobs && keeps.len() > 1 { [cw, ch] } else { [dims[0] as u32, dims[1] as u32] };
+                    if open.send(out).is_err() || ready_rx.recv().is_err() {
+                        writer_gone = true;
+                        anyhow::bail!("Export writer stopped");
+                    }
+                }
                 let prep = Prep {
                     full: (info.width, info.height),
                     crop: (cx, cy, cw, ch),
@@ -3930,6 +3957,8 @@ pub(crate) fn pipeline_export_with_inputs(
                 };
                 let mut format_plan: Option<abner_processing::negotiation::FormatPlan> = None;
                 let mut previous_end: Option<f64> = None;
+                // Set by a frame shorter than the period: the range must end there.
+                let mut short_end: Option<f64> = None;
                 let mut send = |frames: Vec<VideoFrame>| -> Result<()> {
                     for f in frames {
                         cancel.check().map_err(anyhow::Error::msg)?;
@@ -3956,15 +3985,24 @@ pub(crate) fn pipeline_export_with_inputs(
                         }
                         previous_end = Some(source_pts + duration);
                         if let Some(expected) = expected_duration {
+                            if let Some(at) = short_end {
+                                anyhow::bail!(
+                                    "Export needs constant-rate output: the frame at {at:.3} s was shorter than {:.3} ms and more frames followed it",
+                                    expected * 1e3
+                                );
+                            }
+                            // 2 ms, as the contiguity check above: frames carry the
+                            // container's own times (R54), and Matroska's 1 ms makes
+                            // 30 fps frames 33 or 34 ms long.
                             ensure!(
-                                // 2 ms, as the contiguity check above: frames carry the
-                                // container's own times (R54), and Matroska's 1 ms makes
-                                // 30 fps frames 33 or 34 ms long.
-                                segment_jobs || webp || (expected - duration).abs() < 0.002,
-                                "Export currently requires constant-rate output"
+                                duration < expected + 0.002,
+                                "Export needs constant-rate output at the chain's {out_fps:.3} fps ({:.3} ms a frame), but the frame at {source_pts:.3} s lasts {:.3} ms",
+                                expected * 1e3,
+                                duration * 1e3
                             );
-                        } else {
-                            expected_duration = Some(duration);
+                            if duration <= expected - 0.002 {
+                                short_end = Some(source_pts);
+                            }
                         }
                         let f = if segment_jobs && keeps.len() > 1 && dims != [cw as usize, ch as usize] {
                             let mut rgb = abner_processing::color::convert_validated(f, abner_processor_api::PixelFormat::Rgb16)
@@ -4071,6 +4109,17 @@ impl Held {
             Self::Send(e) => e,
         }
     }
+}
+
+/// What the writer needs to open its encoder before the first frame: the chain's
+/// declared rate, then the picture size once the chain knows it. `ready` answers
+/// once the encoder is open (dropped unanswered when it could not be).
+struct Opening {
+    rate: abner_processor_api::Rate,
+    /// HEVC Main 10 rather than Main.
+    ten_bit: bool,
+    dims: std::sync::mpsc::Receiver<[u32; 2]>,
+    ready: std::sync::mpsc::SyncSender<()>,
 }
 
 /// A chain output on its way to the writer, timing already checked.
@@ -4329,6 +4378,7 @@ fn write_webp(
 #[allow(clippy::too_many_arguments)]
 fn write_frames<S: PacketSink>(
     frames: std::sync::mpsc::Receiver<Output>,
+    opening: Opening,
     mut mux: S,
     mut audio: AudioFeed,
     prores: bool,
@@ -4337,7 +4387,27 @@ fn write_frames<S: PacketSink>(
     want_picture: Option<&(dyn Fn() -> bool + Sync)>,
     mut emit: impl FnMut(crate::export_page::Rendered) -> Result<(), String>,
 ) -> Result<S> {
-    let mut encoder: Option<PipelineEncoder> = None;
+    let Opening { rate, ten_bit, dims: opened, ready } = opening;
+    // Opened before the chain decodes its first frame. A chain that stopped
+    // before it knew its size sends nothing: its own error is the one shown.
+    let mut encoder = match opened.recv() {
+        Ok(dims) => {
+            let e = PipelineEncoder::new(
+                dims[0],
+                dims[1],
+                rate,
+                prores,
+                bitrate_kbps.unwrap_or(40_000),
+                // The chain's plan ends in this format (`PipelineEncoder::input_format`).
+                ten_bit,
+            )?;
+            let _ = ready.send(());
+            Some(e)
+        }
+        Err(_) => None,
+    };
+    drop(ready);
+    let period = rate[1] as f64 / rate[0] as f64;
     let mut track = None;
     let mut output_time = 0.;
     for (index, Output { frame: f, source_pts, duration }) in (0u64..).zip(frames) {
@@ -4351,20 +4421,12 @@ fn write_frames<S: PacketSink>(
         } else {
             Arc::default()
         };
-        if encoder.is_none() {
-            encoder = Some(PipelineEncoder::new(
-                dims[0],
-                dims[1],
-                duration,
-                prores,
-                bitrate_kbps.unwrap_or(40_000),
-                // The plan ends in the encoder's format, so the first frame says it.
-                f.format == abner_processor_api::PixelFormat::Yuv420p10,
-            )?);
-        }
-        let e = encoder.as_mut().unwrap();
+        let e = encoder.as_mut().context("Export encoder was not opened")?;
         ensure!(e.dims() == dims, "Output dimensions changed between segments");
-        let packets = e.encode(f, index)?;
+        // A range's shortened last frame keeps its own length; every other
+        // frame is one period (the chain checked both).
+        let short = (duration <= period - 0.002).then_some(duration);
+        let packets = e.encode(f, index, short)?;
         let ti = match track {
             Some(t) => t,
             None => {
@@ -4430,10 +4492,13 @@ enum PipelineEncoder {
         dims: [u32; 2],
         /// Compressed frames returned so far.
         returned: i64,
+        /// Frames shorter than the period (a range's last), by index: their
+        /// length in the session's timescale.
+        short: std::collections::HashMap<i64, u32>,
     },
 }
 impl PipelineEncoder {
-    fn new(w: u32, h: u32, duration: f64, prores: bool, bitrate_kbps: u32, ten_bit: bool) -> Result<Self> {
+    fn new(w: u32, h: u32, rate: abner_processor_api::Rate, prores: bool, bitrate_kbps: u32, ten_bit: bool) -> Result<Self> {
         if prores {
             return Ok(Self::ProRes {
                 encoder: filmcraft_prores::Encoder::new(filmcraft_prores::Profile::Standard, w, h),
@@ -4455,7 +4520,7 @@ impl PipelineEncoder {
             let config = filmcraft_platform::hardware_encode::config_for(
                 w,
                 h,
-                filmcraft_time::FrameRate::new(1_000_000, (duration * 1e6).round() as i64),
+                filmcraft_time::FrameRate::new(i64::from(rate[0]), i64::from(rate[1])),
                 &settings,
             )
             .map_err(|why| anyhow::anyhow!("HEVC encoder unavailable on this machine: {why}"))?;
@@ -4470,7 +4535,7 @@ impl PipelineEncoder {
                 None => VtEncoder::new(config)
                     .map_err(|why| anyhow::anyhow!("HEVC encoder unavailable on this machine: {why}"))?,
             };
-            Ok(Self::Hevc { vt, dims: [w, h], returned: 0 })
+            Ok(Self::Hevc { vt, dims: [w, h], returned: 0, short: Default::default() })
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -4488,7 +4553,7 @@ impl PipelineEncoder {
         match self {
             Self::ProRes { .. } => SCALE,
             #[cfg(target_os = "macos")]
-            Self::Hevc { vt, .. } => vt.config().timescale,
+            Self::Hevc { vt, .. } => vt_scale(vt),
         }
     }
     /// The chain's output format this encoder takes.
@@ -4512,7 +4577,9 @@ impl PipelineEncoder {
             ),
         }
     }
-    fn encode(&mut self, frame: abner_processor_api::VideoFrame, index: u64) -> Result<Vec<filmcraft_export::EncodedPacket>> {
+    /// Encode frame `index`. `short` is its length in seconds when it is shorter
+    /// than the period; ProRes always writes each frame's own length.
+    fn encode(&mut self, frame: abner_processor_api::VideoFrame, index: u64, short: Option<f64>) -> Result<Vec<filmcraft_export::EncodedPacket>> {
         match self {
             Self::ProRes {
                 encoder,
@@ -4529,7 +4596,11 @@ impl PipelineEncoder {
                 }])
             }
             #[cfg(target_os = "macos")]
-            Self::Hevc { vt, dims, returned } => {
+            Self::Hevc { vt, dims, returned, short: shortened } => {
+                if let Some(seconds) = short {
+                    let ticks = (seconds * f64::from(vt_scale(vt))).round().max(1.) as u32;
+                    shortened.insert(index as i64, ticks.min(vt_period(vt)));
+                }
                 ensure!(
                     [frame.width, frame.height] == [dims[0] as usize, dims[1] as usize],
                     "picture size differs from the encoder's"
@@ -4560,7 +4631,7 @@ impl PipelineEncoder {
                         .context("VideoToolbox returned no parameter sets for the first frame")?;
                     hevc_record(&params)?;
                 }
-                vt_samples(vt, returned, packets)
+                vt_samples(vt, returned, shortened, packets)
             }
         }
     }
@@ -4568,9 +4639,9 @@ impl PipelineEncoder {
         match self {
             Self::ProRes { .. } => Ok(vec![]),
             #[cfg(target_os = "macos")]
-            Self::Hevc { vt, returned, .. } => {
+            Self::Hevc { vt, returned, short, .. } => {
                 let packets = vt.flush().map_err(anyhow::Error::msg)?;
-                vt_samples(vt, returned, packets)
+                vt_samples(vt, returned, short, packets)
             }
         }
     }
@@ -4604,28 +4675,48 @@ fn hevc_record(
     );
     Ok(cfg)
 }
+/// The written track's timescale: the session's (the rate's numerator, 30 for
+/// 30 fps) times a whole factor that takes it to at least 90 kHz, so a frame
+/// is still a whole number of ticks and a range's shortened last frame can be
+/// written at its true length.
+#[cfg(target_os = "macos")]
+fn vt_scale(vt: &filmcraft_platform::videotoolbox_encode::VtEncoder) -> u32 {
+    vt.config().timescale * vt_fine(vt)
+}
+/// One frame in [`vt_scale`] ticks.
+#[cfg(target_os = "macos")]
+fn vt_period(vt: &filmcraft_platform::videotoolbox_encode::VtEncoder) -> u32 {
+    vt.config().frame_duration * vt_fine(vt)
+}
+#[cfg(target_os = "macos")]
+fn vt_fine(vt: &filmcraft_platform::videotoolbox_encode::VtEncoder) -> u32 {
+    90_000u32.div_ceil(vt.config().timescale.max(1)).max(1)
+}
 /// MP4 samples from VideoToolbox's frames. There is no reordering, so each
 /// frame is presented at its decode time, `n × duration` after the first; one
 /// that is not (dropped or reordered) is an error, never a file with wrong times.
+/// A range's shortened last frame keeps its own length.
 #[cfg(target_os = "macos")]
 fn vt_samples(
     vt: &filmcraft_platform::videotoolbox_encode::VtEncoder,
     returned: &mut i64,
+    short: &mut std::collections::HashMap<i64, u32>,
     packets: Vec<filmcraft_platform::videotoolbox_encode::VtPacket>,
 ) -> Result<Vec<filmcraft_export::EncodedPacket>> {
-    let duration = vt.config().frame_duration;
+    let (vt_period_ticks, period) = (vt.config().frame_duration, vt_period(vt));
     packets
         .into_iter()
         .map(|p| {
             let n = *returned;
             *returned += 1;
             ensure!(
-                n.checked_mul(i64::from(duration)) == Some(p.pts) && p.pts == p.dts,
+                n.checked_mul(i64::from(vt_period_ticks)) == Some(p.pts) && p.pts == p.dts,
                 "VideoToolbox returned frame {n} at time {} (decode time {}), expected {}",
                 p.pts,
                 p.dts,
-                n.saturating_mul(i64::from(duration))
+                n.saturating_mul(i64::from(vt_period_ticks))
             );
+            let duration = short.remove(&n).unwrap_or(period);
             Ok(filmcraft_export::EncodedPacket { data: p.data, key: p.key, duration, composition_offset: 0 })
         })
         .collect()
