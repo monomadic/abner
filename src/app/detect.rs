@@ -305,8 +305,9 @@ impl App {
             if review.evidence.as_ref().is_some_and(|evidence| !evidence.is_empty()))
     }
 
-    pub(super) fn autodetect_compact(&self, width: f32) -> bool {
-        width < if self.has_detection_sensitivity() { 560. } else { DETECT_REVIEW_WIDE_W }
+    /// The review's room on the bar is narrow: shorter buttons and labels.
+    pub(super) fn autodetect_compact(&self, room: f32) -> bool {
+        room < if self.has_detection_sensitivity() { 400. } else { DETECT_REVIEW_WIDE_W }
     }
 
     pub(super) fn autodetect_sensitivity_track(&self, controls: &[Control]) -> Option<RectPx> {
@@ -315,8 +316,10 @@ impl App {
         }
         let shrink = controls.iter().find(|c| matches!(c.action, Action::DetectOffset(-1)))?;
         let bar = self.processors.tool_bar(self.page_viewport()).content();
-        let x = bar.x + 6.;
-        Some(RectPx { x, y: bar.y + 18., w: (shrink.r.x - x - 12.).clamp(1., 172.), h: 4. })
+        let x = self.autodetect_lead(controls) + 6.;
+        // Too short to aim at: the edge offset alone stays.
+        let w = (shrink.r.x - x - 12.).min(172.);
+        (w >= 48.).then_some(RectPx { x, y: bar.y + 18., w, h: 4. })
     }
 
     pub(super) fn set_detection_sensitivity(&mut self, x: f32) {
@@ -338,44 +341,57 @@ impl App {
         }
     }
 
-    pub(super) fn autodetect_controls(&self) -> Vec<Control> {
+    /// Where Automatic's part of the bar starts: after Undo, Redo and Reset.
+    fn autodetect_lead(&self, controls: &[Control]) -> f32 {
+        controls.iter().filter(|c| matches!(c.action, Action::UndoMask | Action::RedoMask | Action::ResetEdit))
+            .map(|c| c.r.x + c.r.w + ButtonBar::GROUP_GAP).fold(0., f32::max)
+    }
+
+    /// The bar's room between the leading buttons and Discard.
+    pub(super) fn autodetect_room(&self, controls: &[Control]) -> f32 {
+        let start = self.autodetect_lead(controls);
+        let end = controls.iter().find(|c| matches!(c.action, Action::CancelEdit)).map_or(start, |c| c.r.x - ButtonBar::GROUP_GAP);
+        end - start
+    }
+
+    /// Automatic's part of the shared bar, between Reset (`start`) and
+    /// Discard (`end`): a review's edge offset, right-aligned. Detect, Stop
+    /// and the review's Discard / Add to mask are the column's; only when
+    /// the column is slid away do Detect, Stop and Add to mask come here.
+    pub(super) fn autodetect_controls(&self, start: f32, end: f32) -> Vec<Control> {
         let bar = self.processors.tool_bar(self.page_viewport());
         let mut out = Vec::new();
-        // The bar: one decision per state, primary at the right end.
-        let content = bar.content();
-        let compact_actions = self.autodetect_column_actions();
-        let mut x = content.x + content.w;
+        let on_bar = !self.autodetect_in_column();
+        let mut x = end;
         let trailing = |out: &mut Vec<Control>, x: &mut f32, label: &str, w: f32, action: Action| {
             *x -= w; out.push(Control::new(bar.control(*x, w), label, false, action)); *x -= ButtonBar::GAP;
         };
-        if self.detect.watermark_task.is_some() { trailing(&mut out, &mut x, "Stop", 64., Action::DetectRun); }
-        else { match &self.detect.result {
+        if self.detect.watermark_task.is_some() {
+            if on_bar { trailing(&mut out, &mut x, "Stop", 64., Action::DetectRun); }
+        } else { match &self.detect.result {
             Some(Detection::Proposal(_)) => {
-                let compact = self.autodetect_compact(content.w);
-                let (add, retry, discard, step, value) = if compact {
-                    (86., 42., 50., 24., 40.)
-                } else {
-                    (108., 88., 72., 28., 72.)
-                };
-                trailing(&mut out, &mut x, "Add to mask", add, Action::DetectAccept);
-                if !compact_actions {
-                    trailing(&mut out, &mut x, if compact { "Retry" } else { "Run again" }, retry, Action::DetectRun);
-                    trailing(&mut out, &mut x, "Discard", discard, Action::DetectDiscard);
+                let compact = self.autodetect_compact(end - start);
+                let (add, step, value) = if compact { (86., 22., 36.) } else { (108., 28., 72.) };
+                if on_bar {
+                    trailing(&mut out, &mut x, "Add to mask", add, Action::DetectAccept);
+                    x -= ButtonBar::GROUP_GAP - ButtonBar::GAP;
                 }
+                // The edge offset only where it fits whole.
+                if x - (2. * step + value + 2. * ButtonBar::GAP) < start { return out; }
                 trailing(&mut out, &mut x, "+", step, Action::DetectOffset(1));
                 x -= value + ButtonBar::GAP;
                 trailing(&mut out, &mut x, "−", step, Action::DetectOffset(-1));
             }
-            None => trailing(&mut out, &mut x, "Detect", 84., Action::DetectRun),
+            None => if on_bar { trailing(&mut out, &mut x, "Detect", 84., Action::DetectRun); },
         } }
         out
     }
 
-    /// A review on a narrow bar keeps only Add to mask there; Discard and
-    /// Run again move to the column.
-    pub(super) fn autodetect_column_actions(&self) -> bool {
-        self.has_detection_sensitivity() && self.processors.tool_bar(self.page_viewport()).content().w < 390.
-            && self.processors.side_rect(self.vp).w > 0.
+    /// Detect, Stop, Discard and Add to mask live in the settings column
+    /// while it is on screen.
+    pub(super) fn autodetect_in_column(&self) -> bool {
+        let s = self.processors.side_rect(self.vp);
+        s.w > 0. && s.x < self.vp.0 - 0.5
     }
 
     pub(super) fn draw_detection_transport(&self, items: &mut Vec<Item>) {

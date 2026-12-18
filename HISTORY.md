@@ -1,5 +1,20 @@
 # abner — history
 
+## 2026-12-18 — Mask editor: one bar, sensitivity past 100%
+
+Rob's pass over the Process page's mask editor. The bar is the same in both modes:
+Undo and Redo always lead (never dropped on a narrow bar), then Reset, and Discard /
+Save always close it, replacing Cancel / Done. Reset goes back to the mask the input
+first opened with since the clip loaded (its binding, else the `<name>.mask.png`
+sidecar) as one undo step. Paint | Erase moved off the bar into the Manual column as a
+joined picker. `[ ]` size the brush while painting (they had fallen through to
+playback speed). Autodetect's Run again / Retry / Detect again are gone: the button is
+Detect, and a result offers only Discard | Add to mask in the column, since rerunning
+the same settings finds the same pixels. Sensitivity now reaches 200%: above 100% each
+step lowers the cutoff by a fifth over the evidence already kept, so it costs no extra
+decoding (refinement still seeds at 100%). A narrow review bar drops Reset, then the
+slider, then the edge offset, in that order.
+
 ## 2026-12-19 — 34. Frontload dependency baseline (F1)
 
 Abner now reads and edits Matroska metadata through Frontload's fastmkv

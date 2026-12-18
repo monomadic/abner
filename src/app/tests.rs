@@ -94,9 +94,16 @@
             let c = controls.iter().find(|c| want(&c.action)).unwrap();
             contains(bar, c.r.x, c.r.y) && c.r.x + c.r.w <= bar.x + bar.w
         };
-        assert!(on_bar(|a| matches!(a, Action::Erase(true))) && on_bar(|a| matches!(a, Action::UndoMask))
+        assert!(on_bar(|a| matches!(a, Action::UndoMask)) && on_bar(|a| matches!(a, Action::RedoMask))
+            && on_bar(|a| matches!(a, Action::ResetEdit))
             && on_bar(|a| matches!(a, Action::CancelEdit))
             && on_bar(|a| matches!(a, Action::ApplyEdit)));
+        // Discard and Save close the bar; Paint | Erase are the column's.
+        let label = |want: fn(&Action) -> bool| controls.iter().find(|c| want(&c.action)).unwrap().label.clone();
+        assert_eq!((label(|a| matches!(a, Action::CancelEdit)), label(|a| matches!(a, Action::ApplyEdit))), ("Discard".into(), "Save".into()));
+        let side = app.processors.side_rect(app.vp);
+        let erase = controls.iter().find(|c| matches!(c.action, Action::Erase(true))).unwrap();
+        assert!(!contains(bar, erase.r.x, erase.r.y) && contains(side, erase.r.x, erase.r.y), "Erase is in the column");
         let count = |app: &App| app.masks[0].as_ref().unwrap().pixels.iter().filter(|&&p| p != 0).count();
         let (cx, cy) = (canvas.x + canvas.w / 2., canvas.y + canvas.h / 2.);
         app.mouse_down(cx, cy); app.mouse_up();
@@ -149,6 +156,43 @@
     }
 
     #[test]
+    fn mask_reset_returns_to_the_loaded_mask_and_brackets_size_the_brush() {
+        let clip = test_clip().expect("video test fixture");
+        let dir = std::env::temp_dir().join(format!("abner_reset_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("clip.mp4");
+        std::fs::copy(&clip, &video).unwrap();
+        let mut app = mk_app(&video, 1);
+        let (w, h) = (app.videos[0].info.width, app.videos[0].info.height);
+        let mut sidecar = vec![0u8; (w * h) as usize]; sidecar[..64].fill(255);
+        mask::save(&mask::output_path(&video), w, h, &sidecar).unwrap();
+        app.activate(Action::Tool(WorkspacePage::Process));
+        app.tick(0., (1280., 800.), 1.);
+        app.begin_editor(false, Some(("test.processor".into(), "mask".into())));
+        app.activate(Action::MaskMode(false));
+        app.tick(0., (1280., 800.), 1.);
+        assert!(app.control_dead(&Action::ResetEdit), "nothing to reset yet");
+        // [ ] size the brush while painting, not playback speed.
+        let (size, speed) = (app.mask_page.brush_diameter, app.speed);
+        app.key(Key::Char(']'));
+        assert!(app.mask_page.brush_diameter > size && app.speed == speed);
+        app.key(Key::Char('['));
+        assert!((app.mask_page.brush_diameter - size).abs() < 1e-3);
+        // Paint, save, reopen: Reset still goes back to the sidecar it loaded.
+        let canvas = app.canvas();
+        app.mouse_down(canvas.x + canvas.w / 2., canvas.y + canvas.h / 2.); app.mouse_up();
+        app.activate(Action::ApplyEdit);
+        app.begin_editor(false, Some(("test.processor".into(), "mask".into())));
+        assert_ne!(*app.masks[0].as_ref().unwrap().pixels, sidecar);
+        assert!(!app.control_dead(&Action::ResetEdit));
+        app.activate(Action::ResetEdit);
+        assert_eq!(*app.masks[0].as_ref().unwrap().pixels, sidecar);
+        app.activate(Action::UndoMask);
+        assert_ne!(*app.masks[0].as_ref().unwrap().pixels, sidecar, "Reset is one undo step");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn leaving_a_painted_mask_applies_or_discards_on_the_answer() {
         let clip = test_clip().expect("video test fixture");
         for apply in [true, false] {
@@ -186,8 +230,12 @@
         // The range is on the real transport, the run on the bar under the picture.
         let (track, timeline, bar) = (app.detection_track(), app.processors.timeline(app.page_viewport()), app.processors.tool_bar(app.page_viewport()).r);
         assert_eq!((track.x, track.w), (timeline.x, timeline.w));
+        // Detect is the column's call to action; the bar keeps the edit's own buttons.
         let detect = app.embedded_editor_controls().into_iter().find(|c| matches!(c.action, Action::DetectRun)).unwrap();
-        assert!(detect.label == "Detect" && contains(bar, detect.r.x, detect.r.y));
+        let side = app.processors.side_rect(app.vp);
+        assert!(detect.label == "Detect" && contains(side, detect.r.x, detect.r.y));
+        assert_eq!(app.embedded_editor_controls().iter().filter(|c| matches!(c.action, Action::DetectRun)).count(), 1);
+        assert!(app.embedded_editor_controls().iter().any(|c| matches!(c.action, Action::ApplyEdit) && contains(bar, c.r.x, c.r.y)));
         // A press away from the handles still scrubs; on one it drags the range.
         assert!(!app.detection_press(track.x + track.w / 2., track.y));
         assert!(app.detection_press(track.x + track.w, track.y));
@@ -214,7 +262,7 @@
         assert!(app.detect.result.is_none());
         assert!(app.detect.miss.as_ref().is_some_and(|why| why.contains("barely changes") && why.contains("more frames") && why.contains("entire clip")));
         assert!(app.mask_panel_controls().iter().any(|c| matches!(c.action, Action::DetectRange(1))), "settings stay live");
-        assert!(app.mask_panel_controls().iter().any(|c| matches!(c.action, Action::DetectRun) && c.label == "Detect again"));
+        assert!(app.mask_panel_controls().iter().any(|c| matches!(c.action, Action::DetectRun) && c.label == "Detect"));
         app.activate(Action::DetectRange(1));
         assert!(app.detect.miss.is_none(), "a changed setting clears the message");
         // A hit is held as a proposal until it is added.
@@ -497,7 +545,7 @@
         // The review must remain usable with the source file unavailable.
         app.videos[0].info.path = PathBuf::from("unavailable-during-autodetect-review");
 
-        let vp = (720., 480.);
+        let vp = (1280., 800.);
         let preview = |app: &mut App| {
             app.tick(0., vp, 1.).items.into_iter().find_map(|item| match item {
                 Item::Mask { id, revision, pixels, style: 3., .. } => Some((id, revision, pixels)),
@@ -573,9 +621,11 @@
 
         let vp = (720., 480.);
         let click = |app: &mut App, predicate: fn(Action) -> bool| {
-            let r = app.embedded_editor_controls().iter().find(|c| predicate(c.action)).unwrap().r;
-            let bar = app.processors.tool_bar(app.page_viewport()).content();
-            assert!(r.x >= bar.x && r.x + r.w <= bar.x + bar.w);
+            let c = app.embedded_editor_controls().into_iter().find(|c| predicate(c.action)).unwrap();
+            let r = c.r;
+            // The edge offset is the bar's; Add to mask is the column's.
+            let within = if matches!(c.action, Action::DetectAccept) { app.processors.side_rect(app.vp) } else { app.processors.tool_bar(app.page_viewport()).content() };
+            assert!(r.x >= within.x && r.x + r.w <= within.x + within.w, "{} is placed", c.label);
             app.mouse_down(r.x + r.w / 2., r.y + r.h / 2.);
             app.mouse_up();
         };
@@ -586,6 +636,16 @@
             }).unwrap()
         };
         let (id, revision, pixels) = preview(&mut app);
+        // At the narrowest window the review's bar still overlaps nothing.
+        let bar = app.processors.tool_bar(app.page_viewport()).content();
+        let on_bar: Vec<_> = app.embedded_editor_controls().into_iter().filter(|c| contains(bar, c.r.x, c.r.y)).collect();
+        assert!(on_bar.iter().any(|c| matches!(c.action, Action::UndoMask)) && on_bar.iter().any(|c| matches!(c.action, Action::ApplyEdit)));
+        for (i, a) in on_bar.iter().enumerate() {
+            assert!(a.r.x + a.r.w <= bar.x + bar.w + 0.5, "{} fits", a.label);
+            for b in &on_bar[i + 1..] {
+                assert!(a.r.x + a.r.w <= b.r.x || b.r.x + b.r.w <= a.r.x, "{} and {} overlap", a.label, b.label);
+            }
+        }
         assert_eq!(pixels[at(13, 10)], DETECT_PREVIEW_PIXEL, "the default grows one pixel");
         assert_eq!(pixels[at(9, 12)], 0, "growth stays inside the worker's search area");
         assert_eq!(pixels[at(10, 11)], 255, "existing paint stays blue");
@@ -2425,16 +2485,17 @@
         pointer_down(&mut app, 160.0, 90.0);
         app.mouse_up();
         assert!(app.masks[0].as_ref().unwrap().revision > 0);
-        // + and - size the brush; [ and ] stay playback speed.
+        // + and -, and [ and ], size the brush while painting.
         let brush = app.mask_page.brush_diameter;
         app.key(Key::Char('+'));
         assert!(app.mask_page.brush_diameter > brush);
         app.key(Key::Char('-'));
         assert!((app.mask_page.brush_diameter - brush).abs() < 0.01);
         app.key(Key::Char(']'));
+        assert!(app.mask_page.brush_diameter > brush);
+        assert!((app.speed - 1.0).abs() < 1e-9, "[ ] are not speed here");
+        app.key(Key::Char('['));
         assert!((app.mask_page.brush_diameter - brush).abs() < 0.01);
-        assert!(app.speed > 1.0);
-        app.key(Key::Char('\\'));
         // Leaving mask mode lets the retained frames go.
         app.key(Key::Char('m'));
         assert!(app.videos.iter().all(|v| v.last_frame.is_none()));
