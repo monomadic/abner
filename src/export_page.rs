@@ -213,7 +213,7 @@ pub(crate) struct Page {
     pub prores: bool,
     pub lossless: bool,
     pub(crate) source_status: crate::processor_gui::ClipStatus,
-    container: Container,
+    pub(crate) container: Container,
     dropdown: Option<crate::dropdown::Dropdown<Selector>>,
     pub following: bool,
     pub original: bool,
@@ -243,7 +243,7 @@ pub(crate) struct Page {
     preview_source: Option<PathBuf>,
     pub(crate) queue_fold: crate::app::SidebarFold,
     queue_scroll: usize,
-    bitrate_mbps: u32,
+    pub(crate) bitrate_mbps: u32,
     bitrate_edit: Option<String>,
     export_lossless: bool,
     export_encode_reason: Option<&'static str>,
@@ -734,6 +734,12 @@ impl Page {
         self.destination.as_ref().or(self.source.as_ref())
             .and_then(|p| p.parent()).map(|p| p.to_path_buf())
     }
+    pub(crate) fn review_path(&self, source: &std::path::Path) -> PathBuf {
+        let path = self.directory().or_else(|| source.parent().map(PathBuf::from)).unwrap_or_default().join(self.destination_name());
+        if path.exists() || self.exported(&path) {
+            next_free_name(&path, |p| p.exists() || self.exported(p))
+        } else { path }
+    }
     fn destination_name(&self) -> String {
         let ext = self.container.extension();
         let mut path = self.destination.clone().unwrap_or_else(|| {
@@ -788,11 +794,6 @@ impl Page {
     pub fn set_source_status(&mut self, status: crate::processor_gui::ClipStatus) {
         self.source_status = status;
         if status.reason().is_some() { self.lossless = false; }
-    }
-    pub(crate) fn prefer_lossless_copy(&mut self, container: Container) {
-        self.container = container;
-        self.prores = false;
-        self.lossless = true;
     }
     pub fn busy(&self) -> bool {
         self.job.is_some()
@@ -905,7 +906,7 @@ impl Page {
         self.log.scroll = 0.;
         let name = dest.file_name().map_or_else(|| dest.display().to_string(), |n| n.to_string_lossy().into_owned());
         self.log_push(LogKind::Start, &format!("Export {name}"));
-        self.export_lossless = matches!(&operation, Operation::Export(e) if e.lossless && e.container != Container::Webp);
+        self.export_lossless = matches!(&operation, Operation::Cut { snap: crate::cut::Snap::Keyframe, .. }) || matches!(&operation, Operation::Export(e) if e.lossless && e.container != Container::Webp);
         self.export_encode_reason = if self.export_lossless { None } else { Some(match &operation {
             Operation::Export(e) if e.container == Container::Webp => "Animated WebP output requires encoding.",
             Operation::Export(e) if !e.chain.is_empty() || !e.inputs.pipelines.is_empty() => "The export applies a processing pipeline.",

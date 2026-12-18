@@ -1284,7 +1284,7 @@ impl Cut {
         self.status = if count == 1 { format!("Exporting {}…", names[0]) } else { format!("Exporting {count} clips…") };
         let mut jobs = Vec::with_capacity(count);
         for (range, dest) in keeps.into_iter().zip(&destinations) {
-            let op = crate::encode_recovery::Operation::Cut { keeps: vec![range], snap, chapters: chapters.clone() };
+            let op = crate::encode_recovery::Operation::Cut { video_only: false, keeps: vec![range], snap, chapters: Some(chapters.clone()) };
             match crate::encode_recovery::Recipe::new(&source, dest, op).and_then(crate::encode_recovery::Recipe::prepare) {
                 Ok(job) => jobs.push(job),
                 Err(error) => { self.status = format!("Could not save encode: {error:#}"); return; }
@@ -1632,7 +1632,7 @@ fn ffmetadata(chapters: &[crate::media_io::ExportChapter]) -> String {
 }
 
 /// Native Filmcraft export. Keyframe mode copies coded packets; frame mode repairs
-/// boundary GOPs as H.264 and copies audio. Publish only a completed temporary.
+/// boundary GOPs in the source codec and copies audio. Publish only a completed temporary.
 #[cfg(test)]
 pub fn export(source: &Path, dest: &Path, keeps: &[(f64, f64)], snap: Snap, chapters: &[Chapter]) -> anyhow::Result<()> {
     crate::media_io::export(source, dest, keeps, snap == Snap::Keyframe, &output_chapters(chapters, keeps), None).map(drop)

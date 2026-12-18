@@ -7,6 +7,13 @@
 //! the same clock, so switching the displayed video (Tab) can never
 //! jump in time — the other stream was already decoding the same moment.
 
+mod write_dialog;
+
+enum MetadataTarget {
+    Replace(crate::media_io::Replacement),
+    Copy(std::path::PathBuf),
+}
+
 use std::time::Instant;
 use crate::canvas::{BarPosition, CanvasVideo, Button, Canvas, ButtonBar, BarAction, TimelineAttachment};
 
@@ -118,7 +125,7 @@ pub enum Cmd {
     OpenCopiedSource(std::path::PathBuf),
     OpenExportAsSource(std::path::PathBuf),
     OpenExportsAsSources(Vec<std::path::PathBuf>),
-    RefreshSource { slot: usize, path: std::path::PathBuf, timeline: bool, start: f64 },
+    RefreshSource { slot: usize, path: std::path::PathBuf, timeline: bool, remove: bool, start: f64 },
     OpenDirectory(std::path::PathBuf),
     /// File > Reveal in Finder: select this clip in a Finder window.
     Reveal(std::path::PathBuf),
@@ -128,7 +135,7 @@ pub enum Cmd {
     /// `App::import_mask`.
     ImportMask(Option<std::path::PathBuf>),
     /// File > Save In Place…: ask before overwriting this source.
-    ConfirmSaveInPlace(std::path::PathBuf),
+    ConfirmSaveInPlace(std::path::PathBuf, crate::media_io::Replacement),
     /// Mask > Export…: ask where (this path is the suggestion), then
     /// `App::export_mask_to`.
     ExportMask(std::path::PathBuf),
@@ -328,6 +335,7 @@ pub struct App {
     /// `?`: the keyboard shortcuts for the page on top of everything
     /// (`draw_shortcut_sheet`). Any key or click closes it.
     shortcut_sheet: bool,
+    write_dialog: Option<write_dialog::Dialog>,
     /// The compare views' B, by `Video::spatial_id` so it survives clips
     /// moving slots; `None` (or B gone, or B = A) is the clip after A.
     pair_b: Option<usize>,
@@ -541,6 +549,7 @@ impl App {
             key_index: None,
             cut_mode: false,
             shortcut_sheet: false,
+            write_dialog: None,
             pair_b: None,
             on_disk: None,
             cut_default: false,
@@ -1060,6 +1069,7 @@ impl App {
     /// unsynced against them — the one thing this product must never
     /// show. Frame-lock is re-established by construction, as at startup.
     pub fn add_videos(&mut self, mut videos: Vec<Video>, _replace: bool) {
+        self.write_dialog = None;
         self.finish_editor(false);
         self.rail.copy_drag = None;
         if videos.is_empty() {
@@ -1264,12 +1274,13 @@ impl App {
 
     /// A pick from the native menus (`open::MenuAction`).
     pub fn menu(&mut self, action: crate::open::MenuAction) {
+        if self.write_dialog.is_some() { return; }
         use crate::open::MenuAction as M;
         match action {
             M::Open => self.cmds.push(Cmd::OpenFiles),
             M::Close => self.key(Key::Close),
             M::SaveInPlace => if self.can_save_in_place() {
-                self.cmds.push(Cmd::ConfirmSaveInPlace(self.videos[self.active].info.path.clone()));
+                self.review_write(write_dialog::Intent::InPlace);
             },
             M::RestorePipeline => if self.can_restore_pipeline() { self.restore_pipeline_menu(); },
             M::SavePipeline => if self.ready() { self.save_pipeline_menu(); },
@@ -1309,18 +1320,8 @@ impl App {
         self.ready()
     }
 
-    /// File > Export opens the workspace; on that page it starts the job.
     fn export(&mut self) {
-        if self.export_page.open { self.start_pipeline_export(); }
-        else {
-            if self.metadata_edit_for_active().is_some() {
-                let container = if self.videos[self.active].info.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mov")) {
-                    crate::export_page::Container::Mov
-                } else { crate::export_page::Container::Mp4 };
-                self.export_page.prefer_lossless_copy(container);
-            }
-            self.select_workspace_mode(WorkspacePage::Export);
-        }
+        self.review_write(write_dialog::Intent::Export);
     }
 
     /// Whether the edited source can still be exported by copying packets,
@@ -1361,11 +1362,12 @@ impl App {
     }
 
     fn copy_source(&mut self) {
-        if self.source_copy.is_some() { return; }
-        let Some(video) = self.videos.get(self.active) else { return; };
-        let path = video.info.path.clone();
-        let timeline = self.cut.as_ref().filter(|_| self.cut_mode && self.cut_video == self.active);
-        if let Some(cut) = timeline && cut.has_segment_pipelines() {
+        if self.source_copy.is_none() { self.review_write(write_dialog::Intent::Copy); }
+    }
+
+    fn save_segments(&mut self, dest: std::path::PathBuf) {
+        let video = &self.videos[self.active];
+        if let Some(cut) = self.cut.as_ref().filter(|c| self.cut_video == self.active && c.has_segment_pipelines()) {
             let keeps: Vec<_> = cut.segments().into_iter().filter(|s| !s.cut).map(|s| (s.start,s.end)).collect();
             let export = crate::encode_recovery::Export {
                 chapters: (cut.chapters_edited || !cut.scanning()).then(|| cut.chapters.clone()),
@@ -1377,51 +1379,10 @@ impl App {
             self.notify("Saving cut through its segment pipelines…".into());
             let warnings = self.movie_warnings.0.clone();
             self.source_copy = Some(Job::spawn(&self.wake, move |_cancel| {
-                crate::media_io::next_render_path(&info.path.with_extension("mov"))
-                    .and_then(|dest| export.render_segments(&info, &dest, &registry, &warnings))
+                export.render_segments(&info, &dest, &registry, &warnings)
                     .map(Cmd::OpenExportAsSource).map_err(|e| format!("{e:#}"))
             }));
-            return;
         }
-        if timeline.is_some_and(|cut| !cut.crops().is_empty()) {
-            self.export();
-            return;
-        }
-        if timeline.is_none() && let Some(crop) = video.input_crop {
-            let rect = crop.pixels(video.info.width, video.info.height);
-            let recipe = crate::media_io::next_render_path(&path.with_extension("mov"))
-                .and_then(|dest| Recipe::new(&path, &dest, Operation::Crop { rect }).and_then(Recipe::prepare));
-            let job = match recipe {
-                Ok(job) => job,
-                Err(error) => { self.alert(format!("Could not save crop render: {error:#}")); return; }
-            };
-            self.notify("Saving cropped copy…".into());
-            let warnings = self.movie_warnings.0.clone();
-            self.source_copy = Some(Job::spawn(&self.wake, move |_cancel| {
-                job.run(&Default::default(), &warnings).map(Cmd::OpenExportAsSource)
-                    .map_err(|error| format!("{error:#}"))
-            }));
-            return;
-        }
-        let render = if let Some(cut) = timeline {
-            let keeps = cut.segments().into_iter().filter(|s| !s.cut).map(|s| (s.start, s.end)).collect();
-            let chapters = cut.chapters_edited.then(|| cut.chapters.clone());
-            let op = Operation::Timeline { keeps, chapters, trimmed: !cut.cuts().is_empty() };
-            let job = crate::media_io::next_render_path(&path)
-                .and_then(|dest| Recipe::new(&path, &dest, op)).and_then(Recipe::prepare);
-            match job {
-                Ok(job) => Some(job),
-                Err(error) => { self.alert(format!("Could not save encode: {error:#}")); return; }
-            }
-        } else { None };
-        let warnings = self.movie_warnings.0.clone();
-        self.notify(if render.is_some() { "Saving cut…" } else { "Saving copy…" }.into());
-        self.source_copy = Some(Job::spawn(&self.wake, move |_cancel| {
-            match render {
-                Some(job) => job.run(&Default::default(), &warnings).map(Cmd::OpenExportAsSource),
-                None => crate::media_io::copy_source_file(&path).map(Cmd::OpenCopiedSource),
-            }.map_err(|error| format!("{error:#}"))
-        }));
     }
 
     /// Lossless container metadata edit currently supported for one kept
@@ -1550,18 +1511,18 @@ impl App {
     }
 
     /// Save In Place, after the runner's confirmation (`Cmd::ConfirmSaveInPlace`).
-    pub(crate) fn save_in_place_confirmed(&mut self) {
-        if self.can_save_in_place() { self.write_metadata_edit(true); }
+    pub(crate) fn save_in_place_confirmed(&mut self, path: &std::path::Path, options: crate::media_io::Replacement) {
+        if self.can_save_in_place() && self.videos[self.active].info.path == path {
+            self.write_metadata_edit(MetadataTarget::Replace(options));
+        }
     }
 
-    /// ⌘S / Save Changes: the metadata edit, written to a NEW numbered file
-    /// beside the source (`name.save.ext`), which opens as a source. The
-    /// original is only ever replaced by File > Save In Place….
     fn save_metadata_changes(&mut self) {
-        self.write_metadata_edit(false);
+        self.review_write(write_dialog::Intent::Save);
     }
 
-    fn write_metadata_edit(&mut self, in_place: bool) {
+    fn write_metadata_edit(&mut self, destination: MetadataTarget) {
+        let in_place = matches!(destination, MetadataTarget::Replace(_));
         if self.source_copy.is_some() { return; }
         let Some((edit, timeline)) = self.metadata_edit_for_active() else {
             self.alert("Save is unavailable for this file or edit. Use Export instead.".into());
@@ -1579,25 +1540,24 @@ impl App {
         }
         self.notify(if in_place { "Writing container metadata into the source…" } else { "Saving a copy with the new metadata…" }.into());
         self.source_copy = Some(Job::spawn(&self.wake, move |_cancel| {
-            let result = if in_place {
-                crate::media_io::save_metadata_edit_in_place(&path, edit)
-                    .map(|()| Cmd::RefreshSource { slot, path: path.clone(), timeline, start: edit.range.0 })
-            } else {
-                crate::media_io::save_metadata_copy(&path, edit).map(Cmd::OpenExportAsSource)
+            let result = match destination {
+                MetadataTarget::Replace(options) => crate::media_io::replace_edit(&path, edit, options)
+                    .map(|()| Cmd::RefreshSource { slot, path: path.clone(), timeline, remove: options.remove, start: edit.range.0 }),
+                MetadataTarget::Copy(dest) => crate::media_io::save_metadata_copy(&path, edit, dest).map(Cmd::OpenExportAsSource),
             };
             result.map_err(|error| format!("{error:#}"))
         }));
     }
 
-    pub(crate) fn refresh_source_after_metadata_write(&mut self, slot: usize, video: Video, timeline: bool, start: f64) {
-        if slot >= self.videos.len() { return; }
+    pub(crate) fn refresh_source_after_metadata_write(&mut self, slot: usize, video: Video, timeline: bool, remove: bool, start: f64) {
+        if self.videos.get(slot).is_none_or(|v| v.info.path != video.info.path) { return; }
         let duration = video.info.duration;
         let old_crop = self.videos[slot].input_crop;
         self.videos[slot] = video;
         if slot == self.active { self.active = slot; }
         if self.cut_video == slot {
             if timeline {
-                let matroska = self.videos[slot].info.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mkv"));
+                let matroska = !remove && self.videos[slot].info.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mkv"));
                 self.t = (if matroska { self.t } else { self.t - start }).clamp(0., (duration - 0.001).max(0.));
                 let mut cut = self.cut.take().unwrap_or_else(|| Cut::new(&self.videos[slot].info.path, duration, self.wake.clone()));
                 if matroska {
@@ -1683,7 +1643,7 @@ impl App {
     }
 
     fn export_action(&mut self, action: crate::export_page::Action) {
-        if action == crate::export_page::Action::Export { self.start_pipeline_export(); }
+        if action == crate::export_page::Action::Export { self.export(); }
         else if let Some(path) = self.export_page.apply(action) {
             self.cmds.push(match action {
                 crate::export_page::Action::OpenAsSource => Cmd::OpenExportAsSource(path),
@@ -2086,6 +2046,7 @@ impl App {
         }
     }
     pub(crate) fn editing_text(&self) -> bool {
+        if let Some(d) = &self.write_dialog { return d.editing; }
         if let Some(d) = &self.segment_dialog { return d.panel.editing_text(); }
         if self.export_page.open { self.export_page.editing_filename() } else { self.processors.editing_text() }
     }
@@ -2101,14 +2062,17 @@ impl App {
     /// Hand the focused field's layout from the frame just drawn to its
     /// cursor. True when that placed a waiting click: draw again.
     pub(crate) fn text_layout(&mut self, layout: crate::text_edit::FieldLayout) -> bool {
+        if let Some(d) = &mut self.write_dialog { return d.editing && d.cursor.layout(layout); }
         if let Some(d) = &mut self.segment_dialog { return d.panel.text_layout(layout); }
         if self.export_page.open { self.export_page.text_layout(layout) } else { self.processors.text_layout(layout) }
     }
     fn next_blink(&self) -> Option<Instant> {
+        if let Some(d) = &self.write_dialog { return d.editing.then(|| d.cursor.next_blink()); }
         if let Some(d) = &self.segment_dialog { return d.panel.editing_text().then(||d.panel.next_blink()); }
         self.editing_text().then(|| if self.export_page.open { self.export_page.next_blink() } else { self.processors.next_blink() })
     }
     pub(crate) fn edit_text(&mut self, edit: crate::text_edit::Edit) -> bool {
+        if let Some(d) = &mut self.write_dialog { if d.editing { d.cursor.apply(&mut d.name, edit); } return d.editing; }
         if let Some(d) = &mut self.segment_dialog { return d.panel.edit_text(edit); }
         if self.export_page.open { self.export_page.edit_text(edit) } else { self.processors.edit_text(edit) }
     }
@@ -2125,6 +2089,7 @@ impl App {
         self.pipeline_key_panel().pipeline_list_shortcut(letter, viewport)
     }
     pub fn processor_text(&mut self, text: &str) -> bool {
+        if let Some(d) = &mut self.write_dialog { if d.editing { d.cursor.insert(&mut d.name, text, 255); } return d.editing; }
         if let Some(d) = &mut self.segment_dialog { return d.panel.text_input(text); }
         if self.export_page.open { self.export_page.text_input(text) } else { self.processors.text_input(text) }
     }
@@ -2150,6 +2115,7 @@ impl App {
     }
 
     pub fn key(&mut self, mut k: Key) {
+        if self.write_dialog.is_some() { self.write_key(k); return; }
         if k == self.keys.quit { self.cmds.push(Cmd::Quit); return; }
         if let Some(d) = &mut self.segment_dialog { d.panel.key(k); self.finish_segment_dialog(); return; }
         if self.fullscreen && !self.show_ui && k == self.keys.fullscreen_video
@@ -2218,7 +2184,7 @@ impl App {
         if k == Key::Render && self.ready() && self.editor.is_none() {
             match self.workspace_mode() {
                 WorkspacePage::Process => { self.processors.key(k); self.apply_processor_transport(); }
-                WorkspacePage::Export => self.start_pipeline_export(),
+                WorkspacePage::Export => self.export(),
                 _ => self.copy_source(),
             }
             return;
@@ -2453,6 +2419,7 @@ impl App {
     }
 
     pub fn cursor_moved(&mut self, x: f32, y: f32) {
+        if self.write_dialog.is_some() { self.write_motion(x,y); return; }
         let viewport = self.page_viewport();
         if self.fullscreen_rail_available() {
             let captured = self.processors.card_pressed() || self.processors.inspector_interacting() || self.processors.modal_open() || self.dropdown_open();
@@ -2576,6 +2543,7 @@ impl App {
     /// = ⇧ held: a clip click picks every clip from the newest pick through
     /// the clicked one.
     pub fn mouse_down_with_mods(&mut self, x: f32, y: f32, alt: bool, cmd: bool, shift: bool) {
+        if self.write_dialog.is_some() { self.write_click(x, y); return; }
         // A click anywhere puts the shortcut sheet away and does nothing else.
         if std::mem::take(&mut self.shortcut_sheet) { return; }
         self.press_cmd = cmd;
@@ -2607,6 +2575,7 @@ impl App {
     }
 
     pub fn mouse_down(&mut self, x: f32, y: f32) {
+        if self.write_dialog.is_some() { self.write_click(x, y); return; }
         let viewport = self.page_viewport();
         if let Some(d) = &mut self.segment_dialog { d.panel.click(x, y, viewport); self.finish_segment_dialog(); return; }
         if self.processors.modal_open() { self.processors.click(x, y, self.page_viewport()); return; }
@@ -2843,6 +2812,7 @@ impl App {
     }
 
     pub fn mouse_up(&mut self) {
+        if let Some(d) = &mut self.write_dialog { d.cursor.release(); return; }
         if let Some(d) = &mut self.segment_dialog { d.panel.release(); return; }
         self.export_page.release_text();
         self.detect.drag=None;self.detect.samples_drag=false;self.detect.sensitivity_drag=false;self.mask_page.brush_slider_drag=false;
@@ -2904,6 +2874,7 @@ impl App {
     }
 
     pub fn scroll(&mut self, dx: f32, dy: f32) {
+        if self.write_dialog.is_some() { return; }
         let viewport = self.page_viewport();
         if let Some(d) = &mut self.segment_dialog { d.panel.scroll(dy, self.cursor, viewport); return; }
         if self.fullscreen_panel_hit(self.cursor.0) || (self.fullscreen_rail_available() && (self.processors.modal_open() || self.dropdown_open())) {
@@ -2964,6 +2935,7 @@ impl App {
     /// sits under it stays put, and every stream shares the resulting
     /// center. Positive delta = fingers spreading = zoom in.
     pub fn pinch(&mut self, delta: f32) {
+        if self.write_dialog.is_some() { return; }
         if self.fullscreen_panel_hit(self.cursor.0) || self.segment_dialog.is_some() || self.processors.modal_open() || self.export_page.dropdown_open() { return; }
         self.mask_page.stroke_last = None;
         if self.ready() && !self.export_page.open && !self.processors.open && self.cut_mode && self.show_ui && self.cut_over_panel() {
@@ -3121,6 +3093,7 @@ impl App {
             let exported = std::mem::take(&mut cut.exported);
             if !exported.is_empty() { self.cmds.push(Cmd::OpenExportsAsSources(exported)); }
         }
+        self.poll_write_dialog();
         self.poll_key_index();
         if let Some(path) = self.cut.as_mut().and_then(|c| c.reload.take()) {
             let v = &mut self.videos[self.cut_video];
@@ -3639,6 +3612,10 @@ impl App {
         }
         if self.show_ui { self.draw_alert(&mut items, vp); }
         if self.shortcut_sheet { self.draw_shortcut_sheet(&mut items, vp); }
+        if let Some(d) = &self.write_dialog {
+            items.retain(|item| !matches!(item, Item::Text(t) if t.tooltip));
+            d.draw(&mut items, vp);
+        }
         let animating = self.export_page.has_jobs() || self.export_page.playing() || self.processors.animating()
             || (self.export_page.open && self.export_page.queue_fold.animating())
             || self.playing

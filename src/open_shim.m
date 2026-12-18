@@ -407,11 +407,11 @@ char *ab_export_directory(const char *directory) {
     return strdup(panel.URL.path.UTF8String);
 }
 
-bool ab_confirm_save_in_place(const char *name) {
+bool ab_confirm_save_in_place(const char *name, bool remove) {
     NSAlert *alert = [[NSAlert alloc] init];
     alert.alertStyle = NSAlertStyleWarning;
     alert.messageText = [NSString stringWithFormat:@"Overwrite “%@”?", [NSString stringWithUTF8String:name]];
-    alert.informativeText = @"Save In Place rewrites the source file's container and metadata. The video and audio streams are copied untouched. The original is replaced only once the new file is complete.";
+    alert.informativeText = remove ? @"This permanently removes video and audio outside the trim from the original file. This cannot be undone." : @"Save In Place rewrites the source file's container and metadata. The video and audio streams are copied untouched. The original is replaced only once the new file is complete.";
     [alert addButtonWithTitle:@"Save In Place"];
     [alert addButtonWithTitle:@"Cancel"];
     return [alert runModal] == NSAlertFirstButtonReturn;

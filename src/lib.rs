@@ -92,6 +92,7 @@ processor previews:
   --processor-autodetect-run        the same, with Detect pressed (captures)
   --processor-mask-ask              the same, with a stroke painted and the
                                     unapplied-changes question up (captures)
+  --export-review                   open the write method dialog without writing
   --export                          open the minimal Export workspace
   --export-run OUT                  open it and export to OUT (.mp4/.mov/.mkv/.webp,
                                     must not exist) at once, with the
@@ -146,6 +147,7 @@ pub fn run(mut registry: abner_processor_api::Registry) -> anyhow::Result<()> {
     let mut mask_mode = false;
     let mut processor = None;
     let mut process_workspace = false;
+    let mut export_review = false;
     let mut export_workspace = false;
     let mut export_run: Option<PathBuf> = None;
     let mut processor_settings = serde_json::json!({});
@@ -171,6 +173,7 @@ pub fn run(mut registry: abner_processor_api::Registry) -> anyhow::Result<()> {
         if a == "--reuse-window" { reuse_window = Some(true); }
         else if a == "--restore-pipeline" { restore_pipeline = true; }
         else if a == "--new-window" { reuse_window = Some(false); }
+        else if a == "--export-review" { export_review=true; }
         else if a == "--export" { export_workspace=true; }
         else if a == "--export-run" {
             let out = it.next().ok_or_else(|| anyhow::anyhow!("--export-run needs an output path"))?;
@@ -317,6 +320,7 @@ pub fn run(mut registry: abner_processor_api::Registry) -> anyhow::Result<()> {
     // The same press as the page's Export button, to a file named up front:
     // the processor chain set up above, the whole clip, the page's default
     // codec settings, the container from OUT's extension.
+    if export_review && export_run.is_none() { app.menu(open::MenuAction::Export); }
     if let Some(out) = export_run {
         app.set_export_destination(out).map_err(anyhow::Error::msg)?;
         app.start_pipeline_export();
@@ -771,8 +775,8 @@ impl Runner {
                     let name = suggested.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     if let Some(path) = open::export_destination(&name, suggested.parent()) { self.app.save_pipeline_to(path); }
                 }
-                Cmd::ConfirmSaveInPlace(path) => {
-                    if open::confirm_save_in_place(&path) { self.app.save_in_place_confirmed(); }
+                Cmd::ConfirmSaveInPlace(path, options) => {
+                    if open::confirm_save_in_place(&path, options.remove) { self.app.save_in_place_confirmed(&path, options); }
                 }
                 Cmd::ImportMask(directory) => {
                     if let Some(path) = open::choose_mask_png(directory.as_deref()) { self.app.import_mask(&path); }
@@ -826,11 +830,11 @@ impl Runner {
                     self.animating = true;
                     if let Some(w) = &self.window { w.request_redraw(); }
                 }
-                Cmd::RefreshSource { slot, path, timeline, start } => {
+                Cmd::RefreshSource { slot, path, timeline, remove, start } => {
                     match load_video(&path, self.app.cache_bytes()) {
                         Ok(video) => {
                             video.player.set_notify(self.notify.clone());
-                            self.app.refresh_source_after_metadata_write(slot, video, timeline, start);
+                            self.app.refresh_source_after_metadata_write(slot, video, timeline, remove, start);
                             self.sync_videos();
                         }
                         Err(error) => self.app.alert(format!("Metadata was written, but the source could not be reopened: {error}")),

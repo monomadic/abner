@@ -80,7 +80,7 @@ const PROCESS: &[Row] = &[
 const EXPORT: &[Row] = &[
     ("Tab", "Original / output"),
     ("⇧← ⇧→", "Previous / next keyframe"),
-    ("⌘R  ⌘E", "Start the export"),
+    ("⌘R  ⌘E", "Review export settings"),
 ];
 
 const MASK: &[Row] = &[

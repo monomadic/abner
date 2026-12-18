@@ -25,9 +25,11 @@ pub(crate) enum Operation {
         rect: (u32, u32, u32, u32),
     },
     Cut {
+        #[serde(default)]
+        video_only: bool,
         keeps: Vec<(f64, f64)>,
         snap: crate::cut::Snap,
-        chapters: Vec<Chapter>,
+        chapters: Option<Vec<Chapter>>,
     },
     Repair {
         regions: Vec<crate::smart::Region>,
@@ -136,6 +138,8 @@ impl NativeJob {
                 None,
                 self.record.as_ref(),
             ),
+            cut @ Operation::Cut { .. } => crate::media_io::write_new_export(&dest, |stage|
+                cut.run_native(&source, stage, cancel, self.record.as_ref())).map(|warnings| (dest, warnings)),
             other => other
                 .run_native(&source, &dest, cancel, self.record.as_ref())
                 .map(|warnings| (dest, warnings)),
@@ -164,20 +168,28 @@ impl Operation {
         match self {
             Self::Crop { rect } => crate::mask::export_prores(source, dest, rect),
             Self::Cut {
-                keeps,
+                video_only, keeps,
                 snap,
                 chapters,
-            } => crate::media_io::export_with_checkpoint(
-                source,
-                dest,
-                &keeps,
-                snap == crate::cut::Snap::Keyframe,
-                &crate::cut::output_chapters(&chapters, &keeps),
-                None,
-                cancel,
-                &|| {},
-                record,
-            ),
+            } => {
+                let chapters = match chapters {
+                    Some(chapters) => chapters,
+                    None => crate::media_metadata::timeline(source).map_err(anyhow::Error::msg)?
+                        .map(|t| t.chapters).unwrap_or_default(),
+                };
+                crate::media_io::export_tracks(
+                    video_only,
+                    source,
+                    dest,
+                    &keeps,
+                    snap == crate::cut::Snap::Keyframe,
+                    &crate::cut::output_chapters(&chapters, &keeps),
+                    None,
+                    cancel,
+                    &|| {},
+                    record,
+                )
+            }
             Self::Repair { regions } => {
                 crate::media_io::smart_work(source, &regions, cancel, true, Some(dest)).map(|(_, warnings)| warnings)
             }

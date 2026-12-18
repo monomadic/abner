@@ -307,12 +307,12 @@ pub(crate) enum RecoveryChoice { Restart, ChooseOutput, Later, Discard }
 
 /// Ask before Save In Place overwrites `path`. False when declined (or not
 /// on macOS, where there is no alert to ask with).
-pub(crate) fn confirm_save_in_place(path: &std::path::Path) -> bool {
+pub(crate) fn confirm_save_in_place(path: &std::path::Path, remove: bool) -> bool {
     #[cfg(target_os = "macos")]
     unsafe {
-        unsafe extern "C" { fn ab_confirm_save_in_place(name: *const std::ffi::c_char) -> bool; }
+        unsafe extern "C" { fn ab_confirm_save_in_place(name: *const std::ffi::c_char, remove: bool) -> bool; }
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if let Ok(name) = std::ffi::CString::new(name) { return ab_confirm_save_in_place(name.as_ptr()); }
+        if let Ok(name) = std::ffi::CString::new(name) { return ab_confirm_save_in_place(name.as_ptr(), remove); }
     }
     let _ = path;
     false

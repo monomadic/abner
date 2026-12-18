@@ -388,8 +388,8 @@ pub(crate) fn as_export(op: &Operation, duration: f64, output: Option<&str>) -> 
     };
     Some(match op {
         Operation::Export(e) => e.clone(),
-        Operation::Cut { keeps, snap, chapters } =>
-            base(keeps.clone(), Some(chapters.clone()), *snap == crate::cut::Snap::Keyframe),
+        Operation::Cut { keeps, snap, chapters, .. } =>
+            base(keeps.clone(), chapters.clone(), *snap == crate::cut::Snap::Keyframe),
         Operation::Timeline { keeps, chapters, .. } => base(keeps.clone(), chapters.clone(), true),
         Operation::Repair { .. } => base(whole(), None, true),
         Operation::Crop { rect } => Export { crop: Some(*rect), prores: true, ..base(whole(), None, false) },
@@ -667,7 +667,7 @@ mod tests {
 
     #[test]
     fn a_lineage_flattens_onto_the_first_original() {
-        let cut = doc("camera.mov", Operation::Cut { keeps: vec![(10., 50.)], snap: crate::cut::Snap::Keyframe, chapters: vec![] },
+        let cut = doc("camera.mov", Operation::Cut { video_only: false, keeps: vec![(10., 50.)], snap: crate::cut::Snap::Keyframe, chapters: Some(vec![]) },
             "camera.cut.mkv", None);
         let mut e = export(vec![(5., 15.)]);
         e.chain = vec![("denoise".into(), serde_json::json!({}))];

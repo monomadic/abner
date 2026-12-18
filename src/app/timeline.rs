@@ -1467,7 +1467,7 @@ impl App {
     /// Only unoccupied header background behaves like a native titlebar.
     /// Keep the entire tab housing (including gaps) and action buttons interactive.
     pub fn titlebar_background(&self, x: f32, y: f32) -> bool {
-        if self.dropdown_open() || self.fullscreen || !self.show_ui || !(78.0..self.vp.0).contains(&x)
+        if self.write_dialog.is_some() || self.dropdown_open() || self.fullscreen || !self.show_ui || !(78.0..self.vp.0).contains(&x)
             || !(0.0..HEADER_H).contains(&y) { return false; }
         !self.ready() || (!contains(self.header_tabs(), x, y)
             && !self.header_controls().iter().any(|c| c.contains(x,y)))
