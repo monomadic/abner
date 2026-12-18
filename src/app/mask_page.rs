@@ -26,6 +26,9 @@ pub(super) struct MaskState {
     /// The mask (id, revision, pixels) as the stroke in progress found it.
     pub(super) stroke_before: Option<(u64, u64, std::sync::Arc<Vec<u8>>)>,
     pub(super) save: Option<Job<Result<String, String>>>,
+    /// Each processor input's mask as the editor first opened it after its
+    /// clip was loaded, keyed by (clip, processor id, input key): Reset's target.
+    pub(super) loaded: std::collections::HashMap<(usize, String, String), std::sync::Arc<Vec<u8>>>,
 }
 
 impl MaskState {
@@ -47,6 +50,7 @@ impl MaskState {
             history_id: 0,
             stroke_before: None,
             save: None,
+            loaded: std::collections::HashMap::new(),
         }
     }
 }
@@ -78,6 +82,39 @@ impl App {
         let (x, y) = self.cursor;
         x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
             && contains(self.canvas(), x, y)
+    }
+
+    /// The mask Reset returns the in-place editor to.
+    pub(super) fn loaded_mask(&self) -> Option<std::sync::Arc<Vec<u8>>> {
+        self.mask_page.loaded.get(&self.loaded_key()?).cloned()
+    }
+
+    /// The open mask editor's key in `MaskState::loaded`: a processor's input,
+    /// or the source's own mask. A crop has none.
+    pub(super) fn loaded_key(&self) -> Option<(usize, String, String)> {
+        let e = self.editor.as_ref()?;
+        if self.crop.is_some() { return None; }
+        let source = self.videos.get(e.source)?.spatial_id;
+        match &e.owner {
+            crate::spatial::Owner::Plugin { id, key } => Some((source, id.clone(), key.clone())),
+            crate::spatial::Owner::Source => Some((source, String::new(), String::new())),
+            _ => None,
+        }
+    }
+
+    /// Reset: the mask as it was when the clip was loaded, as one undo
+    /// step. A pending detection goes with it.
+    pub(super) fn reset_mask_to_loaded(&mut self) {
+        self.commit_stroke();
+        self.detect.watermark_task = None; self.detect.result = None; self.detect.miss = None;
+        self.mask_page.painting = false; self.mask_page.stroke_last = None;
+        let Some(pixels) = self.loaded_mask() else { return };
+        let Some(mask) = self.masks[self.active].as_mut() else { return };
+        if std::sync::Arc::ptr_eq(&pixels, &mask.pixels) || *pixels == *mask.pixels { return; }
+        let previous = std::mem::replace(&mut mask.pixels, pixels);
+        mask.revision += 1;
+        self.record_mask(previous);
+        self.mask_page.status = "Mask reset to how it was loaded · ⌘Z to undo".into();
     }
 
     pub(super) fn clear_mask_history(&mut self) {

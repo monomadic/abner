@@ -34,10 +34,11 @@ const CTA_HOVER: u32 = 0x2874ff;
 const SWITCH_ON: u32 = 0xff9d00;
 const DISABLED: u32 = 0x5a5a5a;
 
-/// The shortcuts box: key, what it does. `[`/`]` stay playback speed here.
+/// The shortcuts box: key, what it does. `[`/`]` size the brush here
+/// (Rob, 2026-12-18), not playback speed.
 pub(super) const MASK_SHORTCUTS: [(&str, &str); 7] = [
-    ("drag", "paint"), ("B  E", "brush, eraser"), ("+  -", "brush size"), ("⌘Z", "undo"),
-    ("D", "autodetect"), ("Enter", "done, render frame"), ("esc", "cancel"),
+    ("drag", "paint"), ("B  E", "paint, erase"), ("[  ]", "brush size"), ("⌘Z", "undo"),
+    ("D", "autodetect"), ("Enter", "save, render frame"), ("esc", "discard"),
 ];
 
 /// What both modes share: the title block and the mode switch.
@@ -52,6 +53,9 @@ pub(super) struct PanelTop {
 }
 
 pub(super) struct ManualLayout {
+    /// Paint | Erase, a joined picker.
+    pub(super) tool_head: RectPx,
+    pub(super) tools: [RectPx; 2],
     pub(super) size_row: RectPx,
     pub(super) size_value: RectPx,
     pub(super) brush_track: RectPx,
@@ -143,6 +147,10 @@ impl App {
     pub(super) fn manual_layout(&self) -> ManualLayout {
         let top = self.panel_top();
         let (x, w, mut y) = (top.x, top.w, top.body);
+        let tool_head = RectPx { x, y, w, h: 10. };
+        let half = |i: usize| RectPx { x: x + i as f32 * (w / 2. - 0.5), y: y + 18., w: w / 2. + 0.5, h: MODE_H };
+        let tools = [half(0), half(1)];
+        y += 18. + MODE_H + GAP;
         let value_w = if self.mask_page.brush_diameter >= 1000. { 52. } else { 44. };
         let size_row = RectPx { x, y, w, h: 20. };
         let size_value = RectPx { x: x + w - value_w, y, w: value_w, h: 20. };
@@ -158,7 +166,7 @@ impl App {
         y = coverage.y + coverage.h + GAP;
         let keys_head = RectPx { x, y, w, h: 10. };
         let keys = RectPx { x, y: y + 12., w, h: 20. + (MASK_SHORTCUTS.len() - 1) as f32 * SHORTCUT_PITCH + 13. };
-        ManualLayout { size_row, size_value, brush_track, presets: [p(0), p(1), p(2), p(3)], view_head,
+        ManualLayout { tool_head, tools, size_row, size_value, brush_track, presets: [p(0), p(1), p(2), p(3)], view_head,
             views: [v(0), v(1), v(2)], mask_head, files: [f(0), f(1), f(2), f(3)], coverage, keys_head, keys }
     }
 
@@ -203,6 +211,8 @@ impl App {
             out.extend(self.detect_cta(&l));
         } else {
             let l = self.manual_layout();
+            out.push(Control::new(l.tools[0], "Paint", !self.mask_page.erase, Action::Erase(false)));
+            out.push(Control::new(l.tools[1], "Erase", self.mask_page.erase, Action::Erase(true)));
             for (r, px) in l.presets.into_iter().zip([16u16, 32, 64, 128]) {
                 out.push(Control::new(r, &px.to_string(), (self.mask_page.brush_diameter - px as f32).abs() < 0.5, Action::BrushPreset(px)));
             }
@@ -217,17 +227,16 @@ impl App {
         out
     }
 
-    /// The column's call to action: Detect, Stop while it runs, Run again
-    /// on a result. A review on a narrow bar moves Discard here too.
+    /// The column's call to action: Detect, Stop while it runs, and on a
+    /// result Discard | Add to mask. The same settings would find the same
+    /// pixels, so a result offers no second run.
     fn detect_cta(&self, l: &AutoLayout) -> Vec<Control> {
         if self.detect.watermark_task.is_some() { return vec![Control::new(l.cta, "Stop", false, Action::DetectRun)]; }
         match &self.detect.result {
-            Some(Detection::Proposal(_)) if self.autodetect_column_actions() => {
+            Some(Detection::Proposal(_)) => {
                 let half = row(l.cta.x, l.cta.y, l.cta.w, 2, l.cta.h);
-                vec![Control::new(half(0), "Discard", false, Action::DetectDiscard), Control::new(half(1), "Run again", false, Action::DetectRun)]
+                vec![Control::new(half(0), "Discard", false, Action::DetectDiscard), Control::new(half(1), "Add to mask", false, Action::DetectAccept)]
             }
-            Some(Detection::Proposal(_)) => vec![Control::new(l.cta, "Run again", false, Action::DetectRun)],
-            None if self.detect.miss.is_some() => vec![Control::new(l.cta, "Detect again", false, Action::DetectRun)],
             None => vec![Control::new(l.cta, "Detect", false, Action::DetectRun)],
         }
     }
@@ -271,9 +280,15 @@ impl App {
         value_box(items, l.size_value, &format!("{:.0} px", self.mask_page.brush_diameter), true);
         let t = (self.mask_page.brush_diameter.max(1.).log2() - 2.) / 7.;
         slider(items, l.brush_track, t, BRUSH_FILL, true);
+        head(items, l.tool_head, "TOOL");
         head(items, l.view_head, "VIEW");
         head(items, l.mask_head, "MASK");
-        for c in controls { option(items, c.r, &c.label, c.selected, self.panel_hovered(c.r), true); }
+        let tools: Vec<_> = controls.iter().filter(|c| matches!(c.action, Action::Erase(_)))
+            .map(|c| (c.r, c.label.as_str(), c.selected, self.panel_hovered(c.r))).collect();
+        crate::canvas::segmented(items, &tools, true);
+        for c in controls.iter().filter(|c| !matches!(c.action, Action::Erase(_))) {
+            option(items, c.r, &c.label, c.selected, self.panel_hovered(c.r), true);
+        }
         let (id, w_px, h_px) = self.masks[self.active].as_ref().map_or((0, 0, 0), |m| (m.id, m.width, m.height));
         let share = if self.mask_page.coverage.0 == id { self.mask_page.coverage.2 * 100. } else { 0. };
         let coverage = if share > 0. { format!("{share:.1}% of frame · {w_px}×{h_px}") } else { format!("Nothing painted yet · {w_px}×{h_px}") };
@@ -343,10 +358,13 @@ impl App {
             items.push(Item::Shape(Shape::rect(fl(r)).radius(6.).fill(hex_color(0x241b0c)).stroke(1., hex_color(0x5a4219), StrokeAlign::Inside)));
             caption(items, RectPx { x: r.x + 10., y: r.y + 6., w: (r.w - 20.).max(1.), h: 26. }, miss, 0xf0be6e);
         }
-        // The call to action, and Discard beside it when the bar is narrow.
-        for c in controls.iter().filter(|c| matches!(c.action, Action::DetectRun | Action::DetectDiscard)) {
+        // The call to action; on a result, Discard beside Add to mask.
+        for c in controls.iter().filter(|c| matches!(c.action, Action::DetectRun | Action::DetectDiscard | Action::DetectAccept)) {
             let hovered = self.panel_hovered(c.r);
-            if matches!(c.action, Action::DetectRun) {
+            if matches!(c.action, Action::DetectAccept) && self.control_dead(&c.action) {
+                items.push(Item::Shape(Shape::rect(fl(c.r)).radius(6.).fill(hex_color(SURFACE)).stroke(1., hex_color(BORDER), StrokeAlign::Inside)));
+                text(items, c.r, &c.label, MEDIUM, 12., 16., DISABLED, Place::Center);
+            } else if matches!(c.action, Action::DetectRun | Action::DetectAccept) {
                 items.push(Item::Shape(Shape::rect(fl(c.r)).radius(6.).fill(hex_color(if hovered { CTA_HOVER } else { CTA }))));
                 text(items, c.r, &c.label, MEDIUM, 12., 16., 0xffffff, Place::Center);
             } else {

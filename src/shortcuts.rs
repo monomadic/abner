@@ -83,9 +83,11 @@ const EXPORT: &[Row] = &[
     ("⌘R  ⌘E", "Review export settings"),
 ];
 
+/// The one exception to the shared keys: while painting a mask, `[ ]` size
+/// the brush instead of changing speed (Rob, 2026-12-18).
 const MASK: &[Row] = &[
-    ("+  -", "Brush size"),
-    ("B  E", "Brush / eraser (Process mask)"),
+    ("[ ]  + -", "Brush size"),
+    ("B  E", "Paint / erase (Process mask)"),
     ("D", "Autodetect"),
     ("C", "Crop marquee"),
     ("S", "Save the mask PNG"),
@@ -152,6 +154,7 @@ mod tests {
             assert!(!page(p).is_empty());
             for (keys, _) in page(p) {
                 assert!(GLOBAL.iter().all(|(g, _)| g != keys), "{keys} is global; {p:?} must not list it again");
+                // Mask lists "[ ]  + -" for the brush: its sanctioned exception.
                 for key in ["Space", "← →", "[ ]", "\\"] {
                     assert_ne!(*keys, key, "{p:?} gives the shared key {key} its own meaning");
                 }
