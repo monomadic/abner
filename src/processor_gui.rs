@@ -103,6 +103,18 @@ pub(crate) fn stage_settings(
     Ok((settings, factor))
 }
 
+/// A processor can limit expensive integer settings for interactive previews.
+/// Apply only to the render's copy, before constructing its session cache key.
+fn limit_preview_settings(settings: &mut Value, schema: &Value) {
+    let Some(fields) = schema["properties"].as_object() else { return };
+    for (key, field) in fields {
+        let Some(limit) = field["x-preview-maximum"].as_u64() else { continue };
+        if settings[key].as_u64().is_some_and(|value| value > limit) {
+            settings[key] = json!(limit);
+        }
+    }
+}
+
 /// The Downsize input row for a processor declaring `scales`: Off plus one
 /// choice per 2x / 4x model it offers. None when it offers neither.
 fn downsize_field(scales: &[ScaleOption]) -> Option<Field> {
@@ -1045,7 +1057,8 @@ fn render_inner(
     for (index, (id, raw)) in r.chain.iter().enumerate() {
         let factory = registry.get(id)?;
         if index>0 && r.inputs.bindings.get(id).is_some_and(|b|!b.is_empty()) {return Err("Spatial inputs currently require the first enabled processor; move this processor first".into());}
-        let (settings, downsize) = stage_settings(factory, raw)?;
+        let (mut settings, downsize) = stage_settings(factory, raw)?;
+        limit_preview_settings(&mut settings, &factory.descriptor().settings_schema);
         if downsize > 1 && r.inputs.bindings.get(id).is_some_and(|b| !b.is_empty()) {
             return Err("Downsize input cannot be combined with spatial inputs".into());
         }
@@ -6523,6 +6536,18 @@ mod tests {
         assert_eq!(p.scales[1].len(), ScalingFactory.scales().len());
         assert_eq!([p.saved.len(), p.switch_slides.len(), p.supported.len(), p.capabilities.len(), p.categories.len()], [2; 5]);
     }
+    #[test]
+    fn preview_caps_only_declared_expensive_options_on_the_render_copy() {
+        let schema = json!({"properties":{"reach":{"x-preview-maximum":12},"other":{"maximum":40}}});
+        for reach in [4, 12, 240] {
+            let export = json!({"reach":reach,"other":40});
+            let mut preview = export.clone();
+            limit_preview_settings(&mut preview, &schema);
+            assert_eq!(preview, json!({"reach":reach.min(12),"other":40}));
+            assert_eq!(export["reach"], reach);
+        }
+    }
+
     #[test]
     fn export_honors_downsize_settings_for_strict_processors() {
         let fixture = crate::native_decode_tests::Fixture::new();

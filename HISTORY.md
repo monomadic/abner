@@ -1,5 +1,9 @@
 # abner — history
 
+## 2026-12-19 — Short previews for long temporal searches
+
+The preview renderer honours an optional integer `x-preview-maximum` in a processor’s schema before looking up a reusable session. Watermark Removal can search up to 240 frames in either direction on export while keeping segment previews at 12. The saved pipeline and export settings retain the requested reach.
+
 ## 2026-12-19 — Mask sidecar binds on load
 
 Rob: a stage that needs a mask should take the source's `<name>.mask.png` as soon as
