@@ -74,7 +74,24 @@ fn main() -> Result<()> {
     // so a script (and build-app.sh) can keep its set without new flags.
     wanted.extend(env_dylibs(std::env::var("ABNER_DYLIBS").ok().as_deref()));
 
-    let crates = discover(&plugins, configured.is_none())?;
+    let mut crates = discover(&plugins, configured.is_none())?;
+    // A plugin that names the processor API by a path other than this
+    // checkout's is a second copy of the crate: cargo refuses the whole
+    // workspace ("package collision"). Libraries build one by one, so such a
+    // plugin is left out of a library-only run instead of stopping every other.
+    let sdk = root.join("crates/processor-api").canonicalize().context("resolving crates/processor-api")?;
+    let (foreign, ok): (Vec<Plugin>, Vec<Plugin>) = crates.into_iter().partition(|c| c.sdk_path.as_ref().is_some_and(|p| p != &sdk));
+    crates = ok;
+    for c in &foreign {
+        let message = format!(
+            "{} uses abner-processor-api from {}, not {}; depend on it by git ({SDK_GIT}) or by this checkout's path",
+            c.name,
+            c.sdk_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+            sdk.display()
+        );
+        ensure!(dylibs_only, "{message}");
+        eprintln!("build-with-plugins: warning: skipping {message}");
+    }
     let (dylibs, linked) = split_dylibs(crates.iter().collect(), &wanted)?;
     ensure!(!dylibs_only || !dylibs.is_empty(), "--dylibs-only needs at least one --dylib");
     ensure!(!to_user || !wanted.is_empty(), "--install copies plugin libraries; name them with --dylib (or all)");
@@ -113,8 +130,31 @@ fn main() -> Result<()> {
         .args(&args)
         .status()
         .context("failed to run cargo")?;
+    let mut failed: Vec<String> = Vec::new();
     if !status.success() {
-        std::process::exit(status.code().unwrap_or(1));
+        // One plugin that does not compile must not keep the others from
+        // installing: build each library alone and install what built.
+        if !dylibs_only || dylibs.len() < 2 {
+            std::process::exit(status.code().unwrap_or(1));
+        }
+        eprintln!("build-with-plugins: building the {} libraries one by one", dylibs.len());
+        for plugin in &dylibs {
+            let one = Command::new(&cargo)
+                .current_dir(&root)
+                .envs(build_hook_env(&plugins)?)
+                .arg("build")
+                .arg("--manifest-path")
+                .arg(launcher.join("Cargo.toml"))
+                .arg("--target-dir")
+                .arg(&target_dir)
+                .args(package_selection(&[*plugin], true))
+                .args(&args)
+                .status()
+                .context("failed to run cargo")?;
+            if !one.success() {
+                failed.push(plugin.name.clone());
+            }
+        }
     }
 
     let bin = output_binary(&target_dir, &args);
@@ -137,7 +177,7 @@ fn main() -> Result<()> {
     }
     if !dylibs.is_empty() {
         std::fs::create_dir_all(&dest).with_context(|| format!("creating {}", dest.display()))?;
-        for plugin in &dylibs {
+        for plugin in dylibs.iter().filter(|p| !failed.contains(&p.name)) {
             let file = dylib_file(plugin);
             let built = bin.with_file_name(&file);
             ensure!(built.is_file(), "cargo succeeded but no library at {}", built.display());
@@ -148,6 +188,9 @@ fn main() -> Result<()> {
         if chosen.is_none() && !to_user {
             eprintln!("build-with-plugins: Abner finds these beside its binary; --install puts them in ~/.config/abner/plugins for every build");
         }
+    }
+    if !failed.is_empty() {
+        bail!("{} plugin(s) failed to build, their old libraries left as they were: {}", failed.len(), failed.join(", "));
     }
     if dylibs_only {
         return Ok(());
@@ -173,6 +216,8 @@ struct Plugin {
     entry: String,
     path: PathBuf,
     uses_git_sdk: bool,
+    /// Where its `abner-processor-api` path dependency resolves, if it has one.
+    sdk_path: Option<PathBuf>,
 }
 
 impl Plugin {
@@ -305,12 +350,19 @@ fn discover(dir: &Path, allow_missing: bool) -> Result<Vec<Plugin>> {
             .and_then(|sdk| sdk.get("git"))
             .and_then(toml::Value::as_str)
             == Some(SDK_GIT);
+        let sdk_path = doc
+            .get("dependencies")
+            .and_then(|deps| deps.get("abner-processor-api"))
+            .and_then(|sdk| sdk.get("path"))
+            .and_then(toml::Value::as_str)
+            .and_then(|rel| path.join(rel).canonicalize().ok());
         let entry = entry_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         found.push(Plugin {
             name,
             entry,
             path,
             uses_git_sdk,
+            sdk_path,
         });
     }
     found.sort_by(|a, b| a.name.cmp(&b.name));
@@ -858,8 +910,8 @@ mod tests {
     fn dylib_plugins_leave_the_launcher_for_a_shim() {
         let f = Fixture::new();
         let plugins = [
-            Plugin { name: "keep-linked".into(), entry: "keep".into(), path: f.0.join("a"), uses_git_sdk: false },
-            Plugin { name: "as-lib".into(), entry: "lib-link".into(), path: f.0.join("b"), uses_git_sdk: true },
+            Plugin { name: "keep-linked".into(), entry: "keep".into(), path: f.0.join("a"), uses_git_sdk: false, sdk_path: None },
+            Plugin { name: "as-lib".into(), entry: "lib-link".into(), path: f.0.join("b"), uses_git_sdk: true, sdk_path: None },
         ];
         let (dylibs, linked) = split_dylibs(plugins.iter().collect(), &["as_lib".into()]).unwrap();
         assert_eq!(dylibs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["as-lib"]);
@@ -883,7 +935,7 @@ mod tests {
     #[test]
     fn libraries_are_named_by_entry_too_and_stale_ones_pruned() {
         let f = Fixture::new();
-        let plugins = [Plugin { name: "pkg-name".into(), entry: "short".into(), path: f.0.join("a"), uses_git_sdk: false }];
+        let plugins = [Plugin { name: "pkg-name".into(), entry: "short".into(), path: f.0.join("a"), uses_git_sdk: false, sdk_path: None }];
         let (dylibs, _) = split_dylibs(plugins.iter().collect(), &["short".into()]).unwrap();
         assert_eq!(dylibs.len(), 1);
         assert_eq!(env_dylibs(Some(" short, other  x")), ["short", "other", "x"]);
@@ -906,6 +958,20 @@ mod tests {
         assert_eq!((o.dylibs, o.dylibs_only, o.cargo), (vec!["x".to_string(), "y".into()], true, vec!["--release".to_string()]));
         let o = parse_options(["--install", "--dylib", "all"].map(String::from).to_vec()).unwrap();
         assert!(o.install && o.cargo.is_empty());
+    }
+    #[test]
+    fn a_path_dependency_on_the_api_is_resolved() {
+        let f = Fixture::new();
+        let plugins = f.0.join("plugins");
+        std::fs::create_dir_all(plugins.join("p/src")).unwrap();
+        std::fs::create_dir_all(f.0.join("elsewhere/processor-api")).unwrap();
+        std::fs::write(
+            plugins.join("p/Cargo.toml"),
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n[dependencies]\nabner-processor-api = { path = \"../../elsewhere/processor-api\" }\n",
+        )
+        .unwrap();
+        let found = discover(&plugins, false).unwrap();
+        assert_eq!(found[0].sdk_path, Some(f.0.join("elsewhere/processor-api").canonicalize().unwrap()));
     }
     #[test]
     fn no_hooks_no_shell() {
