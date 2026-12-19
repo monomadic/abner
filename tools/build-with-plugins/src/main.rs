@@ -43,6 +43,15 @@
 //! pick up (docs/DYLIB-PLUGINS.md). `ABNER_DYLIBS` adds names the same way, and
 //! names may also be the entry's own name in the plugin directory. A full run
 //! removes libraries it no longer builds from the default folder.
+//!
+//! `--install` copies the libraries to the user's plugin folder instead,
+//! `~/.config/abner/plugins` (still the first folder of `ABNER_PLUGIN_PATH` when
+//! that is set), where every Abner build and the installed app find them. With
+//! `--dylib all` it also removes the libraries there that the run no longer
+//! builds. `cargo install-plugins` is `--install --dylib all --dylibs-only
+//! --release`. On macOS a plugin whose `abner-bundle.sh` stages native
+//! libraries for the app (its `stage` phase) gets them in a `<library>.runtime`
+//! folder beside its library instead, reached through the library's rpath.
 
 use anyhow::{Context, Result, bail, ensure};
 use std::path::{Path, PathBuf};
@@ -60,7 +69,7 @@ fn main() -> Result<()> {
     let configured = std::env::var_os("ABNER_PLUGINS").map(PathBuf::from);
     let plugins = plugin_directory(&root, &std::env::current_dir()?, configured.as_deref());
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let Options { cli, dylibs: mut wanted, dylibs_only, cargo: args } = parse_options(args)?;
+    let Options { cli, dylibs: mut wanted, dylibs_only, install: to_user, cargo: args } = parse_options(args)?;
     // ABNER_DYLIBS: the same names as --dylib, separated by spaces or commas,
     // so a script (and build-app.sh) can keep its set without new flags.
     wanted.extend(env_dylibs(std::env::var("ABNER_DYLIBS").ok().as_deref()));
@@ -68,6 +77,7 @@ fn main() -> Result<()> {
     let crates = discover(&plugins, configured.is_none())?;
     let (dylibs, linked) = split_dylibs(crates.iter().collect(), &wanted)?;
     ensure!(!dylibs_only || !dylibs.is_empty(), "--dylibs-only needs at least one --dylib");
+    ensure!(!to_user || !wanted.is_empty(), "--install copies plugin libraries; name them with --dylib (or all)");
     if crates.is_empty() {
         eprintln!(
             "build-with-plugins: no external plugin crates in {}",
@@ -110,15 +120,18 @@ fn main() -> Result<()> {
     let bin = output_binary(&target_dir, &args);
     let chosen = std::env::var_os("ABNER_PLUGIN_PATH")
         .and_then(|v| std::env::split_paths(&v).find(|p| !p.as_os_str().is_empty()));
-    let dest = match &chosen {
-        Some(dir) => std::env::current_dir()?.join(dir),
-        None => bin.with_file_name("plugins"),
+    let dest = match (&chosen, to_user) {
+        (Some(dir), _) => std::env::current_dir()?.join(dir),
+        (None, true) => user_plugin_dir()?,
+        (None, false) => bin.with_file_name("plugins"),
     };
     // A whole composition decides the set: libraries an earlier run left in
     // the default folder would otherwise load (and override what is now
     // linked in) and be bundled by build-app.sh. A folder the user named is
-    // theirs, and --dylibs-only touches only what it builds.
-    if !dylibs_only && chosen.is_none() {
+    // theirs, and --dylibs-only touches only what it builds. An install of
+    // every plugin decides the user folder's set the same way.
+    let every = wanted.iter().any(|w| w == "all");
+    if (!dylibs_only && chosen.is_none() && !to_user) || (to_user && every) {
         let keep: Vec<String> = dylibs.iter().map(|p| dylib_file(p)).collect();
         prune_libraries(&dest, &keep)?;
     }
@@ -128,11 +141,12 @@ fn main() -> Result<()> {
             let file = dylib_file(plugin);
             let built = bin.with_file_name(&file);
             ensure!(built.is_file(), "cargo succeeded but no library at {}", built.display());
-            install(&built, &dest.join(&file))?;
+            let hook = plugins.join(&plugin.entry).join("abner-bundle.sh");
+            install(&built, &dest.join(&file), hook.is_file().then_some(hook.as_path()))?;
             eprintln!("build-with-plugins: {} -> {}", plugin.name, dest.join(&file).display());
         }
-        if std::env::var_os("ABNER_PLUGIN_PATH").is_none() {
-            eprintln!("build-with-plugins: Abner finds these beside its binary; set ABNER_PLUGIN_PATH to keep them elsewhere");
+        if chosen.is_none() && !to_user {
+            eprintln!("build-with-plugins: Abner finds these beside its binary; --install puts them in ~/.config/abner/plugins for every build");
         }
     }
     if dylibs_only {
@@ -581,8 +595,22 @@ fn dylib_file(plugin: &Plugin) -> String {
     )
 }
 
+/// The user's plugin folder, `~/.config/abner/plugins`: the one Abner searches
+/// after `plugins/` beside its binary (crates/dylib-plugins `user_dir`).
+fn user_plugin_dir() -> Result<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).context("--install needs HOME")?;
+    Ok(PathBuf::from(home).join(".config").join("abner").join("plugins"))
+}
+
+/// The folder of native libraries that travels with a plugin library.
+fn runtime_dir(library: &Path) -> PathBuf {
+    let mut name = library.file_name().unwrap_or_default().to_os_string();
+    name.push(".runtime");
+    library.with_file_name(name)
+}
+
 /// Removes the plugin libraries this helper writes (`*abner_plugin_*`) from
-/// `dir`, except `keep`.
+/// `dir`, except `keep`, with their runtime folders.
 fn prune_libraries(dir: &Path, keep: &[String]) -> Result<()> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Ok(()) };
     let suffix = format!(".{}", std::env::consts::DLL_EXTENSION);
@@ -591,6 +619,10 @@ fn prune_libraries(dir: &Path, keep: &[String]) -> Result<()> {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
         if name.contains("abner_plugin_") && name.ends_with(&suffix) && !keep.iter().any(|k| k == name) {
             std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+            let runtime = runtime_dir(&path);
+            if runtime.is_dir() {
+                std::fs::remove_dir_all(&runtime).with_context(|| format!("removing {}", runtime.display()))?;
+            }
             eprintln!("build-with-plugins: removed {} (no longer built as a library)", path.display());
         }
     }
@@ -608,28 +640,87 @@ fn env_dylibs(value: Option<&str>) -> Vec<String> {
 
 /// Copies through a temporary name and renames over `dest`: a running Abner
 /// never sees a half-written library, and the file it may have mapped is left
-/// alone instead of rewritten in place.
-fn install(built: &Path, dest: &Path) -> Result<()> {
+/// alone instead of rewritten in place. `hook` is the plugin's
+/// `abner-bundle.sh`, whose native libraries go beside the library.
+fn install(built: &Path, dest: &Path, hook: Option<&Path>) -> Result<()> {
     let tmp = dest.with_extension("partial");
     std::fs::copy(built, &tmp).with_context(|| format!("copying {} to {}", built.display(), tmp.display()))?;
+    if let Some(hook) = hook {
+        stage_runtime(hook, &tmp, &runtime_dir(dest))?;
+    }
     std::fs::rename(&tmp, dest).with_context(|| format!("installing {}", dest.display()))
+}
+
+/// Runs the hook's `build` and `stage` phases against a scratch bundle, as
+/// `packaging/build-app.sh` would against the app's `Contents`. What it puts in
+/// `Frameworks` and `Resources` becomes `runtime`, and `library` (the copy about
+/// to be installed) gets rpaths to it: `@loader_path/<name>.runtime`, and the
+/// absolute path for the copy a reloading Abner loads from its shadow folder.
+/// A hook that stages nothing leaves the library as it is.
+#[cfg(target_os = "macos")]
+fn stage_runtime(hook: &Path, library: &Path, runtime: &Path) -> Result<()> {
+    let script = r#"set -euo pipefail
+hook=$1 lib=$2 runtime=$3
+contents=$(mktemp -d "${TMPDIR:-/tmp}/abner-runtime.XXXXXXXX")
+trap 'rm -rf "$contents"' EXIT
+mkdir -p "$contents/Frameworks" "$contents/Resources"
+source "$hook" build "${hook%/*}" ""
+source "$hook" stage "${hook%/*}" "$contents"
+if [ -z "$(ls -A "$contents/Frameworks" "$contents/Resources")" ]; then
+  rm -rf "$runtime"
+  exit 0
+fi
+rm -rf "$runtime.partial"
+mkdir -p "$runtime.partial"
+cp -RL "$contents/Resources/." "$contents/Frameworks/." "$runtime.partial/"
+chmod -R u+w "$runtime.partial"
+for dylib in "$runtime.partial"/*.dylib; do
+  [ -e "$dylib" ] || continue
+  install_name_tool -add_rpath "@loader_path/." "$dylib" 2>/dev/null || true
+  codesign --force --sign - "$dylib"
+done
+rm -rf "$runtime"
+mv "$runtime.partial" "$runtime"
+install_name_tool -add_rpath "@loader_path/${runtime##*/}" -add_rpath "$runtime" "$lib"
+codesign --force --sign - "$lib"
+echo "build-with-plugins: native runtime -> $runtime" >&2
+"#;
+    let status = Command::new("bash")
+        .arg("-c")
+        .arg(script)
+        .arg("bash")
+        .args([hook, library, runtime])
+        .status()
+        .context("failed to run bash for a plugin's runtime libraries")?;
+    ensure!(status.success(), "staging {}'s runtime libraries failed ({status})", hook.display());
+    Ok(())
+}
+
+/// The hooks stage for a macOS app bundle; elsewhere a library takes its
+/// native dependencies from the system.
+#[cfg(not(target_os = "macos"))]
+fn stage_runtime(_hook: &Path, _library: &Path, _runtime: &Path) -> Result<()> {
+    Ok(())
 }
 
 struct Options {
     cli: bool,
     dylibs: Vec<String>,
     dylibs_only: bool,
+    /// Copy the libraries to the user's plugin folder.
+    install: bool,
     /// Everything else, passed to `cargo build`.
     cargo: Vec<String>,
 }
 
 fn parse_options(args: Vec<String>) -> Result<Options> {
-    let mut o = Options { cli: false, dylibs: Vec::new(), dylibs_only: false, cargo: Vec::new() };
+    let mut o = Options { cli: false, dylibs: Vec::new(), dylibs_only: false, install: false, cargo: Vec::new() };
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--cli" => o.cli = true,
             "--dylibs-only" => o.dylibs_only = true,
+            "--install" => o.install = true,
             "--dylib" => o.dylibs.push(it.next().context("--dylib needs a plugin name, or all")?),
             _ => match a.strip_prefix("--dylib=") {
                 Some(name) => o.dylibs.push(name.to_owned()),
@@ -801,14 +892,20 @@ mod tests {
         for name in [keep.clone(), format!("libabner_plugin_old.{ext}"), format!("libunrelated.{ext}")] {
             std::fs::write(f.0.join(name), b"").unwrap();
         }
-        prune_libraries(&f.0, &[keep.clone()]).unwrap();
+        let old_runtime = runtime_dir(&f.0.join(format!("libabner_plugin_old.{ext}")));
+        assert_eq!(old_runtime.file_name().unwrap().to_str().unwrap(), format!("libabner_plugin_old.{ext}.runtime"));
+        std::fs::create_dir(&old_runtime).unwrap();
+        std::fs::write(old_runtime.join(format!("libnative.{ext}")), b"").unwrap();
+        prune_libraries(&f.0, std::slice::from_ref(&keep)).unwrap();
         assert!(f.0.join(&keep).exists() && f.0.join(format!("libunrelated.{ext}")).exists());
-        assert!(!f.0.join(format!("libabner_plugin_old.{ext}")).exists());
+        assert!(!f.0.join(format!("libabner_plugin_old.{ext}")).exists() && !old_runtime.exists());
     }
     #[test]
     fn options_take_dylib_flags_and_pass_the_rest_to_cargo() {
         let o = parse_options(["--release", "--dylib", "x", "--dylib=y", "--dylibs-only"].map(String::from).to_vec()).unwrap();
         assert_eq!((o.dylibs, o.dylibs_only, o.cargo), (vec!["x".to_string(), "y".into()], true, vec!["--release".to_string()]));
+        let o = parse_options(["--install", "--dylib", "all"].map(String::from).to_vec()).unwrap();
+        assert!(o.install && o.cargo.is_empty());
     }
     #[test]
     fn no_hooks_no_shell() {

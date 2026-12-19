@@ -37,8 +37,10 @@
 #   --with-plugin-libraries
 #                     copy the plugin libraries Abner would load (every
 #                      .dylib in ABNER_PLUGIN_PATH, else target/<profile>/plugins
-#                      from `cargo build-with-plugins --dylib`) into
-#                      Contents/PlugIns, signed with the app. They must have
+#                      from `cargo build-with-plugins --dylib`, then
+#                      ~/.config/abner/plugins from `cargo install-plugins`)
+#                      into Contents/PlugIns with their .runtime folders,
+#                      signed with the app (`cargo app-with-plugins`). They must have
 #                      been built by the same toolchain and processor API as
 #                      this build, or Abner refuses them at launch
 #                      (docs/DYLIB-PLUGINS.md). Implied by --with-plugins
@@ -299,7 +301,9 @@ if [ "$WITH_PLUGIN_LIBRARIES" = 1 ]; then
   if [ -n "${ABNER_PLUGIN_PATH:-}" ]; then
     IFS=: read -r -a PLUGIN_SOURCES <<< "$ABNER_PLUGIN_PATH"
   else
+    # The binary's own search order, minus the bundle (crates/dylib-plugins).
     PLUGIN_SOURCES=("$ROOT/target/$PROFILE/plugins")
+    [ -n "${HOME:-}" ] && PLUGIN_SOURCES+=("$HOME/.config/abner/plugins")
   fi
   echo "==> bundling plugin libraries from ${PLUGIN_SOURCES[*]}"
   for dir in "${PLUGIN_SOURCES[@]}"; do
@@ -311,6 +315,13 @@ if [ "$WITH_PLUGIN_LIBRARIES" = 1 ]; then
       cp "$lib" "$PLUGINS_DIR/"
       # Its own name still points into target/; name it by the bundle instead.
       install_name_tool -id "@rpath/${lib##*/}" "$PLUGINS_DIR/${lib##*/}"
+      # Native libraries it needs (cargo build-with-plugins stages them from the
+      # plugin's abner-bundle.sh): @loader_path reaches the copy beside it, and
+      # the absolute rpath into the source folder goes, so the app stands alone.
+      if [ -d "$lib.runtime" ]; then
+        cp -R "$lib.runtime" "$PLUGINS_DIR/"
+        install_name_tool -delete_rpath "$lib.runtime" "$PLUGINS_DIR/${lib##*/}" 2>/dev/null || true
+      fi
       echo "    ${lib##*/}"
       PLUGIN_LIB_COUNT=$((PLUGIN_LIB_COUNT + 1))
     done
@@ -323,7 +334,7 @@ fi
 # stale-signed) arm64 binary refuses to launch at all, so this step isn't
 # optional even for ad-hoc local builds.
 echo "==> codesigning (identity: $SIGN_IDENTITY)"
-for dylib in "$FRAMEWORKS"/*.dylib "$CONTENTS"/PlugIns/*.dylib; do
+for dylib in "$FRAMEWORKS"/*.dylib "$CONTENTS"/PlugIns/*.runtime/*.dylib "$CONTENTS"/PlugIns/*.dylib; do
   [ -e "$dylib" ] || continue
   codesign --force --sign "$SIGN_IDENTITY" "$dylib"
 done

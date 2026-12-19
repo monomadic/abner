@@ -5,6 +5,23 @@ linked in by `cargo build-with-plugins`. The two run side by side: a library
 whose processor ID matches a linked-in one replaces it while the library is
 loaded, and the linked-in one comes back when the library goes.
 
+## The builds
+
+Abner compiles on its own and finds plugin libraries at runtime, so plugins
+and Abner are built separately. Cargo builds all of it (aliases in
+`.cargo/config.toml`):
+
+| Command | Result |
+| --- | --- |
+| `cargo build --release` | The plain binary, `target/release/abner`. Loads plugin libraries at launch. |
+| `cargo app [--install] [--open]` | `Abner.app`, through `packaging/build-app.sh` (any of its flags). |
+| `cargo app-with-plugins [--install]` | `Abner.app` with the plugin libraries it would load (`~/.config/abner/plugins`, or `ABNER_PLUGIN_PATH`) copied into `Contents/PlugIns`, so it runs on a machine without them. |
+| `cargo install-plugins` | Every `plugins/` entry built as a release library into `~/.config/abner/plugins`, replacing what was there (stale libraries are removed). |
+
+A plugin library must be rebuilt when Abner's processor API or the Rust
+toolchain changes: Abner refuses it at launch with the reason, and the
+processor is missing until `cargo install-plugins` runs again.
+
 ## Quick start
 
 ```sh
@@ -18,7 +35,23 @@ cargo build-with-plugins --dylib my-plugin --dylibs-only
 
 # Every plugin as a library, so the plain binary needs no composition:
 cargo build-with-plugins --dylib all
+
+# Install libraries for every Abner build and the installed app:
+cargo build-with-plugins --install --dylib my-plugin --release
+cargo install-plugins                      # all of plugins/, pruning the rest
 ```
+
+`--install` writes to `~/.config/abner/plugins` (or the first folder of
+`ABNER_PLUGIN_PATH`). With `--dylib all` it also removes the libraries there it
+no longer builds.
+
+On macOS a plugin whose `abner-bundle.sh` stages native libraries for the app
+(its `stage` phase, which copies into `Contents/Frameworks` and `Resources`)
+gets them in a `<library>.runtime` folder beside its library instead: the
+helper runs the hook against a scratch bundle, copies what it staged, and adds
+two rpaths to the library, `@loader_path/<library>.runtime` and that folder's
+absolute path (for the shadow copy a reloading Abner loads). Abner scans plugin
+folders flat, so those libraries are never loaded as plugins.
 
 `--dylib` takes a plugin's package name, its crate name or its entry's name in
 `plugins/`, and repeats. `ABNER_DYLIBS="a b"` names them the same way from the
@@ -104,12 +137,13 @@ plugins as libraries and bundles them, no other flag needed:
 ABNER_DYLIBS=skintone ./packaging/build-app.sh --with-plugins --install
 ```
 
-`packaging/build-app.sh --with-plugin-libraries` copies every `.dylib` from
-`ABNER_PLUGIN_PATH` (or `target/<profile>/plugins`) into `Contents/PlugIns` before
-signing, and signs each one with the app. Build the libraries with the same
-toolchain first. Each copy's install name is reset to `@rpath/<file>`. A
-library's own non-system dependencies are not rewritten; a
-plugin that needs one bundles it through its `abner-bundle.sh` hook.
+`packaging/build-app.sh --with-plugin-libraries` (`cargo app-with-plugins`)
+copies every `.dylib` from `ABNER_PLUGIN_PATH` (or `target/<profile>/plugins`,
+then `~/.config/abner/plugins`) into `Contents/PlugIns` before signing, with its
+`.runtime` folder, and signs each one with the app. The first folder wins on a
+file name, as at load time. Build the libraries with the same toolchain first.
+Each copy's install name is reset to `@rpath/<file>`, and the rpath to the
+source folder's runtime is removed, so the bundle stands alone.
 
 For distribution beyond your own machine, the usual macOS rules apply: sign each
 library with the app's Developer ID and hardened runtime, and note that library

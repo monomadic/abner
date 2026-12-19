@@ -1,0 +1,13 @@
+# The `cargo app` helper (see .cargo/config.toml [alias]): runs
+# packaging/build-app.sh, so the bundle is built from cargo like the binary.
+# Its own package, not a member of anything: it is run with --manifest-path.
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Build Abner.app through packaging/build-app.sh."
+
+[workspace]
+
+[dependencies]
