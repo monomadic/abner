@@ -406,6 +406,37 @@
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A stage that needs a mask starts from the source's `<name>.mask.png`
+    /// as soon as it is in the strip: ticked, no editor visit needed. Once
+    /// offered, a cleared mask stays clear.
+    #[test]
+    fn a_mask_sidecar_binds_when_the_stage_is_added() {
+        let clip = test_clip().expect("video test fixture");
+        let dir = std::env::temp_dir().join(format!("abner_sidecar_bind_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("clip.mp4");
+        std::fs::copy(&clip, &video).unwrap();
+        let mut app = mk_app(&video, 1);
+        let (w, h) = (app.videos[0].info.width, app.videos[0].info.height);
+        let mut pixels = vec![0u8; (w * h) as usize]; pixels[..64].fill(255);
+        mask::save(&mask::output_path(&video), w, h, &pixels).unwrap();
+        let mut registry = abner_processor_api::Registry::default();
+        registry.register(Box::new(TestProcessor)).unwrap();
+        app.set_processors(registry);
+        app.processors.start("test.processor", serde_json::json!({})).unwrap();
+        app.tick(0., (1280., 800.), 1.);
+        let b = app.processors.binding("test.processor", "input").expect("the sidecar is bound on load");
+        assert_eq!(*b.mask.unwrap(), pixels);
+        assert_eq!(b.dimensions, [w as usize, h as usize]);
+        assert!(crate::processor_gui::has_mask(&app.processors.binding("test.processor", "input").unwrap()));
+        let mut cleared = app.processors.binding("test.processor", "input").unwrap();
+        cleared.mask = None;
+        app.processors.set_binding("test.processor".into(), "input".into(), cleared);
+        app.tick(0., (1280., 800.), 1.);
+        assert!(app.processors.binding("test.processor", "input").unwrap().mask.is_none(), "offered once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     struct TestProcessor;
     impl abner_processor_api::Factory for TestProcessor {
         fn descriptor(&self) -> abner_processor_api::Descriptor {

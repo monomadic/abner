@@ -13,6 +13,9 @@ pub(super) struct MaskState {
     pub(super) coverage: (u64, u64, f32),
     /// The mask as the in-place editor opened it, to tell an edit from none.
     pub(super) editor_baseline: Option<std::sync::Arc<Vec<u8>>>,
+    /// Each source's `<name>.mask.png`, read once (by spatial id), which a
+    /// processor's mask input starts from.
+    pub(super) sidecars: std::collections::HashMap<usize, Option<std::sync::Arc<Vec<u8>>>>,
     /// Leaving the in-place editor with unapplied changes: the tool bar asks
     /// first, and this is where the user was going.
     pub(super) leave_prompt: Option<Leave>,
@@ -51,6 +54,7 @@ impl MaskState {
             stroke_before: None,
             save: None,
             loaded: std::collections::HashMap::new(),
+            sidecars: std::collections::HashMap::new(),
         }
     }
 }

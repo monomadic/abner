@@ -783,7 +783,7 @@ a step over the evidence already kept, `watermark::evidence::cutoff`) and edge o
 (Figma Abner v2 876:7536 / 876:7770), titled Edit Mask: an Automatic | Manual picker (`Action::MaskMode`,
 the joined `segmented` control; the tile and Autodetect open Automatic, Paint mask / M Manual)
 over the brush or the autodetect setup; a miss is `detect.miss`, a message that leaves the setup live;
-a `<name>.mask.png` sidecar is the starting mask (`sidecar_mask`), one layout (`manual_layout`, `auto_layout`) for
+a `<name>.mask.png` sidecar is the starting mask (`sidecar_mask`), bound to every mask input of a stage in the strip as soon as it is there, before any editor visit (`seed_sidecar_masks`, once per source, stage and input, so a cleared mask stays clear), one layout (`manual_layout`, `auto_layout`) for
 drawing and hits. Scrubbing in the editor seeks to KEYFRAMES unless the target is cached
 (one mask on every frame: the picture only needs to be near), and the clock adopts the
 keyframe so a Preview after Save renders what is shown. Later stages can edit source-based inputs, but

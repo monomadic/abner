@@ -1,5 +1,14 @@
 # abner — history
 
+## 2026-12-19 — Mask sidecar binds on load
+
+Rob: a stage that needs a mask should take the source's `<name>.mask.png` as soon as
+the file and the stage are loaded, not only when Edit Mask opens. `App::seed_sidecar_masks`
+(each tick, cheap once done) reads the sidecar once per source and binds it to every
+mask input of a stage in the strip that has none, so the stage is ticked and renders
+straight away. Each input is offered it once per source, so a mask the user clears
+stays cleared.
+
 ## 2026-12-19 — Plugins installed at runtime; cargo builds the app
 
 Rob: Abner should compile plain and find its plugins at runtime, with the plugin
