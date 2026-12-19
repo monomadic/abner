@@ -6,9 +6,10 @@
 //! exports [`abner_processor_api::export_plugin!`]'s entry points. The search
 //! path is `ABNER_PLUGIN_PATH` (separated like `PATH`); when that is unset it is
 //! the `plugins` folder beside the executable, where `cargo build-with-plugins
-//! --dylib` puts what it builds, then the user's `~/.config/abner/plugins`, where
-//! a plugin's own installer puts its library. An executable inside an app bundle
-//! also searches the bundle's `Contents/PlugIns`, after the rest.
+//! --dylib` puts what it builds, then the user's `~/.config/abner/plugins`
+//! (beside `abner.toml`). An executable inside an app bundle also searches the
+//! bundle's `Contents/PlugIns`, after the rest, so a user's copy of a bundled
+//! plugin wins.
 //!
 //! Libraries are never unloaded. A factory or session the host still holds keeps
 //! running the code it was made with, threads a plugin started keep their code,
@@ -36,25 +37,25 @@ pub fn generation() -> u64 {
 /// The folders searched for plugin libraries, in priority order.
 pub fn search_path() -> Vec<PathBuf> {
     let exe = std::env::current_exe().ok();
-    search_path_for(std::env::var_os(PATH_VAR), exe.as_deref(), user_dir().as_deref())
+    let user = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| user_dir(Path::new(&h)));
+    search_path_for(std::env::var_os(PATH_VAR), exe.as_deref(), user)
 }
 
-/// The per-user plugin folder, `~/.config/abner/plugins`, beside the config file
-/// and the recent list. Searched when `ABNER_PLUGIN_PATH` is unset.
-pub fn user_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-    Some(PathBuf::from(home).join(".config/abner/plugins"))
+/// The user's plugin folder under `home`: `~/.config/abner/plugins`, beside the
+/// config file.
+pub fn user_dir(home: &Path) -> PathBuf {
+    home.join(".config").join("abner").join("plugins")
 }
 
-fn search_path_for(var: Option<std::ffi::OsString>, exe: Option<&Path>, user: Option<&Path>) -> Vec<PathBuf> {
+fn search_path_for(var: Option<std::ffi::OsString>, exe: Option<&Path>, user: Option<PathBuf>) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = var
         .filter(|v| !v.is_empty())
         .map(|v| std::env::split_paths(&v).filter(|p| !p.as_os_str().is_empty()).collect())
         .unwrap_or_default();
     let exe_dir = exe.and_then(Path::parent);
     if dirs.is_empty() {
-        dirs.extend(exe_dir.map(|d| d.join("plugins")));
-        dirs.extend(user.map(Path::to_path_buf));
+        dirs.extend(exe_dir.map(|dir| dir.join("plugins")));
+        dirs.extend(user);
     }
     if let Some(dir) = exe_dir
         && dir.ends_with("Contents/MacOS")
@@ -357,25 +358,25 @@ mod tests {
     #[test]
     fn search_path_prefers_the_variable_and_adds_the_bundle() {
         let exe = Path::new("/x/target/debug/abner");
-        let user = Path::new("/h/.config/abner/plugins");
-        assert_eq!(search_path_for(None, Some(exe), None), [PathBuf::from("/x/target/debug/plugins")]);
+        let user = || Some(user_dir(Path::new("/home/u")));
         assert_eq!(
-            search_path_for(None, Some(exe), Some(user)),
-            [PathBuf::from("/x/target/debug/plugins"), user.to_path_buf()]
+            search_path_for(None, Some(exe), user()),
+            [PathBuf::from("/x/target/debug/plugins"), PathBuf::from("/home/u/.config/abner/plugins")]
         );
+        assert_eq!(search_path_for(None, Some(exe), None), [PathBuf::from("/x/target/debug/plugins")]);
         let var = std::env::join_paths(["/a", "/b"]).unwrap();
-        assert_eq!(search_path_for(Some(var), Some(exe), Some(user)), [PathBuf::from("/a"), PathBuf::from("/b")]);
+        assert_eq!(search_path_for(Some(var), Some(exe), user()), [PathBuf::from("/a"), PathBuf::from("/b")]);
         let app = Path::new("/Applications/Abner.app/Contents/MacOS/abner-bin");
         assert_eq!(
-            search_path_for(Some("/a".into()), Some(app), Some(user)),
+            search_path_for(Some("/a".into()), Some(app), user()),
             [PathBuf::from("/a"), PathBuf::from("/Applications/Abner.app/Contents/PlugIns")]
         );
         assert_eq!(
-            search_path_for(None, Some(app), Some(user)),
+            search_path_for(None, Some(app), user()),
             [
                 PathBuf::from("/Applications/Abner.app/Contents/MacOS/plugins"),
-                user.to_path_buf(),
-                PathBuf::from("/Applications/Abner.app/Contents/PlugIns")
+                PathBuf::from("/home/u/.config/abner/plugins"),
+                PathBuf::from("/Applications/Abner.app/Contents/PlugIns"),
             ]
         );
     }
