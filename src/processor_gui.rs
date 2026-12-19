@@ -1424,6 +1424,9 @@ pub struct Panel {
     inputs: crate::spatial::JobInputs,
     input_owner:usize,
     source_bindings: BTreeMap<usize,abner_processor_api::ChainBindings>,
+    /// Mask inputs already offered the source's `<name>.mask.png` sidecar
+    /// (owner, stage, key): once each, so clearing the mask keeps it clear.
+    sidecar_seeded: std::collections::HashSet<(usize,String,String)>,
     pub editor_request: Option<(String,String,bool)>,
     /// The pending `editor_request` wants the mask editor's Autodetect panel up.
     pub editor_autodetect: bool,
@@ -1584,7 +1587,7 @@ pub struct Panel {
 impl Default for Panel {
     fn default() -> Self {
         Self {
-            input_owner:usize::MAX, declarations: BTreeMap::new(), inputs: Default::default(), source_bindings: BTreeMap::new(), editor_request: None, editor_autodetect:false, editor_paint:false, active_editor:None, editor_bar:false,
+            input_owner:usize::MAX, declarations: BTreeMap::new(), inputs: Default::default(), source_bindings: BTreeMap::new(), sidecar_seeded: Default::default(), editor_request: None, editor_autodetect:false, editor_paint:false, active_editor:None, editor_bar:false,
             preset_dir: None,
             user_presets: BTreeMap::new(),
             preset_name: None,
@@ -2221,6 +2224,32 @@ impl Panel {
         self.declarations.get(id)?.iter()
             .filter(|d| d.kind == abner_processor_api::SpatialInputKind::Region)
             .find_map(|d| self.binding(id, &d.key)?.crop)
+    }
+    /// Mask inputs of the stages in the strip that have no mask yet and were
+    /// never offered the sidecar for the current owner: `(stage, key)`.
+    pub(crate) fn unseeded_masks(&self) -> Vec<(String, String)> {
+        use abner_processor_api::SpatialInputKind as K;
+        self.descriptors.iter().enumerate().filter(|(i, _)| self.added.get(*i).copied().unwrap_or(false))
+            .flat_map(|(_, d)| self.declarations.get(&d.id).into_iter().flatten()
+                .filter(|s| matches!(s.kind, K::Mask | K::MaskedImage))
+                .map(move |s| (d.id.clone(), s.key.clone())))
+            .filter(|(id, key)| !self.sidecar_seeded.contains(&(self.input_owner, id.clone(), key.clone())))
+            .collect()
+    }
+    /// Give each of `unseeded_masks` the source's sidecar mask (`None`: there
+    /// is none, so they keep whatever they have), and mark them offered.
+    pub(crate) fn seed_masks(&mut self, inputs: Vec<(String, String)>,
+        sidecar: Option<(Arc<Vec<u8>>, [usize; 2])>) {
+        for (id, key) in inputs {
+            self.sidecar_seeded.insert((self.input_owner, id.clone(), key.clone()));
+            let Some((mask, dimensions)) = sidecar.clone() else { continue };
+            let mut b = self.binding(&id, &key).unwrap_or_default();
+            if b.mask.is_some() { continue }
+            b.mask = Some(mask);
+            b.dimensions = dimensions;
+            b.revision += 1;
+            self.set_binding(id, key, b);
+        }
     }
     pub(crate) fn binding(&self,id:&str,key:&str)->Option<abner_processor_api::SpatialBinding> {self.inputs.bindings.get(id)?.get(key).cloned()}
     pub(crate) fn set_binding(&mut self,id:String,key:String,b:abner_processor_api::SpatialBinding) {

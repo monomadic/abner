@@ -743,6 +743,18 @@ impl App {
         else {self.videos[self.active].input_crop.map(|crop|crate::spatial::ClipCrop{start:0.,end:self.videos[self.active].info.duration,crop}).into_iter().collect()}
     }
 
+    /// A processor's mask input starts from the source's `<name>.mask.png`,
+    /// as soon as the stage is in the strip, not only once the editor opens.
+    fn seed_sidecar_masks(&mut self) {
+        let inputs = self.processors.unseeded_masks();
+        if inputs.is_empty() { return }
+        let v = &self.videos[self.active];
+        let (path, w, h) = (v.info.path.clone(), v.info.width, v.info.height);
+        let pixels = self.mask_page.sidecars.entry(v.spatial_id)
+            .or_insert_with(|| sidecar_mask(&path, w, h).map(std::sync::Arc::new)).clone();
+        self.processors.seed_masks(inputs, pixels.map(|p| (p, [w as usize, h as usize])));
+    }
+
     fn ensure_mask(&mut self) {
         if self.masks[self.active].is_none() {
             let player = &self.videos[self.active].player;
@@ -3418,6 +3430,7 @@ impl App {
         if self.export_page.keeps != keeps { self.export_page.keeps = keeps.clone(); }
         if self.processors.keeps != keeps { self.processors.keeps = keeps; }
         self.processors.input_owner(self.videos[self.active].spatial_id);
+        self.seed_sidecar_masks();
         self.processors.set_crops(self.crop_schedule());
         if self.pending.processor_mask && self.editor.is_none() && self.processors.request_mask(false) {
             self.pending.processor_mask = false;
