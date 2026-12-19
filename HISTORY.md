@@ -1,5 +1,18 @@
 # abner — history
 
+## 2026-12-19 — Plugins installed at runtime; cargo builds the app
+
+Rob: Abner should compile plain and find its plugins at runtime, with the plugin
+build separate. `cargo build-with-plugins --install` copies plugin libraries to
+`~/.config/abner/plugins`; `cargo install-plugins` builds every `plugins/` entry
+there as a release library and removes the stale ones. A plugin whose
+`abner-bundle.sh` stages native libraries for the app (Frameworks/Resources) gets
+them in `<library>.runtime` beside the library, reached by rpath, since a library
+outside a bundle has no Frameworks. Cargo now builds every variant: `cargo build`,
+`cargo app` (build-app.sh, through the new `tools/app`) and `cargo app-with-plugins`,
+which copies the libraries from the user folder (with their runtime folders) into
+`Contents/PlugIns`.
+
 ## 2026-12-19 — Per-user plugin folder
 
 With `ABNER_PLUGIN_PATH` unset, plugin libraries are now also loaded from
