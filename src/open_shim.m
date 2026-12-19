@@ -427,15 +427,111 @@ void ab_show_warnings(const char *title, const char *detail) {
     [alert runModal];
 }
 
-int ab_recover_encode(const char *detail, bool resume) {
-    NSAlert *alert = [[NSAlert alloc] init];
-    alert.messageText = resume ? @"Resume interrupted encode?" : @"Restart interrupted encode?";
-    alert.informativeText = [NSString stringWithUTF8String:detail];
-    [alert addButtonWithTitle:resume ? @"Resume" : @"Restart"];
-    [alert addButtonWithTitle:@"Choose output…"];
-    [alert addButtonWithTitle:@"Later"];
-    [alert addButtonWithTitle:@"Discard job"];
-    return (int)([alert runModal] - NSAlertFirstButtonReturn);
+// Startup recovery runs before winit's first redraw. Keep the synchronous
+// job loop, but draw Abner's recovery panel instead of an NSAlert.
+@interface ABRecoveryPanel : NSPanel
+@end
+@implementation ABRecoveryPanel
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (void)cancelOperation:(id)sender { [NSApp stopModalWithCode:2]; }
+- (void)choose:(NSButton *)sender { [NSApp stopModalWithCode:sender.tag]; }
+@end
+
+static NSColor *recoveryColor(unsigned rgb) {
+    return [NSColor colorWithSRGBRed:(rgb >> 16)/255. green:((rgb >> 8)&255)/255.
+                                blue:(rgb&255)/255. alpha:1];
+}
+
+static void recoveryLabel(NSView *root, NSString *value, NSRect frame, NSFont *font, unsigned color) {
+    NSTextField *field = [NSTextField labelWithString:value];
+    field.frame = frame;
+    field.font = font;
+    field.textColor = recoveryColor(color);
+    field.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    field.maximumNumberOfLines = 1;
+    field.toolTip = value;
+    [root addSubview:field];
+}
+
+typedef bool (*ABThumbnail)(const char *, unsigned char *, size_t);
+
+int ab_recover_encode(const char *src, const char *dst, bool resume, ABThumbnail thumbnail) {
+    NSString *source = @(src), *output = @(dst);
+    NSString *action = resume ? @"Resume" : @"Restart";
+    ABRecoveryPanel *panel = [[ABRecoveryPanel alloc] initWithContentRect:NSMakeRect(0,0,600,398)
+        styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    panel.opaque = NO;
+    panel.backgroundColor = NSColor.clearColor;
+    panel.releasedWhenClosed = NO;
+    panel.title = [action stringByAppendingString:@" interrupted encode?"];
+    NSView *root = panel.contentView;
+    root.wantsLayer = YES;
+    root.layer.backgroundColor = NSColor.blackColor.CGColor;
+    root.layer.cornerRadius = 10;
+    root.layer.masksToBounds = YES;
+    root.layer.borderWidth = 1;
+    root.layer.borderColor = recoveryColor(0x393939).CGColor;
+    NSView *body = [[NSView alloc] initWithFrame:NSMakeRect(1,61,598,215)];
+    body.wantsLayer = YES;
+    body.layer.backgroundColor = recoveryColor(0x171616).CGColor;
+    [root addSubview:body];
+
+    NSImageView *preview = [[NSImageView alloc] initWithFrame:NSMakeRect(25,292,172,85)];
+    preview.imageScaling = NSImageScaleProportionallyUpOrDown;
+    preview.image = NSApp.applicationIconImage;
+    [root addSubview:preview];
+    // A missing or slow source must never hold up Defer or Cancel.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+            pixelsWide:320 pixelsHigh:180 bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES
+            isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:1280 bitsPerPixel:32];
+        if (rep && thumbnail(source.UTF8String, rep.bitmapData, rep.bytesPerPlane)) {
+            NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(320,180)];
+            [image addRepresentation:rep];
+            [preview performSelectorOnMainThread:@selector(setImage:) withObject:image
+                waitUntilDone:NO modes:@[NSModalPanelRunLoopMode, NSDefaultRunLoopMode]];
+        }
+    });
+    NSFont *mono = [NSFont fontWithName:@"JetBrainsMono-Regular" size:11]
+        ?: [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
+    recoveryLabel(root,panel.title,NSMakeRect(205,349,335,26),
+        [NSFont systemFontOfSize:20 weight:NSFontWeightSemibold],0xf4f3ed);
+    recoveryLabel(root,@"esc",NSMakeRect(551,353,27,18),mono,0xa79f9f);
+    recoveryLabel(root,resume ? @"Finish the container using the completed movie."
+                              : @"Restart from the beginning with saved settings.",
+                  NSMakeRect(205,323,370,18),mono,0xc6c8c0);
+    recoveryLabel(root,@"Defer keeps the job for next launch. Cancel removes it.",
+                  NSMakeRect(205,294,370,18),[NSFont systemFontOfSize:11],0xc6c8c0);
+    for (int i=0; i<2; i++) {
+        NSString *path = i ? output : source;
+        CGFloat y = 228 - 92*i;
+        recoveryLabel(root,i ? @"OUTPUT" : @"SOURCE",NSMakeRect(25,y,550,16),
+            [NSFont monospacedSystemFontOfSize:10 weight:NSFontWeightMedium],0xffa100);
+        recoveryLabel(root,path.lastPathComponent,NSMakeRect(25,y-23,550,20),
+            [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold],0xf4f3ed);
+        recoveryLabel(root,path.stringByDeletingLastPathComponent,NSMakeRect(25,y-48,550,18),mono,0xc6c8c0);
+    }
+    NSArray *titles = @[action, @"Save As..", @"Defer", @"Cancel"];
+    for (int i=0; i<4; i++) {
+        NSButton *button = [NSButton buttonWithTitle:titles[i] target:panel action:@selector(choose:)];
+        button.tag = i;
+        button.frame = NSMakeRect(i ? 25+(3-i)*143.67 : 456,15,i ? 135.67 : 119,32);
+        button.bordered = NO;
+        button.wantsLayer = YES;
+        button.layer.cornerRadius = 7;
+        button.layer.borderWidth = i ? 1 : 0;
+        button.layer.borderColor = recoveryColor(0x656565).CGColor;
+        button.layer.backgroundColor = recoveryColor(i ? 0 : 0x0059ff).CGColor;
+        button.font = i ? mono : [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+        button.contentTintColor = recoveryColor(i ? 0xaaaaaa : 0xf4f3ed);
+        if (!i) button.keyEquivalent = @"\r";
+        if (i == 2) button.keyEquivalent = @"\033";
+        [root addSubview:button];
+    }
+    [panel center];
+    int choice = (int)[NSApp runModalForWindow:panel];
+    [panel orderOut:nil];
+    return choice;
 }
 
 char *ab_locate_encode_source(const char *missing) {

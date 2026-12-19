@@ -321,11 +321,22 @@ pub(crate) fn confirm_save_in_place(path: &std::path::Path, remove: bool) -> boo
 pub(crate) fn recover_encode(source: &std::path::Path, dest: &std::path::Path, resume: bool) -> RecoveryChoice {
     #[cfg(target_os = "macos")]
     unsafe {
-        unsafe extern "C" { fn ab_recover_encode(detail: *const std::ffi::c_char, resume: bool) -> i32; }
-        let action = if resume { "Finish writing the container using the completed intermediate movie." } else { "Restart from the beginning with the saved settings." };
-        let detail = format!("Source: {}\nOutput: {}\n\n{action} Choose Later to keep this job for another launch.", source.display(), dest.display());
-        if let Ok(detail) = std::ffi::CString::new(detail) {
-            return match ab_recover_encode(detail.as_ptr(), resume) {
+        use std::ffi::{CStr, CString, c_char};
+        type Thumbnail = unsafe extern "C" fn(*const c_char, *mut u8, usize) -> bool;
+        unsafe extern "C" {
+            fn ab_recover_encode(src: *const c_char, dst: *const c_char, resume: bool, thumb: Thumbnail) -> i32;
+        }
+        // Called on a utility queue with a live UTF-8 path and writable RGBA bitmap.
+        unsafe extern "C" fn thumbnail(src: *const c_char, pixels: *mut u8, len: usize) -> bool {
+            let Ok(path) = unsafe { CStr::from_ptr(src) }.to_str() else { return false };
+            let Ok(frame) = crate::recent::frame(path.as_ref(), 0.1) else { return false };
+            if frame.len() != len { return false; }
+            unsafe { std::ptr::copy_nonoverlapping(frame.as_ptr(), pixels, len) };
+            true
+        }
+        if let (Ok(src), Ok(dst)) = (CString::new(source.to_string_lossy().as_bytes()),
+                                     CString::new(dest.to_string_lossy().as_bytes())) {
+            return match ab_recover_encode(src.as_ptr(), dst.as_ptr(), resume, thumbnail) {
                 0 => RecoveryChoice::Restart, 1 => RecoveryChoice::ChooseOutput,
                 3 => RecoveryChoice::Discard, _ => RecoveryChoice::Later,
             };
