@@ -764,13 +764,17 @@ works in place (`App::inplace_mask`: tools on the bar under the picture, the set
 column as the mask panel, the view kept; HISTORY 2026-11-22), and Save clears both
 warnings and renders the frame. Its bar is the same in Manual and Automatic: Undo, Redo
 and Reset lead (Reset = the mask this input first opened with since the clip loaded, its
-binding else the sidecar: `MaskState::loaded`, one undo step), Discard and Save close it;
-Paint | Erase is the Manual column's picker. Leaving it with strokes pending (Esc, M, a tab, another
+binding else the sidecar: `MaskState::loaded`, one undo step), Cancel and Save close it
+(Save dead while nothing is painted: an empty mask is no mask, so it is never stored and
+`processor_gui::has_mask` gives no tick for one); a detection under review swaps that pair
+for Discard | Apply (Apply adds it), and the canvas label reads AUTOMATIC MASK RESULT. One
+2px `ACCENT` ring goes round the picture and its bar together. Paint | Erase is the Manual
+column's picker. Leaving it with strokes pending (Esc, M, a tab, another
 card) asks on the same bar first (`guard_leave`). `--processor-mask` opens it for
 captures, `--processor-mask-ask` with that question up. Autodetect there is a sub-mode
 (`autodetect_setup`): the setup in the column, the range on the Process transport, the
 run is the column's Detect (on the bar only while the column is slid away), and the result is held
-as an orange proposal under the column's Discard | Add to mask, with no second run (the same settings
+as an orange proposal decided on the bar's Discard | Apply, with no second run (the same settings
 find the same pixels); the bar carries its sensitivity (0–200%: past 100% the cutoff falls by a fifth
 a step over the evidence already kept, `watermark::evidence::cutoff`) and edge offset
 (`Detection`); `--processor-autodetect[-run]` reach it. The panel is `app/mask_panel.rs`

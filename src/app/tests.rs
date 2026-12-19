@@ -100,7 +100,7 @@
             && on_bar(|a| matches!(a, Action::ApplyEdit)));
         // Discard and Save close the bar; Paint | Erase are the column's.
         let label = |want: fn(&Action) -> bool| controls.iter().find(|c| want(&c.action)).unwrap().label.clone();
-        assert_eq!((label(|a| matches!(a, Action::CancelEdit)), label(|a| matches!(a, Action::ApplyEdit))), ("Discard".into(), "Save".into()));
+        assert_eq!((label(|a| matches!(a, Action::CancelEdit)), label(|a| matches!(a, Action::ApplyEdit))), ("Cancel".into(), "Save".into()));
         let side = app.processors.side_rect(app.vp);
         let erase = controls.iter().find(|c| matches!(c.action, Action::Erase(true))).unwrap();
         assert!(!contains(bar, erase.r.x, erase.r.y) && contains(side, erase.r.x, erase.r.y), "Erase is in the column");
@@ -190,6 +190,44 @@
         app.activate(Action::UndoMask);
         assert_ne!(*app.masks[0].as_ref().unwrap().pixels, sidecar, "Reset is one undo step");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mask_bar_saves_only_a_painted_mask_and_a_review_applies_on_the_bar() {
+        let clip = test_clip().expect("video test fixture");
+        let mut app = mk_app(&clip, 1);
+        app.activate(Action::Tool(WorkspacePage::Process));
+        app.tick(0., (1280., 800.), 1.);
+        app.begin_editor(false, Some(("test.processor".into(), "mask".into())));
+        app.tick(0., (1280., 800.), 1.);
+        let pair = |app: &App| {
+            let c = app.embedded_editor_controls();
+            let bar = app.processors.tool_bar(app.page_viewport()).r;
+            let mut on: Vec<_> = c.into_iter().filter(|c| contains(bar, c.r.x, c.r.y)).collect();
+            on.sort_by(|a, b| a.r.x.total_cmp(&b.r.x));
+            let n = on.len();
+            (on[n - 2].label.clone(), on[n - 1].label.clone(), on[n - 1].action)
+        };
+        assert_eq!(pair(&app).0, "Cancel");
+        assert!(app.control_dead(&Action::ApplyEdit), "nothing painted: Save is dead");
+        app.activate(Action::ApplyEdit);
+        assert!(app.editor.is_some(), "and does nothing");
+        // A review: Discard | Apply, and Apply adds it to the mask.
+        let len = app.masks[0].as_ref().unwrap().pixels.len();
+        let mut found = vec![0; len]; found[..500].fill(255);
+        app.apply_watermark(crate::watermark::Proposal { pixels: found, samples: 64, evidence: None, barely_changes: false }, None);
+        let (discard, apply, action) = pair(&app);
+        assert_eq!((discard.as_str(), apply.as_str()), ("Discard", "Apply"));
+        assert!(matches!(action, Action::DetectAccept));
+        let label = app.tick(0., (1280., 800.), 1.).items.into_iter().any(|i| matches!(i, Item::Text(t) if t.text.starts_with("AUTOMATIC MASK RESULT")));
+        assert!(label, "the canvas names a result under review");
+        app.activate(action);
+        assert!(app.detect.result.is_none() && app.mask_painted());
+        assert_eq!(pair(&app).1, "Save");
+        assert!(!app.control_dead(&Action::ApplyEdit));
+        app.activate(Action::ApplyEdit);
+        assert!(app.editor.is_none());
+        assert!(app.processors.binding("test.processor", "mask").unwrap().mask.is_some());
     }
 
     #[test]
@@ -623,8 +661,8 @@
         let click = |app: &mut App, predicate: fn(Action) -> bool| {
             let c = app.embedded_editor_controls().into_iter().find(|c| predicate(c.action)).unwrap();
             let r = c.r;
-            // The edge offset is the bar's; Add to mask is the column's.
-            let within = if matches!(c.action, Action::DetectAccept) { app.processors.side_rect(app.vp) } else { app.processors.tool_bar(app.page_viewport()).content() };
+            // The edge offset and Apply are the bar's.
+            let within = app.processors.tool_bar(app.page_viewport()).content();
             assert!(r.x >= within.x && r.x + r.w <= within.x + within.w, "{} is placed", c.label);
             app.mouse_down(r.x + r.w / 2., r.y + r.h / 2.);
             app.mouse_up();
@@ -639,7 +677,7 @@
         // At the narrowest window the review's bar still overlaps nothing.
         let bar = app.processors.tool_bar(app.page_viewport()).content();
         let on_bar: Vec<_> = app.embedded_editor_controls().into_iter().filter(|c| contains(bar, c.r.x, c.r.y)).collect();
-        assert!(on_bar.iter().any(|c| matches!(c.action, Action::UndoMask)) && on_bar.iter().any(|c| matches!(c.action, Action::ApplyEdit)));
+        assert!(on_bar.iter().any(|c| matches!(c.action, Action::UndoMask)) && on_bar.iter().any(|c| matches!(c.action, Action::DetectAccept)));
         for (i, a) in on_bar.iter().enumerate() {
             assert!(a.r.x + a.r.w <= bar.x + bar.w + 0.5, "{} fits", a.label);
             for b in &on_bar[i + 1..] {
@@ -709,6 +747,11 @@
         app.mouse_down(warnings[0].0,warnings[0].1);
         assert!(app.mask_mode,"clicking the chain warning opens its editor");
         app.activate(Action::MaskMode(false));
+        // An empty mask is no mask: Enter (Save) does nothing until something is painted.
+        app.key(Key::Enter);
+        assert!(app.mask_mode, "nothing painted, nothing saved");
+        let canvas = app.canvas();
+        app.mouse_down(canvas.x + canvas.w / 2., canvas.y + canvas.h / 2.); app.mouse_up();
         app.key(Key::Enter);
         let frame = app.tick(0., (1280.,800.), 1.);
         assert!(!frame.items.iter().any(|item|matches!(item,Item::FrameIcon{index:14,..})),"applying a mask clears both warnings");

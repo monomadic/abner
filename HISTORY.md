@@ -1,5 +1,15 @@
 # abner — history
 
+## 2026-12-19 — Mask editor: Cancel / Save, Apply on a result
+
+Rob, after trying 2026-12-18's bar. The closing pair is Cancel / Save; Save is dead while
+nothing is painted, an empty mask is never stored as a binding, and a stored empty mask no
+longer earns the processor's tick (`has_mask`). With a detection under review the pair is
+Discard / Apply on the bar, and Apply adds the result to the mask: before, Save there left
+the editor with the result unmerged, so the processor got no mask. The canvas label reads
+AUTOMATIC MASK RESULT while one is up, and the editing ring (now 2px, outside the edge)
+goes round the picture and its bar as one surface.
+
 ## 2026-12-18 — Mask editor: one bar, sensitivity past 100%
 
 Rob's pass over the Process page's mask editor. The bar is the same in both modes:
