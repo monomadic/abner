@@ -13,6 +13,16 @@ outside a bundle has no Frameworks. Cargo now builds every variant: `cargo build
 which copies the libraries from the user folder (with their runtime folders) into
 `Contents/PlugIns`.
 
+## 2026-12-19 — Mask editor polish: no render on Save, canvas view selector
+
+Rob's third pass. Save on a mask only stores it (it used to start a frame render). The
+editing ring moved inside the picture-and-bar edge, where the page frame no longer clips
+it. Manual's Overlay · Mask · Hidden left the column for the canvas view selector, the
+same joined control as Single · Wipe · … (`Canvas::selector_buttons`), because it changes
+the viewport. Autodetect's range band and frame ticks moved above the Process seek track,
+off the timecode. The Process bar's Loop On Previews switch moved to the bar's left after
+the lengths, its label right beside the switch.
+
 ## 2026-12-19 — Per-user plugin folder
 
 With `ABNER_PLUGIN_PATH` unset, plugin libraries are now also loaded from

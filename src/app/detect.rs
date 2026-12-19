@@ -391,15 +391,16 @@ impl App {
 
     pub(super) fn draw_detection_transport(&self, items: &mut Vec<Item>) {
         // The range lives on the real transport: a band, the frames that will
-        // be read as ticks, and a handle at each end.
+        // be read as ticks, and a handle at each end. Band and ticks sit ABOVE
+        // the seek track, clear of the timecode under it.
         if let Some(range) = self.detect.range {
             let v = &self.videos[self.active].info;
             let track = self.detection_track();
             let at = |t: f64| track.x + track.w * (t / v.duration.max(0.001)) as f32;
-            items.push(Item::Rect(RectItem { radius: 1.5, ..RectItem::new(RectPx { x: at(range.start), y: track.y + 7., w: (at(range.end) - at(range.start)).max(1.), h: 3. }, hex_color(0x68421e)) }));
+            items.push(Item::Rect(RectItem { radius: 1.5, ..RectItem::new(RectPx { x: at(range.start), y: track.y - 5., w: (at(range.end) - at(range.start)).max(1.), h: 2. }, hex_color(0x68421e)) }));
             if let Ok(samples) = range.samples_count(v.duration, v.fps, Some(self.detection_sample_count().unwrap_or(128).min(128))) {
                 for t in samples.iter().step_by(samples.len().div_ceil(128).max(1)) {
-                    items.push(Item::Rect(RectItem::new(RectPx { x: at(*t) - 0.5, y: track.y + 11., w: 1., h: 4. }, DETECT_ORANGE)));
+                    items.push(Item::Rect(RectItem::new(RectPx { x: at(*t) - 0.5, y: track.y - 9., w: 1., h: 4. }, DETECT_ORANGE)));
                 }
             }
             for t in [range.start, range.end] {

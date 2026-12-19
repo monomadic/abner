@@ -3162,12 +3162,14 @@ impl Panel {
         let width = c.w.min(96.);
         RectPx { x: c.x + c.w - width, y: bar.r.y + bar.r.h - 35., w: width, h: 30. }
     }
+    /// The loop switch and its label, on the bar's left after the lengths
+    /// (Rob, 2026-12-19): switch first, the label right beside it.
     fn loop_button(&self, viewport: PageViewport) -> RectPx {
-        let bar = self.tool_bar(viewport);
-        let c = bar.content();
+        let last = self.length_button(viewport, LENGTHS.len() - 1);
         let end = self.preview_button(viewport).x - ButtonBar::GROUP_GAP;
-        let width = (end - c.x).clamp(0., 154.);
-        RectPx { x: end - width, y: bar.r.y + bar.r.h - 32., w: width, h: 24. }
+        // No room on a narrow bar: an empty rect, neither drawn nor hit.
+        let x = (last.x + last.w + ButtonBar::GROUP_GAP + 4.).min(end);
+        RectPx { x, y: last.y + last.h / 2. - 12., w: (end - x).clamp(0., 150.), h: 24. }
     }
     fn length_button(&self, viewport: PageViewport, i: usize) -> RectPx {
         let bar = self.tool_bar(viewport);
@@ -4733,10 +4735,12 @@ impl Panel {
             }).collect();
             crate::canvas::segmented(items, &lengths, true);
             let toggle = self.loop_button(viewport);
-            let switch = RectPx { x: toggle.x + toggle.w - 38., y: toggle.y + 4., w: 32., h: 16. };
-            ui_label(items, toggle.x, toggle.y + 12., 12., hex_color(0xf4f3ed),
-                "Loop On Previews", Align::Left, switch.x - toggle.x - 4.);
+            if toggle.w >= 32. {
+            let switch = RectPx { x: toggle.x, y: toggle.y + 4., w: 32., h: 16. };
+            ui_label(items, switch.x + switch.w + 8., toggle.y + 12., 12., hex_color(0xf4f3ed),
+                "Loop On Previews", Align::Left, (toggle.w - switch.w - 8.).max(0.));
             draw_rail_switch(items, switch, if self.loop_preview { 1. } else { 0. });
+            }
             let preview = self.preview_button(viewport);
             // While a render runs the button is its Cancel: a plain grey
             // button, so it never reads as another blue Preview.
@@ -7791,7 +7795,8 @@ mod tests {
             assert!(looped.x + looped.w <= preview.x, "the loop switch sits left of Preview");
             for i in 0..LENGTHS.len() {
                 let r = p.length_button(viewport, i);
-                let same_row = r.y < looped.y + looped.h && looped.y < r.y + r.h;
+                // A bar too narrow for the switch drops it (an empty rect).
+                let same_row = looped.w > 0. && r.y < looped.y + looped.h && looped.y < r.y + r.h;
                 assert!(!same_row || r.x + r.w <= looped.x, "lengths and loop never overlap at {vp:?}");
             }
             assert!(p.click(preview.x + preview.w / 2., preview.y + preview.h / 2., viewport));

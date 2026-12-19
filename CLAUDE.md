@@ -762,14 +762,16 @@ Add Processor omits spatial controls until the processor is added. Missing requi
 masks show 􀇾 on the processor row and mask tile; either opens the mask editor, which
 works in place (`App::inplace_mask`: tools on the bar under the picture, the settings
 column as the mask panel, the view kept; HISTORY 2026-11-22), and Save clears both
-warnings and renders the frame. Its bar is the same in Manual and Automatic: Undo, Redo
+warnings (it only stores the mask: rendering is Preview's, Rob 2026-12-19). Its bar is the same in Manual and Automatic: Undo, Redo
 and Reset lead (Reset = the mask this input first opened with since the clip loaded, its
 binding else the sidecar: `MaskState::loaded`, one undo step), Cancel and Save close it
 (Save dead while nothing is painted: an empty mask is no mask, so it is never stored and
 `processor_gui::has_mask` gives no tick for one); a detection under review swaps that pair
 for Discard | Apply (Apply adds it), and the canvas label reads AUTOMATIC MASK RESULT. One
-2px `ACCENT` ring goes round the picture and its bar together. Paint | Erase is the Manual
-column's picker. Leaving it with strokes pending (Esc, M, a tab, another
+2px `ACCENT` ring goes round the picture and its bar together, inside their edge (the page frame
+clips outside it). Paint | Erase is the Manual column's picker; Manual's Overlay · Mask · Hidden is
+the canvas's view selector (`Canvas::selector_buttons`, `mask_view_buttons`), since it changes the
+viewport. Autodetect's band and frame ticks sit above the seek track, clear of the timecode. Leaving it with strokes pending (Esc, M, a tab, another
 card) asks on the same bar first (`guard_leave`). `--processor-mask` opens it for
 captures, `--processor-mask-ask` with that question up. Autodetect there is a sub-mode
 (`autodetect_setup`): the setup in the column, the range on the Process transport, the
@@ -784,7 +786,7 @@ over the brush or the autodetect setup; a miss is `detect.miss`, a message that 
 a `<name>.mask.png` sidecar is the starting mask (`sidecar_mask`), one layout (`manual_layout`, `auto_layout`) for
 drawing and hits. Scrubbing in the editor seeks to KEYFRAMES unless the target is cached
 (one mask on every frame: the picture only needs to be near), and the clock adopts the
-keyframe so Done renders what is shown. Later stages can edit source-based inputs, but
+keyframe so a Preview after Save renders what is shown. Later stages can edit source-based inputs, but
 rendering spatial bindings still requires the first enabled stage.
 The generic API lives in `crates/processor-api`; processor implementations are
 maintained independently. **`cargo build-with-plugins`** (alias → the committed,

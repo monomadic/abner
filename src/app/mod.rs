@@ -3542,12 +3542,13 @@ impl App {
             }
             items.push(Item::Clip(None));
             if inplace {
-                // One 2px ring around the picture AND its bar, just outside
-                // both, so it reads as one editing surface.
+                // One 2px ring around the picture AND its bar, so it reads as
+                // one editing surface. Inside their edge: the page's frame
+                // clips anything outside it.
                 let (x0, y0) = (canvas.x.min(bar.r.x), canvas.y.min(bar.r.y));
                 let (x1, y1) = ((canvas.x + canvas.w).max(bar.r.x + bar.r.w), (canvas.y + canvas.h).max(bar.r.y + bar.r.h));
-                let ring = RectPx { x: x0 - 2., y: y0 - 2., w: x1 - x0 + 4., h: y1 - y0 + 4. };
-                items.push(Item::Rect(RectItem { radius: Canvas::RADIUS + 2., border_w: 2., border_color: ACCENT, ..RectItem::new(ring, [0.; 4]) }));
+                let ring = RectPx { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+                items.push(Item::Rect(RectItem { radius: Canvas::RADIUS, border_w: 2., border_color: ACCENT, ..RectItem::new(ring, [0.; 4]) }));
                 self.draw_mask_panel(&mut items);
             }
         }
@@ -3846,6 +3847,7 @@ impl App {
                 out.push(Control::new(save, "Save", false, Action::ApplyEdit));
             }
             out.extend(self.mask_panel_controls());
+            out.extend(self.mask_view_buttons());
             return out;
         }
         let v = self.canvas();
@@ -3896,12 +3898,8 @@ impl App {
             Action::ResetEdit=>{self.detect.watermark_task=None;self.clear_mask_history();if self.crop.is_some(){self.crop=Some(self.full_crop())}else{let v=&self.videos[self.active];self.masks[self.active]=Some(Mask::new(v.info.width,v.info.height));}return}
             Action::ApplyEdit if self.inplace_mask() && !self.mask_painted() => {
                 self.mask_page.status = "Paint or detect a mask before saving".into(); return}
-            Action::ApplyEdit=>{
-                // Done on a processor's mask shows what the mask does.
-                let render=self.inplace_mask()&&self.editor.as_ref().is_some_and(|e|matches!(e.owner,crate::spatial::Owner::Plugin{..}));
-                self.finish_editor(true);
-                if render {self.processors.render_frame();}
-                return}
+            // Saving a mask only stores it: rendering is the Preview button's.
+            Action::ApplyEdit=>{self.finish_editor(true);return}
             Action::DetectRun=>{self.detect_watermark();return}
             Action::DetectDiscard=>{self.detect.result=None;self.mask_page.status.clear();return}
             Action::DetectOffset(delta) => {
@@ -4143,9 +4141,13 @@ impl App {
             // A ring and a line name what is being edited, where the
             // picture is: nothing else about the page has changed.
             items.push(Item::Rect(RectItem { radius: 3., ..RectItem::new(RectPx { x: canvas.x + 14., y: canvas.y + 15., w: 6., h: 6. }, ACCENT) }));
+            self.draw_mask_view_buttons(items);
+            // The label stops short of the view selector when they share a row.
+            let room = self.mask_view_buttons().iter().filter(|b| b.r.y < canvas.y + 30.)
+                .map(|b| b.r.x - canvas.x - 36.).fold(canvas.w - 40., f32::min);
             ui_label(items, canvas.x + 28., canvas.y + 18., 10., hex_color(0x9fd0ff),
                 format!("{} · {}", if self.detect.result.is_some() { "AUTOMATIC MASK RESULT" } else { "EDITING MASK" },
-                    self.mask_owner_name().to_uppercase()), Align::Left, canvas.w - 40.);
+                    self.mask_owner_name().to_uppercase()), Align::Left, room.max(0.));
         } else {
             let mode_label = if self.crop.is_some() { "Processing region mode" } else { "Mask mode" };
             let label_y = (picture.y - 18.).max(canvas.y + 18.).min(canvas.y + canvas.h - 18.);
