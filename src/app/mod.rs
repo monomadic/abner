@@ -689,6 +689,9 @@ impl App {
         // The Process page's mask editor opens on Automatic.
         self.detect.panel=self.inplace_mask();self.detect.miss=None;
         self.mask_page.editor_baseline=if crop {None} else {self.masks[self.active].as_ref().map(|m|m.pixels.clone())};
+        // What Reset goes back to: the mask this input first opened with
+        // since the clip was loaded (its binding, else the sidecar).
+        if let (Some(key),Some(pixels))=(self.loaded_key(),self.mask_page.editor_baseline.clone()) {self.mask_page.loaded.entry(key).or_insert(pixels);}
         // A mask painted on the Process page keeps the view it was opened from.
         if return_mode != WorkspacePage::Process || crop {self.zoom=1.;self.center=(0.5,0.5);}
         self.seek_all(self.t,true);
@@ -894,6 +897,8 @@ impl App {
             Action::CopySource => self.source_copy.is_some(),
             Action::SaveChanges => self.source_copy.is_some() || self.metadata_edit_for_active().is_none(),
             Action::UndoMask => !self.can_undo_mask(),
+            Action::ResetEdit if self.inplace_mask() => self.loaded_mask().zip(self.masks[self.active].as_ref())
+                .is_none_or(|(was, m)| std::sync::Arc::ptr_eq(&was, &m.pixels)),
             Action::RedoMask => !self.can_redo_mask(),
             Action::DetectAccept => !matches!(&self.detect.result, Some(Detection::Proposal(review)) if review.added > 0),
             Action::DetectOffset(delta) => !matches!(&self.detect.result, Some(Detection::Proposal(review))
@@ -2295,6 +2300,9 @@ impl App {
             match k {
                 Key::Char('+' | '=') => { self.resize_brush(1.25); return; }
                 Key::Char('-' | '_') => { self.resize_brush(0.8); return; }
+                // Painting, [ ] size the brush rather than playback speed.
+                Key::Char(']') if self.crop.is_none() && !self.detect.panel => { self.resize_brush(1.25); return; }
+                Key::Char('[') if self.crop.is_none() && !self.detect.panel => { self.resize_brush(0.8); return; }
                 Key::Char('c' | 'C') => { self.toggle_crop(); return; }
                 Key::Char('s' | 'S') => { self.save_mask(); return; }
                 Key::Char('d' | 'D') if self.crop.is_none() => { self.toggle_detection_panel(); return; }
@@ -3472,7 +3480,7 @@ impl App {
                 let primary = inplace && (matches!(c.action, Action::ApplyEdit | Action::LeaveApply | Action::DetectAccept)
                     || matches!(c.action, Action::DetectRun) && c.label == "Detect");
                 let compact_review = matches!(&self.detect.result, Some(Detection::Proposal(_)))
-                    && self.autodetect_compact(bar.content().w)
+                    && self.autodetect_compact(self.autodetect_room(&controls))
                     && matches!(c.action, Action::DetectAccept | Action::DetectRun | Action::DetectDiscard);
                 if compact_review || matches!(c.action, Action::DetectOffset(_)) {
                     ButtonBar::compact(&mut items, c.r, &c.label, hovered, disabled, primary);
@@ -3506,7 +3514,7 @@ impl App {
                 && let Some(Detection::Proposal(review)) = &self.detect.result
             {
                 let t = f32::from(review.sensitivity) / f32::from(crate::watermark::MAX_SENSITIVITY);
-                let label = format!("Sensitivity {}%", review.sensitivity * 10);
+                let label = format!("Sensitivity {}%", u16::from(review.sensitivity) * 10);
                 ui_label(&mut items, track.x, track.y - 8., 10., WORKSPACE_TEXT, label, Align::Left, track.w + 8.);
                 items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(track, hex_color(0x222222)) }));
                 items.push(Item::Rect(RectItem { radius: 2., ..RectItem::new(RectPx { w: track.w * t, ..track }, DETECT_ORANGE) }));
@@ -3517,7 +3525,8 @@ impl App {
             if inplace && self.mask_page.leave_prompt.is_none() && self.detect.panel {
                 let c = bar.content();
                 let end = controls.iter().filter(|d| contains(bar.r, d.r.x, d.r.y)).map(|d| d.r.x).fold(c.x + c.w, f32::min);
-                let start = sensitivity.map_or(c.x + 2., |track| track.x + track.w + 16.);
+                let lead = controls.iter().filter(|d| matches!(d.action, Action::UndoMask | Action::RedoMask | Action::ResetEdit)).map(|d| d.r.x + d.r.w + 12.).fold(c.x + 2., f32::max);
+                let start = sensitivity.map_or(lead, |track| track.x + track.w + 16.);
                 let room = (end - start - 12.).max(0.);
                 let (text, color, progress) = self.autodetect_bar_text(room);
                 let text_w = if progress.is_some() { room.min(250.) } else { room };
@@ -3781,8 +3790,8 @@ impl App {
 
     fn embedded_editor_controls(&self) -> Vec<Control> {
         if self.inplace_mask() {
-            // Leading tools while they fit, the two decisions always: a
-            // narrow bar drops a tool before it drops Cancel or Done.
+            // Undo, Redo and Reset lead and Discard and Save close the bar
+            // in both modes, at every width.
             let bar = self.processors.tool_bar(self.page_viewport());
             if let Some(to) = &self.mask_page.leave_prompt {
                 // One question in the tools' place; nothing else is offered.
@@ -3795,24 +3804,30 @@ impl App {
                     Control::new(apply, if matches!(to, Leave::Close) { "Apply" } else { "Apply & switch" }, false, Action::LeaveApply),
                 ];
             }
-            if self.detect.panel { let mut out = self.autodetect_controls(); out.extend(self.mask_panel_controls()); return out; }
+            // Both modes share one bar: the history and Reset lead, Discard
+            // and Save close it, and Automatic's review sits between. A
+            // narrow bar shortens them, and a review there drops Reset.
             let c = bar.content();
-            let done = bar.trailing(84.);
-            let cancel = RectPx { x: done.x - ButtonBar::GAP - 72., w: 72., ..done };
-            let mut out = Vec::new();
-            let mut x = c.x;
-            for (label, w, action, selected, gap) in [
-                ("Paint", 60., Action::Erase(false), !self.mask_page.erase, ButtonBar::GAP),
-                ("Erase", 60., Action::Erase(true), self.mask_page.erase, ButtonBar::GROUP_GAP),
-                ("Undo", 52., Action::UndoMask, false, ButtonBar::GAP),
-                ("Redo", 52., Action::RedoMask, false, 0.),
-            ] {
-                if x + w > cancel.x - ButtonBar::GROUP_GAP { break; }
-                out.push(Control::new(RectPx { x, w, ..c }, label, selected, action));
-                x += w + gap;
+            let narrow = c.w < 560.;
+            let [undo_w, reset_w, discard_w, save_w] = if narrow { [44., 48., 62., 52.] } else { [52., 60., 76., 72.] };
+            let save = bar.trailing(save_w);
+            let discard = RectPx { x: save.x - ButtonBar::GAP - discard_w, w: discard_w, ..save };
+            let undo = RectPx { x: c.x, w: undo_w, ..c };
+            let redo = RectPx { x: undo.x + undo.w + ButtonBar::GAP, w: undo_w, ..c };
+            let reset = RectPx { x: redo.x + redo.w + ButtonBar::GROUP_GAP, w: reset_w, ..c };
+            let reviewing = self.detect.panel && matches!(self.detect.result, Some(Detection::Proposal(_)));
+            let keep_reset = !(reviewing && discard.x - (reset.x + reset.w) < 220.);
+            let mut out = vec![
+                Control::new(undo, "Undo", false, Action::UndoMask),
+                Control::new(redo, "Redo", false, Action::RedoMask),
+            ];
+            if keep_reset { out.push(Control::new(reset, "Reset", false, Action::ResetEdit)); }
+            let lead = out.last().map_or(c.x, |l| l.r.x + l.r.w) + ButtonBar::GROUP_GAP;
+            if self.detect.panel {
+                out.extend(self.autodetect_controls(lead, discard.x - ButtonBar::GROUP_GAP));
             }
-            out.push(Control::new(cancel, "Cancel", false, Action::CancelEdit));
-            out.push(Control::new(done, "Done", false, Action::ApplyEdit));
+            out.push(Control::new(discard, "Discard", false, Action::CancelEdit));
+            out.push(Control::new(save, "Save", false, Action::ApplyEdit));
             out.extend(self.mask_panel_controls());
             return out;
         }
@@ -3860,6 +3875,7 @@ impl App {
         }
         match action {
             Action::LaunchEditor(crop)=>{self.begin_editor(crop,None);return}
+            Action::ResetEdit if self.inplace_mask()=>{self.reset_mask_to_loaded();return}
             Action::ResetEdit=>{self.detect.watermark_task=None;self.clear_mask_history();if self.crop.is_some(){self.crop=Some(self.full_crop())}else{let v=&self.videos[self.active];self.masks[self.active]=Some(Mask::new(v.info.width,v.info.height));}return}
             Action::ApplyEdit=>{
                 // Done on a processor's mask shows what the mask does.

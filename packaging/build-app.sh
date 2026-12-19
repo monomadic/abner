@@ -41,7 +41,8 @@
 #                      Contents/PlugIns, signed with the app. They must have
 #                      been built by the same toolchain and processor API as
 #                      this build, or Abner refuses them at launch
-#                      (docs/DYLIB-PLUGINS.md)
+#                      (docs/DYLIB-PLUGINS.md). Implied by --with-plugins
+#                      when ABNER_DYLIBS names plugins to build as libraries
 #   --install         copy the built app to /Applications (replacing any
 #                      existing Abner.app there)
 #   --open            launch the app once it's built (or installed)
@@ -76,7 +77,7 @@ while [ $# -gt 0 ]; do
     --open) OPEN_AFTER=1 ;;
     --install) INSTALL_AFTER=1 ;;
     -h|--help)
-      sed -n '2,52p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,54p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) echo "unknown arg: $1" >&2; exit 1 ;;
@@ -123,23 +124,13 @@ if [ "$WITH_PLUGINS" = 1 ]; then
   # sit in plugins/ and lands in the same target dir under its own name; the
   # bundle still calls it abner-bin, so nothing else below changes.
   echo "==> building $BIN_NAME with plugins ($PROFILE, v$DISPLAY_VERSION)"
-  plugin_args=()
-  if [[ -n ${ABNER_DYLIBS:-} ]]; then
-    # Installer names are links, while build-with-plugins expects Cargo packages.
-    read -ra selections <<< "$ABNER_DYLIBS"
-    for link in "${selections[@]}"; do
-      manifest="${ABNER_PLUGINS:-$ROOT/plugins}/$link/Cargo.toml"
-      package=$(awk -F'"' '/^\[/{pkg=($0=="[package]")} pkg && /^name[[:space:]]*=/{print $2; exit}' "$manifest")
-      [[ -n "$package" ]] || { echo "No package name in $manifest" >&2; exit 1; }
-      plugin_args+=(--dylib "$package")
-    done
+  if [[ -n ${ABNER_DYLIBS:-} && -z ${ABNER_PLUGIN_PATH:-} ]]; then
     # Only bundle this build's libraries, even after changing the selection.
     plugin_stage=$(mktemp -d "${TMPDIR:-/tmp}/abner-plugins.XXXXXXXX")
     trap 'rm -rf "$plugin_stage"' EXIT
     export ABNER_PLUGIN_PATH="$plugin_stage"
-    WITH_PLUGIN_LIBRARIES=1
   fi
-  cargo build-with-plugins $CARGO_PROFILE_FLAG "${plugin_args[@]+"${plugin_args[@]}"}"
+  cargo build-with-plugins $CARGO_PROFILE_FLAG
   BIN="$ROOT/target/$PROFILE/$BIN_NAME-with-plugins"
 else
   echo "==> building $BIN_NAME ($PROFILE, v$DISPLAY_VERSION)"
@@ -296,6 +287,11 @@ echo "    bundled $DYLIB_COUNT dylib(s)"
 # breaks its seal. A library's own non-system dependencies are not rewritten
 # here; a plugin that needs one bundles it through its abner-bundle.sh hook.
 PLUGIN_LIB_COUNT=0
+# Plugins built as libraries by the composed build (ABNER_DYLIBS) come along
+# without the separate flag: the app would otherwise lack them.
+if [ "$WITH_PLUGINS" = 1 ] && [ -n "${ABNER_DYLIBS:-}" ]; then
+  WITH_PLUGIN_LIBRARIES=1
+fi
 if [ "$WITH_PLUGIN_LIBRARIES" = 1 ]; then
   PLUGINS_DIR="$CONTENTS/PlugIns"
   rm -rf "$PLUGINS_DIR"
@@ -313,6 +309,8 @@ if [ "$WITH_PLUGIN_LIBRARIES" = 1 ]; then
       # First folder wins, as at load time.
       [ -e "$PLUGINS_DIR/${lib##*/}" ] && continue
       cp "$lib" "$PLUGINS_DIR/"
+      # Its own name still points into target/; name it by the bundle instead.
+      install_name_tool -id "@rpath/${lib##*/}" "$PLUGINS_DIR/${lib##*/}"
       echo "    ${lib##*/}"
       PLUGIN_LIB_COUNT=$((PLUGIN_LIB_COUNT + 1))
     done

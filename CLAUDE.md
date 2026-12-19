@@ -337,7 +337,7 @@ from one to the other, keeping its number.
 - `src/mask.rs` — per-video native-resolution binary masks, the crop marquee's geometry,
   and atomic PNG export. `App` owns lazy masks and converts pointer positions through
   `content_rect`; never invent a second zoom transform. `M` temporarily draws the focused
-  video alone, `+`/`-` size the image-pixel brush (`[`/`]` stay playback speed), `S` snapshots to a save
+  video alone, `+`/`-` and `[`/`]` size the image-pixel brush (the one page where `[ ]` is not speed: Rob, 2026-12-18), `S` snapshots to a save
   worker. Blue = 255, red = 0. Renderer mode 8 samples one R8 mask texture;
   `(id, revision)` avoids idle uploads. Mask/crop controls occupy the context row and results appear in the
   footer. The mask layer is clipped to the canvas, so dimming never touches the shell. **`C` is the crop marquee** (2026-09-20): a `Crop` in IMAGE pixels
@@ -761,12 +761,18 @@ buttons choose preview length; Render segment runs to the segment/cache limit.
 Add Processor omits spatial controls until the processor is added. Missing required
 masks show 􀇾 on the processor row and mask tile; either opens the mask editor, which
 works in place (`App::inplace_mask`: tools on the bar under the picture, the settings
-column as the mask panel, the view kept; HISTORY 2026-11-22), and Done clears both
-warnings and renders the frame. Leaving it with strokes pending (Esc, M, a tab, another
+column as the mask panel, the view kept; HISTORY 2026-11-22), and Save clears both
+warnings and renders the frame. Its bar is the same in Manual and Automatic: Undo, Redo
+and Reset lead (Reset = the mask this input first opened with since the clip loaded, its
+binding else the sidecar: `MaskState::loaded`, one undo step), Discard and Save close it;
+Paint | Erase is the Manual column's picker. Leaving it with strokes pending (Esc, M, a tab, another
 card) asks on the same bar first (`guard_leave`). `--processor-mask` opens it for
 captures, `--processor-mask-ask` with that question up. Autodetect there is a sub-mode
 (`autodetect_setup`): the setup in the column, the range on the Process transport, the
-run on the bar and the column's Detect, and the result held as an orange proposal until Add to mask
+run is the column's Detect (on the bar only while the column is slid away), and the result is held
+as an orange proposal under the column's Discard | Add to mask, with no second run (the same settings
+find the same pixels); the bar carries its sensitivity (0–200%: past 100% the cutoff falls by a fifth
+a step over the evidence already kept, `watermark::evidence::cutoff`) and edge offset
 (`Detection`); `--processor-autodetect[-run]` reach it. The panel is `app/mask_panel.rs`
 (Figma Abner v2 876:7536 / 876:7770), titled Edit Mask: an Automatic | Manual picker (`Action::MaskMode`,
 the joined `segmented` control; the tile and Autodetect open Automatic, Paint mask / M Manual)

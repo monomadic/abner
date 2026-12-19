@@ -8,7 +8,7 @@ mod search;
 mod static_overlay;
 mod stroke_lift;
 use crate::probe::VideoInfo;
-pub(crate) use evidence::{DEFAULT_SENSITIVITY, Evidence, MAX_SENSITIVITY};
+pub(crate) use evidence::{DEFAULT_SENSITIVITY, Evidence, MAX_SENSITIVITY, REFINE_SENSITIVITY};
 use filmcraft_frame::{PixelData, VideoFrame};
 use rayon::prelude::*;
 use reservoir::{Reservoir, Thumbnail, thumbnail};
@@ -590,7 +590,7 @@ fn analyze(
         }
         mark_region(&mut pixels, size[0], region, &selected);
     } else {
-        let level = if review { MAX_SENSITIVITY } else { DEFAULT_SENSITIVITY };
+        let level = if review { REFINE_SENSITIVITY } else { DEFAULT_SENSITIVITY };
         let mut selected = maps.selection(search.local_region()[2], level, &check)?;
         for (pixel, &seed) in selected.iter_mut().zip(&maps.refine_seeds) {
             if seed { *pixel = 255; }

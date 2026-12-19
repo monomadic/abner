@@ -2,13 +2,25 @@
 use super::{Check, Region, mark_region};
 
 pub(crate) const DEFAULT_SENSITIVITY: u8 = 5;
-pub(crate) const MAX_SENSITIVITY: u8 = 10;
+/// 200%: past 100% each step lowers the cutoff by a fifth instead of a
+/// fixed 10, so the top of the slider reaches the faintest retained scores
+/// without the cutoff ever reaching zero.
+pub(crate) const MAX_SENSITIVITY: u8 = 20;
+/// 100%, the old top of the slider. The coarse pass seeds its native
+/// refinements here, so a higher setting costs no extra decoding: it only
+/// lowers the cutoff over the evidence already kept.
+pub(crate) const REFINE_SENSITIVITY: u8 = 10;
 const BASE_CUTOFF: u8 = 128;
 pub(super) const OPACITY: f32 = 0.35;
 pub(super) const CONFIDENCE: f32 = 0.25;
 
 fn cutoff(level: u8) -> u8 {
-    BASE_CUTOFF + 10 * DEFAULT_SENSITIVITY - 10 * level
+    let linear = |level: u8| BASE_CUTOFF + 10 * DEFAULT_SENSITIVITY - 10 * level;
+    if level <= REFINE_SENSITIVITY {
+        return linear(level);
+    }
+    let steps = i32::from(level.min(MAX_SENSITIVITY) - REFINE_SENSITIVITY);
+    (f32::from(linear(REFINE_SENSITIVITY)) * 0.8f32.powi(steps)).round().max(1.) as u8
 }
 
 pub(super) fn selected_by_default(score: u8) -> bool {
@@ -203,6 +215,20 @@ mod tests {
         };
         assert_eq!(count(0), 0);
         assert_eq!(count(DEFAULT_SENSITIVITY), 72);
-        assert_eq!(count(MAX_SENSITIVITY), 108);
+        assert_eq!(count(REFINE_SENSITIVITY), 108);
+    }
+
+    #[test]
+    fn past_full_sensitivity_reaches_fainter_scores_without_a_zero_cutoff() {
+        let cutoffs: Vec<_> = (0..=MAX_SENSITIVITY).map(cutoff).collect();
+        assert!(cutoffs.windows(2).all(|w| w[1] < w[0]), "every step lowers the cutoff: {cutoffs:?}");
+        assert!(cutoffs[usize::from(MAX_SENSITIVITY)] >= 1);
+        let [w, h] = [8, 8];
+        let n = w * h;
+        // A faint mark: a third of the 100% thresholds.
+        let evidence = Evidence::from_scores([0, 0, w, h], vec![OPACITY * 0.3; n], vec![CONFIDENCE * 0.3; n]);
+        let count = |level| evidence.select([w, h], level).into_iter().filter(|&p| p != 0).count();
+        assert_eq!(count(REFINE_SENSITIVITY), 0);
+        assert_eq!(count(MAX_SENSITIVITY), n);
     }
 }
