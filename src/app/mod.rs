@@ -719,7 +719,7 @@ impl App {
                 let mut b=self.processors.binding(&id,&key).unwrap_or_default();
                 b.dimensions=[v.info.width as usize,v.info.height as usize];b.revision+=1;
                 if let Some(c)=self.crop {let (x,y,w,h)=c.pixels(v.info.width,v.info.height);b.crop=Some([x as usize,y as usize,w as usize,h as usize]);}
-                else {b.mask=draft.map(|m|m.pixels);}
+                else {b.mask=draft.map(|m|m.pixels).filter(|p|p.iter().any(|&v|v!=0));}
                 self.processors.set_binding(id,key,b);
             }
         }}
@@ -897,6 +897,7 @@ impl App {
             Action::CopySource => self.source_copy.is_some(),
             Action::SaveChanges => self.source_copy.is_some() || self.metadata_edit_for_active().is_none(),
             Action::UndoMask => !self.can_undo_mask(),
+            Action::ApplyEdit if self.inplace_mask() => !self.mask_painted(),
             Action::ResetEdit if self.inplace_mask() => self.loaded_mask().zip(self.masks[self.active].as_ref())
                 .is_none_or(|(was, m)| std::sync::Arc::ptr_eq(&was, &m.pixels)),
             Action::RedoMask => !self.can_redo_mask(),
@@ -3540,7 +3541,15 @@ impl App {
                 }
             }
             items.push(Item::Clip(None));
-            if inplace { self.draw_mask_panel(&mut items); }
+            if inplace {
+                // One 2px ring around the picture AND its bar, just outside
+                // both, so it reads as one editing surface.
+                let (x0, y0) = (canvas.x.min(bar.r.x), canvas.y.min(bar.r.y));
+                let (x1, y1) = ((canvas.x + canvas.w).max(bar.r.x + bar.r.w), (canvas.y + canvas.h).max(bar.r.y + bar.r.h));
+                let ring = RectPx { x: x0 - 2., y: y0 - 2., w: x1 - x0 + 4., h: y1 - y0 + 4. };
+                items.push(Item::Rect(RectItem { radius: Canvas::RADIUS + 2., border_w: 2., border_color: ACCENT, ..RectItem::new(ring, [0.; 4]) }));
+                self.draw_mask_panel(&mut items);
+            }
         }
         if self.show_ui {self.draw_detection_range(&mut items);}
 
@@ -3826,8 +3835,16 @@ impl App {
             if self.detect.panel {
                 out.extend(self.autodetect_controls(lead, discard.x - ButtonBar::GROUP_GAP));
             }
-            out.push(Control::new(discard, "Discard", false, Action::CancelEdit));
-            out.push(Control::new(save, "Save", false, Action::ApplyEdit));
+            // A detection under review owns the closing pair: Discard drops
+            // it, Apply adds it to the mask. Otherwise Cancel leaves the
+            // editor and Save keeps the mask (dead while nothing is painted).
+            if reviewing {
+                out.push(Control::new(discard, "Discard", false, Action::DetectDiscard));
+                out.push(Control::new(save, "Apply", false, Action::DetectAccept));
+            } else {
+                out.push(Control::new(discard, "Cancel", false, Action::CancelEdit));
+                out.push(Control::new(save, "Save", false, Action::ApplyEdit));
+            }
             out.extend(self.mask_panel_controls());
             return out;
         }
@@ -3877,6 +3894,8 @@ impl App {
             Action::LaunchEditor(crop)=>{self.begin_editor(crop,None);return}
             Action::ResetEdit if self.inplace_mask()=>{self.reset_mask_to_loaded();return}
             Action::ResetEdit=>{self.detect.watermark_task=None;self.clear_mask_history();if self.crop.is_some(){self.crop=Some(self.full_crop())}else{let v=&self.videos[self.active];self.masks[self.active]=Some(Mask::new(v.info.width,v.info.height));}return}
+            Action::ApplyEdit if self.inplace_mask() && !self.mask_painted() => {
+                self.mask_page.status = "Paint or detect a mask before saving".into(); return}
             Action::ApplyEdit=>{
                 // Done on a processor's mask shows what the mask does.
                 let render=self.inplace_mask()&&self.editor.as_ref().is_some_and(|e|matches!(e.owner,crate::spatial::Owner::Plugin{..}));
@@ -4123,10 +4142,10 @@ impl App {
         if self.inplace_mask() {
             // A ring and a line name what is being edited, where the
             // picture is: nothing else about the page has changed.
-            items.push(Item::Rect(RectItem { radius: Canvas::RADIUS, border_w: 2., border_color: ACCENT, ..RectItem::new(canvas, [0.; 4]) }));
             items.push(Item::Rect(RectItem { radius: 3., ..RectItem::new(RectPx { x: canvas.x + 14., y: canvas.y + 15., w: 6., h: 6. }, ACCENT) }));
             ui_label(items, canvas.x + 28., canvas.y + 18., 10., hex_color(0x9fd0ff),
-                format!("EDITING MASK · {}", self.mask_owner_name().to_uppercase()), Align::Left, canvas.w - 40.);
+                format!("{} · {}", if self.detect.result.is_some() { "AUTOMATIC MASK RESULT" } else { "EDITING MASK" },
+                    self.mask_owner_name().to_uppercase()), Align::Left, canvas.w - 40.);
         } else {
             let mode_label = if self.crop.is_some() { "Processing region mode" } else { "Mask mode" };
             let label_y = (picture.y - 18.).max(canvas.y + 18.).min(canvas.y + canvas.h - 18.);

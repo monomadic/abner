@@ -355,9 +355,9 @@ impl App {
     }
 
     /// Automatic's part of the shared bar, between Reset (`start`) and
-    /// Discard (`end`): a review's edge offset, right-aligned. Detect, Stop
-    /// and the review's Discard / Add to mask are the column's; only when
-    /// the column is slid away do Detect, Stop and Add to mask come here.
+    /// Discard (`end`): a review's edge offset, right-aligned (its Discard /
+    /// Apply are the bar's closing pair). Detect and Stop are the column's,
+    /// and come here only while the column is slid away.
     pub(super) fn autodetect_controls(&self, start: f32, end: f32) -> Vec<Control> {
         let bar = self.processors.tool_bar(self.page_viewport());
         let mut out = Vec::new();
@@ -371,11 +371,7 @@ impl App {
         } else { match &self.detect.result {
             Some(Detection::Proposal(_)) => {
                 let compact = self.autodetect_compact(end - start);
-                let (add, step, value) = if compact { (86., 22., 36.) } else { (108., 28., 72.) };
-                if on_bar {
-                    trailing(&mut out, &mut x, "Add to mask", add, Action::DetectAccept);
-                    x -= ButtonBar::GROUP_GAP - ButtonBar::GAP;
-                }
+                let (step, value) = if compact { (22., 36.) } else { (28., 72.) };
                 // The edge offset only where it fits whole.
                 if x - (2. * step + value + 2. * ButtonBar::GAP) < start { return out; }
                 trailing(&mut out, &mut x, "+", step, Action::DetectOffset(1));
@@ -387,8 +383,7 @@ impl App {
         out
     }
 
-    /// Detect, Stop, Discard and Add to mask live in the settings column
-    /// while it is on screen.
+    /// Detect and Stop live in the settings column while it is on screen.
     pub(super) fn autodetect_in_column(&self) -> bool {
         let s = self.processors.side_rect(self.vp);
         s.w > 0. && s.x < self.vp.0 - 0.5

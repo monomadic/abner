@@ -3016,12 +3016,14 @@ impl Panel {
                 .and_then(|d| self.card_slides.get(&d.id))
                 .is_some_and(|s| s.from != (0.0, 0.0) && s.at.elapsed().as_secs_f32() < CARD_SLIDE_S))
     }
+    /// A binding's mask counts only if something is painted: an empty one
+    /// leaves the input unset (no tick, the warning stays).
     fn missing_mask(&self, i: usize) -> Option<&str> {
         use abner_processor_api::SpatialInputKind as K;
         let id = &self.descriptors[i].id;
         self.declarations.get(id)?.iter().find(|d| d.required
             && matches!(d.kind, K::Mask | K::MaskedImage)
-            && !self.binding(id, &d.key).is_some_and(|b| b.mask.is_some()))
+            && !self.binding(id, &d.key).is_some_and(|b| has_mask(&b)))
             .map(|d| d.key.as_str())
     }
     /// Whether the stage declares a required mask at all; with `missing_mask`
@@ -3461,7 +3463,7 @@ impl Panel {
                         if *crop {
                             b.crop.is_some()
                         } else {
-                            b.mask.is_some()
+                            has_mask(&b)
                         }
                     });
                 if configured {
@@ -3530,7 +3532,7 @@ impl Panel {
                     if *crop {
                         b.crop.is_some()
                     } else {
-                        b.mask.is_some()
+                        has_mask(b)
                     }
                 });
                 items.push(Item::Shape(
@@ -7861,4 +7863,9 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+}
+
+/// Whether a binding carries a mask with at least one painted pixel.
+pub(crate) fn has_mask(b: &abner_processor_api::SpatialBinding) -> bool {
+    b.mask.as_ref().is_some_and(|m| m.iter().any(|&p| p != 0))
 }

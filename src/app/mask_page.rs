@@ -84,6 +84,13 @@ impl App {
             && contains(self.canvas(), x, y)
     }
 
+    /// Whether the mask being edited has any painted pixel (Save needs one).
+    pub(super) fn mask_painted(&self) -> bool {
+        let Some(m) = self.masks.get(self.active).and_then(|m| m.as_ref()) else { return false };
+        if (m.id, m.revision) == (self.mask_page.coverage.0, self.mask_page.coverage.1) { return self.mask_page.coverage.2 > 0.; }
+        m.pixels.iter().any(|&p| p != 0)
+    }
+
     /// The mask Reset returns the in-place editor to.
     pub(super) fn loaded_mask(&self) -> Option<std::sync::Arc<Vec<u8>>> {
         self.mask_page.loaded.get(&self.loaded_key()?).cloned()

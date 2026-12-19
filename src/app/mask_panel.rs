@@ -227,16 +227,13 @@ impl App {
         out
     }
 
-    /// The column's call to action: Detect, Stop while it runs, and on a
-    /// result Discard | Add to mask. The same settings would find the same
-    /// pixels, so a result offers no second run.
+    /// The column's call to action: Detect, or Stop while it runs. A result
+    /// is decided on the bar (Discard | Apply), so the column offers no
+    /// second run: the same settings would find the same pixels.
     fn detect_cta(&self, l: &AutoLayout) -> Vec<Control> {
         if self.detect.watermark_task.is_some() { return vec![Control::new(l.cta, "Stop", false, Action::DetectRun)]; }
         match &self.detect.result {
-            Some(Detection::Proposal(_)) => {
-                let half = row(l.cta.x, l.cta.y, l.cta.w, 2, l.cta.h);
-                vec![Control::new(half(0), "Discard", false, Action::DetectDiscard), Control::new(half(1), "Add to mask", false, Action::DetectAccept)]
-            }
+            Some(Detection::Proposal(_)) => Vec::new(),
             None => vec![Control::new(l.cta, "Detect", false, Action::DetectRun)],
         }
     }
