@@ -381,8 +381,8 @@ local SDK so the registry and plugin share the same Rust types.
 
 **Plugin libraries.** `cargo build-with-plugins --dylib <name>` (or `--dylib all`)
 builds a plugin as a dynamic library instead of linking it in, with no change to
-the plugin. Abner loads libraries from `ABNER_PLUGIN_PATH` (or `plugins/` beside
-its binary) at launch and, in debug builds, reloads one when it changes:
+the plugin. Abner loads libraries from `ABNER_PLUGIN_PATH` (or, when unset, `plugins/`
+beside its binary and then `~/.config/abner/plugins`) at launch and, in debug builds, reloads one when it changes:
 `--dylibs-only` rebuilds just the libraries for a running Abner to pick up. A
 library and the host must share a toolchain and processor API; a mismatch is
 refused at load with the reason. See [docs/DYLIB-PLUGINS.md](docs/DYLIB-PLUGINS.md).

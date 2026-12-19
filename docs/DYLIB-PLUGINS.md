@@ -32,7 +32,8 @@ change to the plugin is needed: the helper writes a `cdylib` shim under
 
 | Setting | Effect |
 | --- | --- |
-| `ABNER_PLUGIN_PATH` | Folders to search, separated like `PATH`. First folder wins on an ID clash. When unset, Abner searches `plugins/` beside its executable, which is where `--dylib` builds go. `cargo build-with-plugins` copies into the first folder of this variable when it is set. |
+| `ABNER_PLUGIN_PATH` | Folders to search, separated like `PATH`. First folder wins on an ID clash. When unset, Abner searches `plugins/` beside its executable, which is where `--dylib` builds go, then `~/.config/abner/plugins`. `cargo build-with-plugins` copies into the first folder of this variable when it is set. |
+| `~/.config/abner/plugins` | The per-user folder, searched when `ABNER_PLUGIN_PATH` is unset. A plugin's own installer copies its library here (rife-metal-rs's `install.sh` does), so a plain `abner` or `Abner.app` finds it with no variable set. A library here must still match the host's ABI fingerprint: rebuild it after updating Abner or the toolchain. |
 | `Contents/PlugIns` | Searched last when Abner runs from an app bundle. |
 | `ABNER_PLUGIN_RELOAD` | `1` reloads changed libraries while Abner runs, `0` never does. Default: on in debug builds, off in release builds and inside a bundle. |
 

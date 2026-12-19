@@ -1,5 +1,13 @@
 # abner — history
 
+## 2026-12-19 — Per-user plugin folder
+
+With `ABNER_PLUGIN_PATH` unset, plugin libraries are now also loaded from
+`~/.config/abner/plugins` (after `plugins/` beside the binary, before a bundle's
+`Contents/PlugIns`), so a plugin's own installer can drop its library there and a
+plain `abner` or `Abner.app` picks it up. rife-metal-rs's `install.sh` is the first.
+`dylib_plugins::user_dir` names it.
+
 ## 2026-12-19 — Mask editor: Cancel / Save, Apply on a result
 
 Rob, after trying 2026-12-18's bar. The closing pair is Cancel / Save; Save is dead while
