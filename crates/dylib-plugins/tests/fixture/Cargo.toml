@@ -1,5 +1,5 @@
-# Built by tests/load.rs into a dynamic library, the way `cargo build-with-plugins
-# --dylib` builds a plugin's generated shim.
+# Built by tests/load.rs into a dynamic library, the way `cargo build-plugins`
+# builds a plugin's generated shim.
 [package]
 name = "abner-dylib-fixture"
 version = "0.0.0"

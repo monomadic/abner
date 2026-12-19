@@ -1,7 +1,7 @@
 # Shared processing runtime
 
 `abner-processing` is the headless host library used by Abner's preview/export
-chain execution and by composed command-line launchers. Plugins keep their
+chain execution and by the `abner-process` command line. Plugins keep their
 algorithm and settings; the host keeps execution, flushing, frame validation,
 conversion, timing, cancellation, progress and output publication.
 
@@ -27,10 +27,11 @@ shared; GPU surface negotiation remains future work.
 Linux media codec availability depends on the FilmCraft build, and each plugin
 must supply its own supported inference backend. This release is validated on macOS.
 
-## Compose a CLI
+## The CLI
 
 ```sh
-ABNER_PLUGINS=/absolute/path/to/plugin-directory cargo build-with-plugins --cli --release
+ABNER_PLUGINS=/absolute/path/to/plugin-directory cargo build-plugins --release
+cargo process-cli --release
 ./target/release/abner-process list
 ./target/release/abner-process describe processor.id
 ./target/release/abner-process run --input source.mov --output result.mov \
@@ -39,9 +40,10 @@ ABNER_PLUGINS=/absolute/path/to/plugin-directory cargo build-with-plugins --cli 
 
 Or pass `--chain chain.json`, containing an array of
 `{"processor":"processor.id","settings":{}}`. An empty array transcodes without
-a processor. Plugin defaults apply when settings are omitted. The generated
-launcher depends on this crate and the processor API, not the GUI. The same
-composition command without `--cli` builds the GUI.
+a processor. Plugin defaults apply when settings are omitted. `abner-process`
+(`src/bin`) depends on this crate, the processor API and the plugin loader, not
+the GUI, and finds plugin libraries where Abner does (`plugins/` beside it, then
+`~/.config/abner/plugins`, or `ABNER_PLUGIN_PATH`).
 
 Run `cargo test --manifest-path crates/processing/Cargo.toml` for buffered-chain,
 budget, cancellation, precision, timing, audio and publication checks.

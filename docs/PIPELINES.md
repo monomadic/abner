@@ -190,10 +190,9 @@ instead of by a panel:
 - The run writes a recovery record like any export, so a run that is killed
   can be resumed from the app. Ctrl-C raises the job's cancel flag; the working
   file and record stay, as for a stopped export (exit 130).
-- Processors come from the registry of the binary that runs it. A pipeline that
-  uses plugins must run under `abner-with-plugins` (or with
-  `ABNER_PLUGIN_PATH`), and a missing processor is reported by id, never
-  skipped.
+- Processors come from the plugin libraries the binary that runs it finds
+  (`cargo build-plugins` / `cargo install-plugins`, or `ABNER_PLUGIN_PATH`),
+  and a missing processor is reported by id, never skipped.
 - Segment pipelines on the timeline are refused, as the Export press refuses
   them today, until their export path exists.
 

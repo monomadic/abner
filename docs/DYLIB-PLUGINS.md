@@ -1,9 +1,10 @@
 # Plugin libraries
 
-Processors can be loaded from dynamic libraries (`.dylib` on macOS) as well as
-linked in by `cargo build-with-plugins`. The two run side by side: a library
-whose processor ID matches a linked-in one replaces it while the library is
-loaded, and the linked-in one comes back when the library goes.
+Processors are loaded from dynamic libraries (`.dylib` on macOS). Abner links
+no plugin in: `cargo build-plugins` builds each crate in `plugins/` as a library
+and the plain binary finds it at runtime. (An embedder calling `abner::run` with
+its own registry still can register processors; a library whose processor ID
+matches one of those replaces it while the library is loaded.)
 
 ## The builds
 
@@ -14,6 +15,8 @@ and Abner are built separately. Cargo builds all of it (aliases in
 | Command | Result |
 | --- | --- |
 | `cargo build --release` | The plain binary, `target/release/abner`. Loads plugin libraries at launch. |
+| `cargo build-plugins [--release]` | Every `plugins/` entry as a library in `target/<profile>/plugins`, beside the binary (`--dylib <name>` for some). |
+| `cargo process-cli [--release]` | `abner-process`, the headless processing CLI, beside the binary. Loads the same libraries. |
 | `cargo app [--install] [--open]` | `Abner.app`, through `packaging/build-app.sh` (any of its flags). |
 | `cargo app-with-plugins [--install]` | `Abner.app` with the plugin libraries it would load (`~/.config/abner/plugins`, or `ABNER_PLUGIN_PATH`) copied into `Contents/PlugIns`, so it runs on a machine without them. |
 | `cargo install-plugins` | Every `plugins/` entry built as a release library into `~/.config/abner/plugins`, replacing what was there (stale libraries are removed). |
@@ -25,25 +28,22 @@ processor is missing until `cargo install-plugins` runs again.
 ## Quick start
 
 ```sh
-# Link everything as before, but build one plugin as a library:
-cargo build-with-plugins --dylib my-plugin
-./target/debug/abner-with-plugins          # loads target/debug/plugins/*.dylib
+# Every plugin in plugins/ as a library, then Abner:
+cargo build-plugins
+cargo run                                  # loads target/debug/plugins/*.dylib
 
-# Edit the plugin, then rebuild only its library. A running debug Abner
+# Edit a plugin, then rebuild only its library. A running debug Abner
 # picks it up within about two seconds; the next render uses the new code.
-cargo build-with-plugins --dylib my-plugin --dylibs-only
-
-# Every plugin as a library, so the plain binary needs no composition:
-cargo build-with-plugins --dylib all
+cargo build-plugins --dylib my-plugin
 
 # Install libraries for every Abner build and the installed app:
-cargo build-with-plugins --install --dylib my-plugin --release
+cargo build-plugins --install --dylib my-plugin --release
 cargo install-plugins                      # all of plugins/, pruning the rest
 ```
 
 `--install` writes to `~/.config/abner/plugins` (or the first folder of
-`ABNER_PLUGIN_PATH`). With `--dylib all` it also removes the libraries there it
-no longer builds.
+`ABNER_PLUGIN_PATH`). A run of every plugin (no `--dylib`, or `--dylib all`)
+also removes the libraries there it no longer builds.
 
 On macOS a plugin whose `abner-bundle.sh` stages native libraries for the app
 (its `stage` phase, which copies into `Contents/Frameworks` and `Resources`)
@@ -55,22 +55,24 @@ folders flat, so those libraries are never loaded as plugins.
 
 `--dylib` takes a plugin's package name, its crate name or its entry's name in
 `plugins/`, and repeats. `ABNER_DYLIBS="a b"` names them the same way from the
-environment, which is how a script keeps its set. A full run (not
-`--dylibs-only`) removes libraries it no longer builds from the default
-`plugins/` folder, so one switched back to static linking stops loading. No
-change to the plugin is needed: the helper writes a `cdylib` shim under
-`plugins/.launcher/dylibs/<name>` that exports the crate's `factories()`.
+environment, which is how a script keeps its set. A run of every plugin removes
+libraries it no longer builds from the default `plugins/` folder, so one taken
+out of `plugins/` stops loading. No change to the plugin is needed: the helper
+writes a `cdylib` shim under `plugins/.build/dylibs/<name>` that exports the
+crate's `factories()`. The shims are one generated workspace with its own
+lockfile, seeded from the root `Cargo.lock` the first time, so the crates they
+share with the host resolve to the host's versions.
 
 ## Where Abner looks
 
 | Setting | Effect |
 | --- | --- |
-| `ABNER_PLUGIN_PATH` | Folders to search, separated like `PATH`. First folder wins on an ID clash. When unset, Abner searches `plugins/` beside its executable, which is where `--dylib` builds go, then `~/.config/abner/plugins` (beside `abner.toml`), the place to drop a library for every build and the installed app. `cargo build-with-plugins` copies into the first folder of this variable when it is set. |
+| `ABNER_PLUGIN_PATH` | Folders to search, separated like `PATH`. First folder wins on an ID clash. When unset, Abner searches `plugins/` beside its executable, which is where `--dylib` builds go, then `~/.config/abner/plugins` (beside `abner.toml`), the place to drop a library for every build and the installed app. `cargo build-plugins` copies into the first folder of this variable when it is set. |
 | `~/.config/abner/plugins` | Where a plugin's own installer puts its library (rife-metal-rs's `install.sh` does), so a plain `abner` or `Abner.app` finds it with no variable set. A library here must still match the host's ABI fingerprint: rebuild it after updating Abner or the toolchain. |
 | `Contents/PlugIns` | Searched last when Abner runs from an app bundle, so a library in `~/.config/abner/plugins` overrides a bundled one with the same ID. |
 | `ABNER_PLUGIN_RELOAD` | `1` reloads changed libraries while Abner runs, `0` never does. Default: on in debug builds, off in release builds and inside a bundle. |
 
-Every library loaded, reloaded, refused or overriding a linked-in processor is
+Every library loaded, reloaded, refused or overriding a registered processor is
 reported on stderr with an `abner:` prefix. `abner --list-processors` shows the
 result.
 
@@ -118,10 +120,10 @@ out the same way. `abner_processor_api::dylib` makes it checkable:
   a plugin's `Vec` dropped by the host). Both sides use the system allocator,
   Rust's default; a plugin library must not set `#[global_allocator]`.
 
-`--dylib` shims are members of the launcher's workspace, so they resolve the same
-dependency versions as the launcher and always match it. A library built some
-other way matches as long as it uses the same toolchain and the same
-`abner-processor-api` source.
+`cargo build-plugins` shims share one workspace whose lockfile starts from the
+host's, so they resolve the processor API's dependencies as the host does. A
+library built some other way matches as long as it uses the same toolchain and
+the same `abner-processor-api` source.
 
 This is a same-toolchain contract, right for plugins built from source next to
 Abner. Distributing prebuilt plugins to other people's Abner builds would need a
@@ -130,11 +132,12 @@ fingerprint check is the point where that would plug in.
 
 ## App bundles
 
-`packaging/build-app.sh --with-plugins` with `ABNER_DYLIBS` set builds those
-plugins as libraries and bundles them, no other flag needed:
+`packaging/build-app.sh --with-plugins` builds every `plugins/` entry (or those
+`ABNER_DYLIBS` names) as a library into a scratch folder and bundles just those:
 
 ```sh
-ABNER_DYLIBS=skintone ./packaging/build-app.sh --with-plugins --install
+./packaging/build-app.sh --with-plugins --install
+ABNER_DYLIBS=my-plugin ./packaging/build-app.sh --with-plugins
 ```
 
 `packaging/build-app.sh --with-plugin-libraries` (`cargo app-with-plugins`)

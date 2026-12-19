@@ -1,20 +1,27 @@
-# `cargo build-with-plugins [cargo build flags]`: discover local crates in
-# plugins/, generate a launcher that registers them, and
-# build it into target/ (tools/build-with-plugins/src/main.rs). An alias can
-# only name a cargo subcommand, so it runs that helper; the helper's own
-# artifacts land in target/ too. Run it from the repository root.
+# The builds (docs/DYLIB-PLUGINS.md). Abner links no plugins: processors are
+# dynamic libraries it loads at runtime.
 #
-# This file once also set PKG_CONFIG_PATH for the ffmpeg@8 dev libraries; the
-# FilmCraft player (2026-10-21) dropped that, so the alias is all that is left.
-#
-# The builds (docs/DYLIB-PLUGINS.md):
 #   cargo build --release      the plain binary; it loads plugin libraries at runtime
+#   cargo build-plugins [--install] [--dylib <name>] [cargo build flags]
+#                              every plugins/ entry (or the named ones) as a library,
+#                              into target/<profile>/plugins beside the binary, or
+#                              with --install into ~/.config/abner/plugins
+#                              (tools/build-plugins/src/main.rs)
+#   cargo install-plugins      every plugins/ entry as a release library, into
+#                              ~/.config/abner/plugins, pruning the stale ones
+#   cargo process-cli          abner-process, the headless processing CLI, which
+#                              loads the same libraries
 #   cargo app [--install]      Abner.app (packaging/build-app.sh)
 #   cargo app-with-plugins     Abner.app with the plugin libraries it would load
 #                              (~/.config/abner/plugins) copied into Contents/PlugIns
-#   cargo install-plugins      every plugins/ entry as a library, into ~/.config/abner/plugins
+#
+# An alias can only name a cargo subcommand, so the helpers run as packages of
+# their own; their artifacts land in target/ too. Run them from the repository root.
+# This file once also set PKG_CONFIG_PATH for the ffmpeg@8 dev libraries; the
+# FilmCraft player (2026-10-21) dropped that.
 [alias]
-build-with-plugins = "run --quiet --manifest-path tools/build-with-plugins/Cargo.toml --target-dir target --"
-install-plugins = "run --quiet --manifest-path tools/build-with-plugins/Cargo.toml --target-dir target -- --install --dylib all --dylibs-only --release"
+build-plugins = "run --quiet --manifest-path tools/build-plugins/Cargo.toml --target-dir target --"
+install-plugins = "run --quiet --manifest-path tools/build-plugins/Cargo.toml --target-dir target -- --install --release"
+process-cli = "build --manifest-path crates/processing/Cargo.toml --target-dir target --bin abner-process"
 app = "run --quiet --manifest-path tools/app/Cargo.toml --target-dir target --"
 app-with-plugins = "run --quiet --manifest-path tools/app/Cargo.toml --target-dir target -- --with-plugin-libraries"

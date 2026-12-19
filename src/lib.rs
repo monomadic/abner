@@ -125,9 +125,10 @@ capture flags:
 Keys follow, page by page (`?` in the app shows the same table).
 ";
 
-/// Start the host with the externally composed processor factories.
+/// Start the host with `registry` (empty in the shipped binary) plus the
+/// processors in the plugin libraries it finds.
 pub fn run(mut registry: abner_processor_api::Registry) -> anyhow::Result<()> {
-    // Plugin libraries join whatever the launcher linked in (docs/DYLIB-PLUGINS.md).
+    // Plugin libraries join the registry (docs/DYLIB-PLUGINS.md).
     // Debug builds reload them when they change; ABNER_PLUGIN_RELOAD overrides.
     let mut plugin_libraries = abner_dylib_plugins::Loader::from_env(cfg!(debug_assertions));
     plugin_libraries.load(&mut registry);

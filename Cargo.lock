@@ -88,6 +88,7 @@ dependencies = [
 name = "abner-processing"
 version = "0.1.0"
 dependencies = [
+ "abner-dylib-plugins",
  "abner-processor-api",
  "filmcraft-codecs",
  "filmcraft-color",

@@ -7,8 +7,8 @@
 //! abner_processor_api::export_plugin!(my_plugin::factories);
 //! ```
 //!
-//! `cargo build-with-plugins --dylib <name>` writes that crate for you, so a plugin
-//! needs no change at all.
+//! `cargo build-plugins` writes that crate for every plugin in `plugins/`, so a
+//! plugin needs no change at all.
 //!
 //! # The boundary
 //!

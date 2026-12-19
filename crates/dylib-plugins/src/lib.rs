@@ -5,8 +5,8 @@
 //! A plugin library is any `.dylib` / `.so` / `.dll` in the search path that
 //! exports [`abner_processor_api::export_plugin!`]'s entry points. The search
 //! path is `ABNER_PLUGIN_PATH` (separated like `PATH`); when that is unset it is
-//! the `plugins` folder beside the executable, where `cargo build-with-plugins
-//! --dylib` puts what it builds, then the user's `~/.config/abner/plugins`
+//! the `plugins` folder beside the executable, where `cargo
+//! build-plugins` puts what it builds, then the user's `~/.config/abner/plugins`
 //! (beside `abner.toml`). An executable inside an app bundle also searches the
 //! bundle's `Contents/PlugIns`, after the rest, so a user's copy of a bundled
 //! plugin wins.
