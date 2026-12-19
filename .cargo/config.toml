@@ -6,5 +6,15 @@
 #
 # This file once also set PKG_CONFIG_PATH for the ffmpeg@8 dev libraries; the
 # FilmCraft player (2026-10-21) dropped that, so the alias is all that is left.
+#
+# The builds (docs/DYLIB-PLUGINS.md):
+#   cargo build --release      the plain binary; it loads plugin libraries at runtime
+#   cargo app [--install]      Abner.app (packaging/build-app.sh)
+#   cargo app-with-plugins     Abner.app with the plugin libraries it would load
+#                              (~/.config/abner/plugins) copied into Contents/PlugIns
+#   cargo install-plugins      every plugins/ entry as a library, into ~/.config/abner/plugins
 [alias]
 build-with-plugins = "run --quiet --manifest-path tools/build-with-plugins/Cargo.toml --target-dir target --"
+install-plugins = "run --quiet --manifest-path tools/build-with-plugins/Cargo.toml --target-dir target -- --install --dylib all --dylibs-only --release"
+app = "run --quiet --manifest-path tools/app/Cargo.toml --target-dir target --"
+app-with-plugins = "run --quiet --manifest-path tools/app/Cargo.toml --target-dir target -- --with-plugin-libraries"

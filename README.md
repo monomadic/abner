@@ -385,7 +385,10 @@ the plugin. Abner loads libraries from `ABNER_PLUGIN_PATH` (or `plugins/` beside
 its binary, then `~/.config/abner/plugins`) at launch and, in debug builds, reloads one when it changes:
 `--dylibs-only` rebuilds just the libraries for a running Abner to pick up. A
 library and the host must share a toolchain and processor API; a mismatch is
-refused at load with the reason. See [docs/DYLIB-PLUGINS.md](docs/DYLIB-PLUGINS.md).
+refused at load with the reason. `cargo install-plugins` builds every plugin
+into `~/.config/abner/plugins` for every build to find; `cargo app` builds
+Abner.app and `cargo app-with-plugins` bundles those libraries into it. See
+[docs/DYLIB-PLUGINS.md](docs/DYLIB-PLUGINS.md).
 
 The launcher is its own package with its own lockfile, so a run changes nothing
 git tracks — not even the root `Cargo.lock` — and the build stamp keeps the real

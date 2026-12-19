@@ -807,7 +807,11 @@ call is `catch_unwind`-guarded inside the library (`dylib::Guarded`), so a panic
 never crosses. A library's ID replaces a linked-in one while loaded. Debug builds
 poll and reload (`ABNER_PLUGIN_RELOAD`); libraries are never unloaded, and
 `Panel::sync_catalog` plus the generation in `chain_key` move the Process page
-onto the new code.
+onto the new code. **Builds** (2026-12-19, Rob): Abner compiles plain and finds plugins at
+runtime; `cargo install-plugins` builds every `plugins/` entry into
+`~/.config/abner/plugins` (a hook's staged native libraries go in
+`<library>.runtime` beside it), `cargo app` is build-app.sh, `cargo app-with-plugins`
+bundles those libraries into `Contents/PlugIns` (`tools/app`, aliases in `.cargo/config.toml`).
 
 ## Product boundary: experiment workspace
 
