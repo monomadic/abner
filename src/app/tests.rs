@@ -124,6 +124,14 @@
         let styles = |app: &mut App| app.tick(0., (1280., 800.), 1.).items.iter().filter_map(|i| match i { Item::Mask { style, .. } => Some(*style), _ => None }).collect::<Vec<_>>();
         let all = |v: Vec<f32>, want: f32| !v.is_empty() && v.iter().all(|s| *s == want);
         assert!(all(styles(&mut app), 1.));
+        // The view is the canvas's selector, not a column setting.
+        let (canvas, side) = (app.canvas(), app.processors.side_rect(app.vp));
+        let mask_view = app.embedded_editor_controls().into_iter().find(|c| matches!(c.action, Action::MaskView(1))).unwrap();
+        assert!(contains(canvas, mask_view.r.x, mask_view.r.y) && !contains(side, mask_view.r.x, mask_view.r.y));
+        assert!(!app.mask_panel_controls().iter().any(|c| matches!(c.action, Action::MaskView(_))));
+        app.mouse_down(mask_view.r.x + mask_view.r.w / 2., mask_view.r.y + mask_view.r.h / 2.); app.mouse_up();
+        assert_eq!(app.mask_page.view, 1);
+        app.activate(Action::MaskView(0));
         app.activate(Action::MaskView(1));
         assert!(all(styles(&mut app), 2.));
         app.activate(Action::MaskView(2));

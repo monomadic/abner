@@ -60,8 +60,6 @@ pub(super) struct ManualLayout {
     pub(super) size_value: RectPx,
     pub(super) brush_track: RectPx,
     pub(super) presets: [RectPx; 4],
-    pub(super) view_head: RectPx,
-    pub(super) views: [RectPx; 3],
     pub(super) mask_head: RectPx,
     pub(super) files: [RectPx; 4],
     pub(super) coverage: RectPx,
@@ -157,17 +155,13 @@ impl App {
         let brush_track = RectPx { x: x + 6., y: y + 22., w: (w - 12.).max(1.), h: 14. };
         let p = row(x, y + 44., w, 4, OPTION_H);
         y += 44. + OPTION_H + GAP;
-        let view_head = RectPx { x, y, w, h: 10. };
-        let v = row(x, y + 18., w, 3, OPTION_H);
-        y += 18. + OPTION_H + GAP;
         let mask_head = RectPx { x, y, w, h: 10. };
         let f = row(x, y + 18., w, 4, OPTION_H);
         let coverage = RectPx { x, y: y + 18. + OPTION_H + 6., w, h: 13. };
         y = coverage.y + coverage.h + GAP;
         let keys_head = RectPx { x, y, w, h: 10. };
         let keys = RectPx { x, y: y + 12., w, h: 20. + (MASK_SHORTCUTS.len() - 1) as f32 * SHORTCUT_PITCH + 13. };
-        ManualLayout { tool_head, tools, size_row, size_value, brush_track, presets: [p(0), p(1), p(2), p(3)], view_head,
-            views: [v(0), v(1), v(2)], mask_head, files: [f(0), f(1), f(2), f(3)], coverage, keys_head, keys }
+        ManualLayout { tool_head, tools, size_row, size_value, brush_track, presets: [p(0), p(1), p(2), p(3)], mask_head, files: [f(0), f(1), f(2), f(3)], coverage, keys_head, keys }
     }
 
     pub(super) fn auto_layout(&self) -> AutoLayout {
@@ -216,9 +210,6 @@ impl App {
             for (r, px) in l.presets.into_iter().zip([16u16, 32, 64, 128]) {
                 out.push(Control::new(r, &px.to_string(), (self.mask_page.brush_diameter - px as f32).abs() < 0.5, Action::BrushPreset(px)));
             }
-            for (i, (r, label)) in l.views.into_iter().zip(["Overlay", "Mask", "Hidden"]).enumerate() {
-                out.push(Control::new(r, label, self.mask_page.view == i as u8, Action::MaskView(i as u8)));
-            }
             for (r, (label, action)) in l.files.into_iter().zip([("Invert", Action::InvertMask), ("Clear", Action::ClearMask),
                 ("Export", Action::MaskFile(false)), ("Import", Action::MaskFile(true))]) {
                 out.push(Control::new(r, label, false, action));
@@ -236,6 +227,22 @@ impl App {
             Some(Detection::Proposal(_)) => Vec::new(),
             None => vec![Control::new(l.cta, "Detect", false, Action::DetectRun)],
         }
+    }
+
+    /// Manual's view (Overlay · Mask · Hidden) changes the viewport, so it is
+    /// the canvas's view selector, not a column setting (Rob, 2026-12-19).
+    pub(super) fn mask_view_buttons(&self) -> Vec<Control> {
+        if self.detect.panel || self.mask_page.leave_prompt.is_some() { return Vec::new(); }
+        let board = self.selector_board(Canvas::new(self.canvas()));
+        board.selector_buttons(&[("Overlay", 70., 0u8), ("Mask", 56., 1), ("Hidden", 64., 2)], self.mask_page.view)
+            .into_iter().map(|b| Control::new(b.r, &b.label, b.selected, Action::MaskView(b.action))).collect()
+    }
+
+    pub(super) fn draw_mask_view_buttons(&self, items: &mut Vec<Item>) {
+        let board = self.selector_board(Canvas::new(self.canvas()));
+        let buttons: Vec<_> = self.mask_view_buttons().into_iter()
+            .map(|c| crate::canvas::Button::new(c.r, &c.label, c.selected, c.action)).collect();
+        board.draw_selector_buttons(items, &buttons, true, self.cursor_inside.then_some(self.cursor));
     }
 
     fn detection_range_near(&self) -> bool {
@@ -278,7 +285,6 @@ impl App {
         let t = (self.mask_page.brush_diameter.max(1.).log2() - 2.) / 7.;
         slider(items, l.brush_track, t, BRUSH_FILL, true);
         head(items, l.tool_head, "TOOL");
-        head(items, l.view_head, "VIEW");
         head(items, l.mask_head, "MASK");
         let tools: Vec<_> = controls.iter().filter(|c| matches!(c.action, Action::Erase(_)))
             .map(|c| (c.r, c.label.as_str(), c.selected, self.panel_hovered(c.r))).collect();

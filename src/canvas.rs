@@ -237,11 +237,16 @@ impl Canvas {
     }
 
     pub fn view_buttons(&self, selected: Mode) -> Vec<Button<Mode>> {
-        let segments = [
+        self.selector_buttons(&[
             ("Single", 55., Mode::Overlay), ("Wipe", 49., Mode::Split),
             ("Blend", 53., Mode::Blend), ("Checker", 67., Mode::Checker),
             ("Difference", 78., Mode::Delta), ("Side by side", 87., Mode::SideBySide),
-        ];
+        ], selected)
+    }
+
+    /// Any viewport selector (label, width, action), laid out as the view
+    /// selector is: centred above the picture, docked when it runs under.
+    pub fn selector_buttons<A: Copy + PartialEq>(&self, segments: &[(&str, f32, A)], selected: A) -> Vec<Button<A>> {
         let mut buttons = Vec::with_capacity(segments.len());
         for (line, row) in segments.chunks(self.selector_columns()).enumerate() {
             let full = row.iter().map(|(_, w, _)| w - 1.).sum::<f32>() + 1.;
@@ -281,7 +286,11 @@ impl Canvas {
 
     pub fn draw_selector(&self, items: &mut Vec<Item>, mode: Mode, enabled: bool, cursor: Option<(f32, f32)>) {
         let mode = if enabled { mode } else { Mode::Overlay };
-        let buttons = self.view_buttons(mode);
+        self.draw_selector_buttons(items, &self.view_buttons(mode), enabled, cursor);
+    }
+
+    /// Draws `selector_buttons`: joined segments, on a ground when docked.
+    pub fn draw_selector_buttons<A>(&self, items: &mut Vec<Item>, buttons: &[Button<A>], enabled: bool, cursor: Option<(f32, f32)>) {
         if self.selector_docked()
             && let Some(bounds) = buttons.iter().map(|b| b.r).reduce(|a, b| {
                 let (x, y) = (a.x.min(b.x), a.y.min(b.y));
