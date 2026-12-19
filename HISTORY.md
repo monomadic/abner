@@ -1,5 +1,20 @@
 # abner — history
 
+## 2026-12-19 — Plugins are libraries only
+
+Rob: unlink the compile-time plugins in favour of dylibs, for now. Abner no longer
+composes a launcher that links `plugins/` in: `cargo build-with-plugins` became
+`cargo build-plugins` (`tools/build-plugins`), which builds every `plugins/` entry as a
+library into `target/<profile>/plugins` beside the plain binary (`--dylib` picks some,
+`--install` targets `~/.config/abner/plugins`). Its generated workspace (`plugins/.build`)
+is virtual, shims only, and its lockfile starts from the root `Cargo.lock`. The headless
+CLI is a committed binary now, `abner-process` in `crates/processing` (`cargo process-cli`),
+loading the same libraries. `build-app.sh --with-plugins` bundles the plain binary plus
+freshly built libraries; the per-plugin `abner-bundle.sh` stage into `Frameworks` went with
+the launcher, since each library carries its native libraries in `<library>.runtime`.
+`--cli` is refused with a pointer to `cargo process-cli`; `--dylibs-only` is accepted and
+does nothing. `abner::run(registry)` keeps taking a registry for embedders.
+
 ## 2026-12-19 — Short previews for long temporal searches
 
 The preview renderer honours an optional integer `x-preview-maximum` in a processor’s schema before looking up a reusable session. Watermark Removal can search up to 240 frames in either direction on export while keeping segment previews at 12. The saved pipeline and export settings retain the requested reach.

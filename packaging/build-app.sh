@@ -31,20 +31,20 @@
 #   --debug           build the debug profile instead of release
 #   --sign <identity>  codesign with a real identity instead of ad-hoc ("-")
 #   --with-cli-tools  copy ffmpeg/ffprobe into the bundle too
-#   --with-plugins    bundle the launcher `cargo build-with-plugins` composes
-#                      with local plugins/ entries instead of the
-#                      plain binary (same name inside the bundle)
+#   --with-plugins    build every plugins/ entry as a library (`cargo
+#                      build-plugins`; ABNER_DYLIBS picks some) and bundle
+#                      just those into Contents/PlugIns. Abner links no plugins:
+#                      the bundle runs the plain binary either way
 #   --with-plugin-libraries
 #                     copy the plugin libraries Abner would load (every
 #                      .dylib in ABNER_PLUGIN_PATH, else target/<profile>/plugins
-#                      from `cargo build-with-plugins --dylib`, then
+#                      from `cargo build-plugins`, then
 #                      ~/.config/abner/plugins from `cargo install-plugins`)
 #                      into Contents/PlugIns with their .runtime folders,
 #                      signed with the app (`cargo app-with-plugins`). They must have
 #                      been built by the same toolchain and processor API as
 #                      this build, or Abner refuses them at launch
-#                      (docs/DYLIB-PLUGINS.md). Implied by --with-plugins
-#                      when ABNER_DYLIBS names plugins to build as libraries
+#                      (docs/DYLIB-PLUGINS.md)
 #   --install         copy the built app to /Applications (replacing any
 #                      existing Abner.app there)
 #   --open            launch the app once it's built (or installed)
@@ -109,35 +109,22 @@ BUILD="$(date -u +%Y%m%d.%H%M%S)"
 # one, never the short string.
 DISPLAY_VERSION="$VERSION-$GIT_HASH"
 
-# Local plugin build hooks can export native runtime paths during the build
-# phase and stage their libraries/resources before dependency rewriting.
-plugin_bundle_hooks() {
-  local phase="$1" hook
-  [ "$WITH_PLUGINS" = 1 ] || return 0
-  for hook in "$ROOT"/plugins/*/abner-bundle.sh; do
-    [ -f "$hook" ] || continue
-    source "$hook" "$phase" "${hook%/*}" "${CONTENTS:-}"
-  done
-}
-
-plugin_bundle_hooks build
+echo "==> building $BIN_NAME ($PROFILE, v$DISPLAY_VERSION)"
+cargo build $CARGO_PROFILE_FLAG
+BIN="$ROOT/target/$PROFILE/$BIN_NAME"
 if [ "$WITH_PLUGINS" = 1 ]; then
-  # The composed launcher (tools/build-with-plugins) registers whatever crates
-  # sit in plugins/ and lands in the same target dir under its own name; the
-  # bundle still calls it abner-bin, so nothing else below changes.
-  echo "==> building $BIN_NAME with plugins ($PROFILE, v$DISPLAY_VERSION)"
-  if [[ -n ${ABNER_DYLIBS:-} && -z ${ABNER_PLUGIN_PATH:-} ]]; then
-    # Only bundle this build's libraries, even after changing the selection.
+  # Every plugins/ entry (or ABNER_DYLIBS) as a library, through each one's
+  # abner-bundle.sh hook, into a scratch folder that is then the only source
+  # bundled: the app carries this build's libraries, nothing an earlier build
+  # or install left behind. A named ABNER_PLUGIN_PATH is used as it is.
+  echo "==> building plugin libraries ($PROFILE)"
+  if [ -z "${ABNER_PLUGIN_PATH:-}" ]; then
     plugin_stage=$(mktemp -d "${TMPDIR:-/tmp}/abner-plugins.XXXXXXXX")
     trap 'rm -rf "$plugin_stage"' EXIT
     export ABNER_PLUGIN_PATH="$plugin_stage"
   fi
-  cargo build-with-plugins $CARGO_PROFILE_FLAG
-  BIN="$ROOT/target/$PROFILE/$BIN_NAME-with-plugins"
-else
-  echo "==> building $BIN_NAME ($PROFILE, v$DISPLAY_VERSION)"
-  cargo build $CARGO_PROFILE_FLAG
-  BIN="$ROOT/target/$PROFILE/$BIN_NAME"
+  cargo build-plugins $CARGO_PROFILE_FLAG
+  WITH_PLUGIN_LIBRARIES=1
 fi
 [ -x "$BIN" ] || { echo "error: build produced no binary at $BIN" >&2; exit 1; }
 
@@ -262,7 +249,6 @@ bundle_deps_of() {
   done < <(otool -L "$target" | tail -n +2 | awk '{print $1}')
 }
 
-plugin_bundle_hooks stage
 bundle_deps_of "$MACOS/$BIN_NAME-bin"
 install_name_tool -add_rpath "@executable_path/../Frameworks" "$MACOS/$BIN_NAME-bin"
 
@@ -287,13 +273,9 @@ echo "    bundled $DYLIB_COUNT dylib(s)"
 # Abner searches Contents/PlugIns after ABNER_PLUGIN_PATH (crates/dylib-plugins).
 # They go in before the signing pass: changing anything in a signed bundle
 # breaks its seal. A library's own non-system dependencies are not rewritten
-# here; a plugin that needs one bundles it through its abner-bundle.sh hook.
+# here; a plugin's native libraries travel in its <library>.runtime folder,
+# which `cargo build-plugins` fills from the plugin's abner-bundle.sh hook.
 PLUGIN_LIB_COUNT=0
-# Plugins built as libraries by the composed build (ABNER_DYLIBS) come along
-# without the separate flag: the app would otherwise lack them.
-if [ "$WITH_PLUGINS" = 1 ] && [ -n "${ABNER_DYLIBS:-}" ]; then
-  WITH_PLUGIN_LIBRARIES=1
-fi
 if [ "$WITH_PLUGIN_LIBRARIES" = 1 ]; then
   PLUGINS_DIR="$CONTENTS/PlugIns"
   rm -rf "$PLUGINS_DIR"
@@ -315,7 +297,7 @@ if [ "$WITH_PLUGIN_LIBRARIES" = 1 ]; then
       cp "$lib" "$PLUGINS_DIR/"
       # Its own name still points into target/; name it by the bundle instead.
       install_name_tool -id "@rpath/${lib##*/}" "$PLUGINS_DIR/${lib##*/}"
-      # Native libraries it needs (cargo build-with-plugins stages them from the
+      # Native libraries it needs (cargo build-plugins stages them from the
       # plugin's abner-bundle.sh): @loader_path reaches the copy beside it, and
       # the absolute rpath into the source folder goes, so the app stands alone.
       if [ -d "$lib.runtime" ]; then

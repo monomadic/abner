@@ -789,29 +789,33 @@ drawing and hits. Scrubbing in the editor seeks to KEYFRAMES unless the target i
 keyframe so a Preview after Save renders what is shown. Later stages can edit source-based inputs, but
 rendering spatial bindings still requires the first enabled stage.
 The generic API lives in `crates/processor-api`; processor implementations are
-maintained independently. **`cargo build-with-plugins`** (alias → the committed,
-generic helper `tools/build-with-plugins`) is the sanctioned way to compose them
-locally: it scans the gitignored `plugins/` directory, generates a launcher
-package under `plugins/.launcher` (own `[workspace]`, own lockfile, so the root
-`Cargo.lock` never learns a plugin's name) whose `main` registers each crate's
-`factories()` and calls `run`, and builds it into `target/` with the user's
-`cargo build` flags as `abner-with-plugins`. Cargo cannot do this itself —
-config `include` is stable but cannot add dependencies, and manifests take no
-globs — which is why a helper exists. `build-app.sh --with-plugins` bundles it. Both source each plugin's `abner-bundle.sh` `build` phase before compiling (a native runtime prefix, say), and the helper warns about a plugin link whose target has no `Cargo.toml` instead of skipping it silently. `src/lib.rs` now owns the former
-main module tree and window loop; `src/main.rs` is only the default launcher.
-**Plugin libraries** (2026-12-17, docs/DYLIB-PLUGINS.md): `run` also loads
-`ABNER_PLUGIN_PATH`'s libraries (unset: `<exe>/plugins`, then `~/.config/abner/plugins`; a bundle adds `Contents/PlugIns` last) through `crates/dylib-plugins` (`--dylib <name>` on
-the helper builds one; `export_plugin!` in `processor_api::dylib` is the whole
-library side). Same-toolchain Rust ABI, checked by `abi_fingerprint` at load; every
-call is `catch_unwind`-guarded inside the library (`dylib::Guarded`), so a panic
-never crosses. A library's ID replaces a linked-in one while loaded. Debug builds
-poll and reload (`ABNER_PLUGIN_RELOAD`); libraries are never unloaded, and
-`Panel::sync_catalog` plus the generation in `chain_key` move the Process page
-onto the new code. **Builds** (2026-12-19, Rob): Abner compiles plain and finds plugins at
-runtime; `cargo install-plugins` builds every `plugins/` entry into
-`~/.config/abner/plugins` (a hook's staged native libraries go in
+maintained independently. **Nothing is linked into Abner** (Rob, 2026-12-19: "unlink
+the compile-time plugins, in favor of using dylibs for now"): every processor is a
+**plugin library** (2026-12-17, docs/DYLIB-PLUGINS.md). **`cargo build-plugins`** (alias →
+the committed, generic helper `tools/build-plugins`) scans the gitignored `plugins/`
+directory, writes a `cdylib` shim per crate (`export_plugin!` on its `factories()`) in a
+generated workspace under `plugins/.build` (own `[workspace]`, own lockfile seeded from the
+root one, so the root `Cargo.lock` never learns a plugin's name), and builds them into
+`target/<profile>/plugins` beside the binary with the user's `cargo build` flags
+(`--dylib <name>` picks some; `--install` targets `~/.config/abner/plugins`). Cargo cannot
+do the discovery itself — config `include` cannot add dependencies, and manifests take no
+globs — which is why a helper exists. It sources each plugin's `abner-bundle.sh` `build`
+phase before compiling (a native runtime prefix, say), and warns about a plugin link whose
+target has no `Cargo.toml` instead of skipping it silently. `src/lib.rs` owns the module
+tree and window loop; `src/main.rs` passes `run` an empty registry. `run` loads
+`ABNER_PLUGIN_PATH`'s libraries (unset: `<exe>/plugins`, then `~/.config/abner/plugins`; a
+bundle adds `Contents/PlugIns` last) through `crates/dylib-plugins` (`export_plugin!` in
+`processor_api::dylib` is the whole library side). Same-toolchain Rust ABI, checked by
+`abi_fingerprint` at load; every call is `catch_unwind`-guarded inside the library
+(`dylib::Guarded`), so a panic never crosses. Debug builds poll and reload
+(`ABNER_PLUGIN_RELOAD`); libraries are never unloaded, and `Panel::sync_catalog` plus the
+generation in `chain_key` move the Process page onto the new code. The headless CLI is
+`crates/processing/src/bin/abner-process.rs` (`cargo process-cli`), loading the same
+libraries. **Builds** (2026-12-19, Rob): `cargo install-plugins` builds every `plugins/`
+entry into `~/.config/abner/plugins` (a hook's staged native libraries go in
 `<library>.runtime` beside it), `cargo app` is build-app.sh, `cargo app-with-plugins`
-bundles those libraries into `Contents/PlugIns` (`tools/app`, aliases in `.cargo/config.toml`).
+bundles those libraries into `Contents/PlugIns`, and `build-app.sh --with-plugins` builds
+this checkout's `plugins/` as libraries and bundles just those (`tools/app`, aliases in `.cargo/config.toml`).
 
 ## Product boundary: experiment workspace
 

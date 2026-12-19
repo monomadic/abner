@@ -348,25 +348,26 @@ the HUD rather than silently drifting out of sync.
 
 MIT
 
-## Build-time composition
+## Plugins
 
 The library entry point `abner::run(registry)` runs the host with the
 supplied registry; standard builds register no processors. The experimental API is in `crates/processor-api`, with a
 pass-through [Identity example](examples/identity/) for plugin developers.
-A generated launcher can register additional processor crates before calling
-`run`.
+Processors are not linked into Abner: each plugin is a dynamic library the
+plain binary loads at runtime.
 
-Keep that generated project outside the committed tree. Committed host files must
+Keep plugin crates outside the committed tree. Committed host files must
 not identify, document or depend on external processors (generic examples
 excepted).
 
-The quick way is **`cargo build-with-plugins [cargo build flags]`**, run from the
-repository root. Place processor crates or links directly under `plugins/`. Git ignores
-these local entries, and `ABNER_PLUGINS` can point elsewhere. The command
-generates a launcher under `plugins/.launcher` that registers every one of them,
-then builds it into `target/<profile>/abner-with-plugins` with the flags you
-passed (`--release` and friends). A plugin crate depends on
-`abner-processor-api` and exports one function:
+**`cargo build-plugins [cargo build flags]`**, run from the repository root,
+builds them. Place processor crates or links directly under `plugins/`. Git
+ignores these local entries, and `ABNER_PLUGINS` can point elsewhere. The command
+writes a `cdylib` shim per crate under `plugins/.build`, with no change to the
+plugin, and builds the libraries into `target/<profile>/plugins`, beside the
+binary, with the flags you passed (`--release` and friends); `--dylib <name>`
+picks some instead of all. A plugin crate depends on `abner-processor-api` and
+exports one function:
 
 ```rust
 pub fn factories() -> Vec<Box<dyn abner_processor_api::Factory>>
@@ -376,24 +377,23 @@ A provider can keep its processor crate in its own repository and symlink the
 crate directory into `plugins/`. Relative dependencies resolve from the real
 crate directory. For standalone builds, declare `abner-processor-api` as a Git
 dependency using `https://github.com/monomadic/abner` and pin a compatible
-revision. The generated launcher patches that SDK dependency to the host's
+revision. The generated workspace patches that SDK dependency to the host's
 local SDK so the registry and plugin share the same Rust types.
 
-**Plugin libraries.** `cargo build-with-plugins --dylib <name>` (or `--dylib all`)
-builds a plugin as a dynamic library instead of linking it in, with no change to
-the plugin. Abner loads libraries from `ABNER_PLUGIN_PATH` (or `plugins/` beside
-its binary, then `~/.config/abner/plugins`) at launch and, in debug builds, reloads one when it changes:
-`--dylibs-only` rebuilds just the libraries for a running Abner to pick up. A
-library and the host must share a toolchain and processor API; a mismatch is
-refused at load with the reason. `cargo install-plugins` builds every plugin
-into `~/.config/abner/plugins` for every build to find; `cargo app` builds
-Abner.app and `cargo app-with-plugins` bundles those libraries into it. See
-[docs/DYLIB-PLUGINS.md](docs/DYLIB-PLUGINS.md).
+Abner loads libraries from `ABNER_PLUGIN_PATH` (or `plugins/` beside its binary,
+then `~/.config/abner/plugins`) at launch and, in debug builds, reloads one when
+it changes, so `cargo build-plugins --dylib <name>` alone puts new code into a
+running Abner. A library and the host must share a toolchain and processor API;
+a mismatch is refused at load with the reason. `cargo install-plugins` builds
+every plugin into `~/.config/abner/plugins` for every build to find; `cargo app`
+builds Abner.app and `cargo app-with-plugins` bundles those libraries into it.
+`cargo process-cli` builds `abner-process`, the headless CLI, which loads the
+same libraries. See [docs/DYLIB-PLUGINS.md](docs/DYLIB-PLUGINS.md).
 
-The launcher is its own package with its own lockfile, so a run changes nothing
-git tracks — not even the root `Cargo.lock` — and the build stamp keeps the real
-commit hash. Plain `cargo build` includes the built-in processors.
-`packaging/build-app.sh --with-plugins` bundles the composed launcher instead. Runtime descriptors and settings may contain full processor
+The generated workspace has its own lockfile (seeded from the root one), so a
+run changes nothing git tracks — not even the root `Cargo.lock` — and the build
+stamp keeps the real commit hash.
+`packaging/build-app.sh --with-plugins` builds every plugin as a library and bundles them. Runtime descriptors and settings may contain full processor
 information. `--list-processors` prints descriptors; `--check-processor ID
 SETTINGS_JSON` processes four synthetic frames without opening a window. These
 are composition probes, not a processor export UI. The initial contract supports

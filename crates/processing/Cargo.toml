@@ -6,6 +6,8 @@ publish = false
 
 [dependencies]
 abner-processor-api = { path = "../processor-api" }
+# abner-process (src/bin) loads its processors from plugin libraries.
+abner-dylib-plugins = { path = "../dylib-plugins" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 moover = { git = "https://github.com/monomadic/frontload", rev = "0145e341ebd2397149a05a55d24440361c4780f8" }
